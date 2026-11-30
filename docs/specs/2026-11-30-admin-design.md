@@ -17,6 +17,8 @@
 
 不在本期：工作流、静默打印、代码生成器、报表/大屏、移动端。
 
+移动端以后再做，本期只预留扩展点：接口版本（4.6）、按终端区分令牌（4.2）、按终端区分菜单（5）、低代码返回与 UI 无关的 DesignJson（7.4）、前端纯逻辑独立存放（9）。移动端技术路线到时再定。
+
 ## 2. 技术栈
 
 | 层 | 选型 | 说明 |
@@ -59,6 +61,7 @@ pzd-admin/
 ├─ web/
 │  └─ src/
 │     ├─ app/                   # 路由、布局、全局状态、请求封装
+│     ├─ shared/                # 与 UI 无关的纯逻辑：接口类型、请求、权限、低代码设计模型
 │     ├─ components/            # Auth、通用组件
 │     └─ features/
 │        ├─ system/             # org、user、role、menu、dict、log …
@@ -82,6 +85,8 @@ pzd-admin/
 
 - 登录返回 Access Token（30 分钟）和 Refresh Token（7 天，存表 `sys_refresh_token`，可吊销）。
 - 刷新时轮换 Refresh Token，旧令牌立即失效；令牌复用则吊销该用户全部令牌。
+- 登录请求带终端类型 `client`（`web` / `app`，默认 `web`），写入 Access Token 的 `client` 声明和 Refresh Token 记录。刷新、吊销、强制下线都可以按终端单独处理。
+- 每个终端是否只允许一处登录由系统配置 `auth.singleSession.{client}` 控制，默认不限制；开启后，同一终端的新登录会吊销该终端已有的令牌。
 - 登录失败 5 次锁定 15 分钟。
 - 修改密码、禁用用户、强制下线时吊销令牌。
 
@@ -120,6 +125,7 @@ pzd-admin/
 - 返回体：`{ code, message, data }`；分页 `data = { items, total, page, pageSize }`。
 - `BizException(message, code)` 表示可预期的业务错误；其余异常由全局中间件转为 500，写异常日志，不向前端暴露堆栈。
 - 参数校验失败统一返回 400 和字段错误列表。
+- 接口路由统一带版本：`/api/v1/...`。已发布的接口出现不兼容变更时新增 `v2`，旧版本保留到移动端旧版本不再使用。
 
 ## 5. 组织与权限数据模型
 
@@ -132,12 +138,12 @@ pzd-admin/
 | `sys_user_role`、`sys_user_post` | 关联 |
 | `sys_role` | Name、Code、DataScope、Sort、Status |
 | `sys_role_org` | 自定义数据范围的部门 |
-| `sys_menu` | ParentId、Type（目录/菜单/按钮）、Title、Path、Component、Icon、PermissionCode、Sort、Visible、KeepAlive、LowCodeFormId |
+| `sys_menu` | ParentId、Type（目录/菜单/按钮）、Title、Path、Component、Icon、PermissionCode、Sort、Visible、KeepAlive、LowCodeFormId、Client（Web / Mobile / All，默认 Web） |
 | `sys_role_menu` | 关联 |
 | `sys_tenant_menu` | 租户可用菜单范围 |
 | `sys_field_perm` | RoleId、FormId、FieldPath、Mode（Hidden / ReadOnly / Editable） |
 | `sys_dict_type`、`sys_dict_data` | 字典 |
-| `sys_refresh_token` | UserId、TokenHash、ExpireAt、RevokedAt、ReplacedBy |
+| `sys_refresh_token` | UserId、Client、TokenHash、ExpireAt、RevokedAt、ReplacedBy |
 
 规则：
 
@@ -147,7 +153,7 @@ pzd-admin/
 
 ### 前端权限
 
-- 登录后调用 `/api/auth/me` 获取用户信息、菜单树、权限码。
+- 登录后调用 `/api/v1/auth/me` 获取用户信息、菜单树、权限码；菜单树只包含当前终端可用的菜单（`Client` 为当前终端或 All），权限码不区分终端。
 - 菜单树生成动态路由；组件路径映射到 `features/**` 下的懒加载页面，低代码菜单统一映射到运行时页面。
 - `<Auth code="system:user:add">` 组件与 `useAuth()` 控制按钮显隐。前端只负责显隐，后端接口始终校验。
 
@@ -232,12 +238,12 @@ interface SubTableNode { id: string; code: string; name: string; columns: FieldN
 
 | 接口 | 权限码 | 说明 |
 |---|---|---|
-| `GET /api/lowcode/{code}/meta` | `lc:{code}:view` | 返回 Schema、列表配置、当前用户的字段权限 |
-| `POST /api/lowcode/{code}/page` | `lc:{code}:view` | 条件仅允许列表配置中可搜索的字段，排序仅允许可排序字段 |
-| `GET /api/lowcode/{code}/{id}` | `lc:{code}:view` | 主表 + 全部子表 |
-| `POST /api/lowcode/{code}` | `lc:{code}:add` | 新增主从 |
-| `PUT /api/lowcode/{code}/{id}` | `lc:{code}:edit` | 子表按 id 区分新增、修改、删除 |
-| `DELETE /api/lowcode/{code}` | `lc:{code}:delete` | 批量软删除，主从同时 |
+| `GET /api/v1/lowcode/{code}/meta` | `lc:{code}:view` | 返回 DesignJson、SchemaJson、列表配置、当前用户的字段权限。DesignJson 与 UI 库无关，供移动端等其他渲染器使用；SchemaJson 是 Web 端（antd）专用 |
+| `POST /api/v1/lowcode/{code}/page` | `lc:{code}:view` | 条件仅允许列表配置中可搜索的字段，排序仅允许可排序字段 |
+| `GET /api/v1/lowcode/{code}/{id}` | `lc:{code}:view` | 主表 + 全部子表 |
+| `POST /api/v1/lowcode/{code}` | `lc:{code}:add` | 新增主从 |
+| `PUT /api/v1/lowcode/{code}/{id}` | `lc:{code}:edit` | 子表按 id 区分新增、修改、删除 |
+| `DELETE /api/v1/lowcode/{code}` | `lc:{code}:delete` | 批量软删除，主从同时 |
 
 - 主表与子表在一个事务内写入。
 - 表名、字段名只取自元数据，不使用前端传入的标识符；所有值参数化。
@@ -286,16 +292,17 @@ interface SubTableNode { id: string; code: string; name: string; columns: FieldN
 - 请求：axios 拦截器统一处理 401（静默刷新令牌后重试，失败回到登录页）、403、业务错误提示。
 - 数据：TanStack Query 负责服务端数据缓存，Zustand 只保存会话、权限、界面状态。
 - 契约：后端 Swagger 生成 OpenAPI，前端用 openapi-typescript 生成类型（脚本 `npm run gen:api`）。
+- 纯逻辑放在 `web/src/shared/`：接口类型、请求封装、权限判断、低代码设计模型及 `validateDesign` / `compileMeta`。这里不引用 antd、React DOM 和浏览器 API，以后可以整体抽成共享包给移动端使用。`compileSchema` 生成的是 antd 版 Schema，放在 `features/lowcode/`。
 - 页面只保留帮助操作和理解数据的信息；业务规则通过控件、校验、提交确认和失败反馈体现。
 
 ## 10. 测试策略
 
 先写失败测试再实现（TDD）的关键逻辑：
 
-- 权限过滤器：有码 / 无码 / 未登录 / 超级管理员。
+- 权限过滤器：有码 / 无码 / 未登录 / 超级管理员。`/auth/me` 按终端过滤菜单。
 - 租户过滤：跨租户查询、插入自动赋值、平台表不受影响。
 - 数据权限：5 种范围及多角色并集。
-- 令牌：刷新轮换、复用检测、吊销。
+- 令牌：刷新轮换、复用检测、吊销；按终端吊销不影响其他终端；单终端单会话开关。
 - 低代码：`validateDesign`、`compileSchema`、`compileMeta`（前端）；元数据校验、DDL 差异分类（后端）；主从事务保存及回滚；字段权限的读取裁剪和写入忽略。
 - 打印：数据组装（主从数据 → 模板数据）。
 
