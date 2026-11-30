@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.System.SerialRules;
 using SqlSugar;
 
 namespace Admin.Server.Features.LowCode.Runtime;
@@ -24,12 +25,18 @@ public interface ILowCodeSerialGenerator
 }
 
 /// <summary>
-/// 基于 <c>lc_serial_seq</c> 表的低代码流水号生成器实现。
+/// 低代码流水号生成器实现。
+/// 注册 <see cref="ISerialNumberGenerator"/> 后统一委托给 <c>sys_serial_rule</c> / <c>sys_serial_counter</c>；
+/// 仅在未注册统一编号服务时回退到旧版 <c>lc_serial_seq</c> 表。
 /// 默认模板为 <c>{PAGE_CODE_UPPER}-{yyyyMMdd}-{seq:4}</c>，支持在 <c>default.value</c> 中自定义模板。
 /// </summary>
-public sealed partial class LowCodeSerialGenerator(ISqlSugarClient db) : ILowCodeSerialGenerator
+public sealed partial class LowCodeSerialGenerator(
+    ISqlSugarClient db,
+    ISerialNumberGenerator? serialNumberGenerator = null,
+    TimeProvider? timeProvider = null) : ILowCodeSerialGenerator
 {
     public const string DefaultTemplate = "{PAGE_CODE_UPPER}-{yyyyMMdd}-{seq:4}";
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     [GeneratedRegex(@"\{seq(?::(\d+))?\}", RegexOptions.Compiled)]
     private static partial Regex SeqTokenRegex();
@@ -46,7 +53,26 @@ public sealed partial class LowCodeSerialGenerator(ISqlSugarClient db) : ILowCod
             ? DefaultTemplate
             : template.Trim();
 
-        var now = DateTime.UtcNow;
+        if (serialNumberGenerator is not null)
+        {
+            var ruleCode = SerialRuleCodeHelper.BuildLowCodeRuleCode(pageCode, fieldCode);
+            var fallbackPattern = effectiveTemplate
+                .Replace("{PAGE_CODE_UPPER}", pageCode.ToUpperInvariant(), StringComparison.Ordinal)
+                .Replace("{PAGE_CODE}", pageCode, StringComparison.Ordinal);
+
+            var generated = await serialNumberGenerator.NextAsync(
+                tenantId,
+                ruleCode,
+                existsCheckAsync: null,
+                fallbackPattern: fallbackPattern,
+                ct: ct);
+
+            return generated
+                .Replace("{PAGE_CODE_UPPER}", pageCode.ToUpperInvariant(), StringComparison.Ordinal)
+                .Replace("{PAGE_CODE}", pageCode, StringComparison.Ordinal);
+        }
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         var periodKey = ResolvePeriodKey(effectiveTemplate, now);
 
         var nextSeq = await IncrementSequenceAsync(tenantId, pageCode, fieldCode, periodKey, operatorId, now, ct);
