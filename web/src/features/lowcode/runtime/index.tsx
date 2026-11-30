@@ -19,6 +19,8 @@ import {
   Button,
   Card,
   Drawer,
+  Modal,
+  Radio,
   Result,
   Space,
   Spin,
@@ -28,6 +30,13 @@ import dayjs from 'dayjs';
 import { useLocation, useParams } from 'react-router-dom';
 import { dictApi } from '@/app/http';
 import { Auth } from '@/components/Auth';
+import { printTemplatesApi } from '@/features/print/api';
+import { PrintPreviewModal } from '@/features/print/preview/PrintPreviewModal';
+import { buildPrintData } from '@/features/print/printDataBuilder';
+import type {
+  PrintDataRecord,
+  PrintTemplateDto,
+} from '@/features/print/types';
 import { ApiClientError } from '@/shared/api/client';
 import type { ValidationErrorItem } from '@/shared/api/types';
 import {
@@ -601,6 +610,16 @@ function LowCodeRuntimeView({
   const [drawerSession, setDrawerSession] = useState(0);
   const [submitError, setSubmitError] = useState<SubmitErrorState | null>(null);
 
+  const [printingLoading, setPrintingLoading] = useState(false);
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+  const [availableTemplates, setAvailableTemplates] = useState<PrintTemplateDto[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
+  const [pendingPrintIds, setPendingPrintIds] = useState<string[]>([]);
+  const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
+  const [activePrintTemplate, setActivePrintTemplate] =
+    useState<PrintTemplateDto | null>(null);
+  const [printRecords, setPrintRecords] = useState<PrintDataRecord[]>([]);
+
   const metaQuery = useQuery({
     queryKey: ['lowcode-runtime', 'meta', code],
     queryFn: () => lowcodeRuntimeApi.getMeta(code),
@@ -770,19 +789,91 @@ function LowCodeRuntimeView({
     });
   };
 
-  const handlePrint = (ids: string[]) => {
+  const fieldDictCodes = useMemo(() => {
+    const mapping: Record<string, string> = {};
+    for (const field of design.main.fields) {
+      if (field.dictCode) {
+        mapping[field.code] = field.dictCode;
+      }
+    }
+    for (const sub of design.details ?? []) {
+      for (const col of sub.columns ?? []) {
+        if (col.dictCode) {
+          mapping[`${sub.code}.${col.code}`] = col.dictCode;
+        }
+      }
+    }
+    return mapping;
+  }, [design]);
+
+  const openPrintPreviewWithTemplate = async (
+    template: PrintTemplateDto,
+    ids: string[],
+  ) => {
+    setPrintingLoading(true);
+    try {
+      const records = await Promise.all(
+        ids.map((id) => lowcodeRuntimeApi.getRecord(code, id)),
+      );
+      const assembled = buildPrintData(records, dictOptionsMap, {
+        fieldDictCodes,
+      });
+      setActivePrintTemplate(template);
+      setPrintRecords(assembled);
+      setPrintPreviewOpen(true);
+    } catch {
+      // Error surfaced by http interceptor
+    } finally {
+      setPrintingLoading(false);
+    }
+  };
+
+  const handlePrint = async (ids: string[]) => {
     if (onPrint) {
       onPrint({ code, ids });
       return;
     }
-    modal.info({
-      title: '打印提示',
-      content:
-        ids.length > 0
-          ? `表单「${meta?.name || code}」暂未绑定打印模板（已选择 ${ids.length} 条记录），请在打印模板管理中绑定该表单后再执行打印预览。`
-          : `表单「${meta?.name || code}」暂未绑定打印模板，请在打印模板管理中绑定该表单后再执行打印预览。`,
-      okText: '知道了',
-    });
+
+    if (ids.length === 0) {
+      message.warning('请先选择至少一条要打印的记录');
+      return;
+    }
+
+    if (!meta?.formId) {
+      message.warning('当前表单元数据缺失，无法加载打印模板');
+      return;
+    }
+
+    setPrintingLoading(true);
+    try {
+      const allTemplates = await printTemplatesApi.byForm(meta.formId);
+      const activeTemplates = allTemplates.filter((tpl) => tpl.status !== 0);
+      const templates =
+        activeTemplates.length > 0 ? activeTemplates : allTemplates;
+
+      if (templates.length === 0) {
+        modal.info({
+          title: '打印提示',
+          content: `表单「${meta?.name || code}」暂未绑定打印模板，请在打印模板管理中绑定该表单后再执行打印预览。`,
+          okText: '知道了',
+        });
+        return;
+      }
+
+      if (templates.length === 1) {
+        await openPrintPreviewWithTemplate(templates[0], ids);
+        return;
+      }
+
+      setAvailableTemplates(templates);
+      setSelectedTemplateId(templates[0].id);
+      setPendingPrintIds(ids);
+      setTemplatePickerOpen(true);
+    } catch {
+      // Error surfaced by http interceptor
+    } finally {
+      setPrintingLoading(false);
+    }
   };
 
   const handleDrawerSubmit = async () => {
@@ -883,7 +974,8 @@ function LowCodeRuntimeView({
                 type="link"
                 size="small"
                 icon={<PrinterOutlined />}
-                onClick={() => handlePrint(rowId ? [rowId] : [])}
+                loading={printingLoading}
+                onClick={() => void handlePrint(rowId ? [rowId] : [])}
               >
                 打印
               </Button>
@@ -1061,9 +1153,11 @@ function LowCodeRuntimeView({
           <Auth key="print" code={`lc:${code}:print`}>
             <Button
               icon={<PrinterOutlined />}
-              onClick={() => handlePrint(selectedRowKeys)}
+              loading={printingLoading}
+              onClick={() => void handlePrint(selectedRowKeys)}
             >
               打印
+              {selectedRowKeys.length > 0 ? ` (${selectedRowKeys.length})` : ''}
             </Button>
           </Auth>,
         ]}
@@ -1135,6 +1229,57 @@ function LowCodeRuntimeView({
           </Spin>
         )}
       </Drawer>
+
+      <Modal
+        title="选择打印模板"
+        open={templatePickerOpen}
+        destroyOnHidden
+        confirmLoading={printingLoading}
+        okText="确认预览"
+        cancelText="取消"
+        onCancel={() => {
+          setTemplatePickerOpen(false);
+          setPendingPrintIds([]);
+        }}
+        onOk={() => {
+          const picked =
+            availableTemplates.find((item) => item.id === selectedTemplateId) ??
+            availableTemplates[0];
+          if (!picked) {
+            return;
+          }
+          setTemplatePickerOpen(false);
+          void openPrintPreviewWithTemplate(picked, pendingPrintIds);
+        }}
+      >
+        <Radio.Group
+          value={selectedTemplateId}
+          onChange={(e) => setSelectedTemplateId(String(e.target.value))}
+          style={{ width: '100%' }}
+        >
+          <Space direction="vertical" style={{ width: '100%' }}>
+            {availableTemplates.map((tpl) => (
+              <Radio key={tpl.id} value={tpl.id}>
+                <Space>
+                  <span>{tpl.name}</span>
+                  <Tag>{tpl.paperType || 'A4'}</Tag>
+                </Space>
+              </Radio>
+            ))}
+          </Space>
+        </Radio.Group>
+      </Modal>
+
+      <PrintPreviewModal
+        open={printPreviewOpen}
+        template={activePrintTemplate}
+        data={printRecords}
+        onClose={() => {
+          setPrintPreviewOpen(false);
+          setActivePrintTemplate(null);
+          setPrintRecords([]);
+        }}
+      />
     </>
   );
 }

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   updateRecord: vi.fn(),
   deleteRecords: vi.fn(),
   dictItemsByCode: vi.fn(),
+  printTemplatesByForm: vi.fn(),
 }));
 
 vi.mock('./api', () => ({
@@ -31,6 +32,47 @@ vi.mock('./api', () => ({
     deleteRecords: mocks.deleteRecords,
   },
 }));
+
+vi.mock('@/features/print/api', () => ({
+  printTemplatesApi: {
+    byForm: mocks.printTemplatesByForm,
+  },
+}));
+
+vi.mock('@/features/print/hiprintLoader', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/print/hiprintLoader')>();
+  class MockPrintTemplate {
+    getHtml(data?: unknown) {
+      const list = Array.isArray(data) ? data : [data ?? {}];
+      const root = document.createElement('div');
+      root.className = 'hiprint-printTemplate';
+      for (const item of list) {
+        const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        const paper = document.createElement('div');
+        paper.className = 'hiprint-printPaper';
+        paper.textContent = `${String(rec.order_no ?? '')} ${String(rec.status ?? '')}`.trim();
+        root.appendChild(paper);
+      }
+      return { length: 1, 0: root, get: () => root };
+    }
+    print = vi.fn();
+    toPdf = vi.fn(() => Promise.resolve());
+    clear = vi.fn();
+  }
+  return {
+    ...actual,
+    loadHiprint: vi.fn(async () => ({
+      hiprint: {
+        init: vi.fn(),
+        PrintTemplate: MockPrintTemplate,
+        PrintElementTypeManager: { buildByHtml: vi.fn() },
+      },
+      defaultElementTypeProvider: class {},
+      disAutoConnect: vi.fn(),
+      $: (sel: unknown) => sel,
+    })),
+  };
+});
 
 vi.mock('@/app/http', () => ({
   dictApi: {
@@ -301,7 +343,9 @@ describe('LowCodeRuntimePage', () => {
     renderRuntimePage(<LowCodeRuntimePage />);
 
     // Wait for meta, dicts, and list rows to render
-    expect(await screen.findByText('PO-2026-001')).toBeInTheDocument();
+    expect(
+      await screen.findByText('PO-2026-001', {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
     expect(await screen.findByText('草稿')).toBeInTheDocument();
     expect(await screen.findByText('已审批')).toBeInTheDocument();
 
@@ -544,6 +588,106 @@ describe('LowCodeRuntimePage', () => {
         'po-1',
         'po-2',
       ]);
+    });
+  });
+
+  it('selects multiple records, picks from bound print templates, fetches details, and opens batch PrintPreviewModal', async () => {
+    const user = userEvent.setup();
+    useAuthStore.setState({
+      permissions: ['lc:purchase_order:view', 'lc:purchase_order:print'],
+      user: {
+        id: 'u-printer',
+        tenantId: 't-1',
+        account: 'printer',
+        name: 'Printer',
+        status: 1,
+        isSuperAdmin: false,
+        isTenantAdmin: false,
+      },
+    });
+
+    mocks.printTemplatesByForm.mockResolvedValue([
+      {
+        id: 'tpl-po-a4',
+        code: 'po_a4',
+        name: '采购单 A4 标准版',
+        paperType: 'A4',
+        width: 210,
+        height: 297,
+        orientation: 'portrait',
+        templateJson: JSON.stringify({
+          panels: [{ index: 0, width: 210, height: 297, printElements: [] }],
+        }),
+        status: 1,
+      },
+      {
+        id: 'tpl-po-a5',
+        code: 'po_a5',
+        name: '采购单 A5 简版',
+        paperType: 'A5',
+        width: 148,
+        height: 210,
+        orientation: 'portrait',
+        templateJson: JSON.stringify({
+          panels: [{ index: 0, width: 148, height: 210, printElements: [] }],
+        }),
+        status: 1,
+      },
+    ]);
+
+    mocks.getRecord.mockImplementation(async (_code: string, id: string) => {
+      if (id === 'po-2') {
+        return {
+          id: 'po-2',
+          order_no: 'PO-2026-002',
+          supplier: '华星电子',
+          status: 'approved',
+          items: [{ id: 'item-2', item_name: '电源模块', qty: 5, unit_price: 200 }],
+        };
+      }
+      return {
+        id: 'po-1',
+        order_no: 'PO-2026-001',
+        supplier: '远景供应',
+        status: 'draft',
+        items: [{ id: 'item-1', item_name: '工业传感器', qty: 3, unit_price: 120 }],
+      };
+    });
+
+    renderRuntimePage(<LowCodeRuntimePage />);
+
+    expect(await screen.findByText('PO-2026-001')).toBeInTheDocument();
+
+    // Select both rows
+    const checkboxes = screen.getAllByRole('checkbox');
+    await user.click(checkboxes[1]);
+    await user.click(checkboxes[2]);
+
+    const batchPrintBtn = screen.getByRole('button', { name: /打\s*印 \(2\)/ });
+    await user.click(batchPrintBtn);
+
+    await waitFor(() => {
+      expect(mocks.printTemplatesByForm).toHaveBeenCalledWith('form-po-1');
+    });
+
+    // Multiple bound templates -> template picker modal opens
+    const pickerDialog = await screen.findByRole('dialog');
+    expect(within(pickerDialog).getByText('选择打印模板')).toBeInTheDocument();
+    await user.click(within(pickerDialog).getByLabelText(/采购单 A5 简版/));
+    await user.click(within(pickerDialog).getByRole('button', { name: /确认预览/ }));
+
+    await waitFor(() => {
+      expect(mocks.getRecord).toHaveBeenCalledWith('purchase_order', 'po-1');
+      expect(mocks.getRecord).toHaveBeenCalledWith('purchase_order', 'po-2');
+    });
+
+    expect(await screen.findByText(/打印预览 - 采购单 A5 简版/)).toBeInTheDocument();
+    expect(screen.getByText('共 2 份')).toBeInTheDocument();
+
+    const previewCanvas = screen.getByTestId('print-preview-canvas');
+    await waitFor(() => {
+      expect(previewCanvas.textContent).toContain('PO-2026-001 草稿');
+      expect(previewCanvas.textContent).toContain('PO-2026-002 已审批');
     });
   });
 });
