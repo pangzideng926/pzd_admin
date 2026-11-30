@@ -1,0 +1,187 @@
+{
+  "todayOverride": "2026-11-30",
+  "cases": [
+    {
+      "name": "arithmetic_basic_add_sub_mul_div",
+      "logic": { "+": [{ "*": [{ "var": "qty" }, { "var": "price" }] }, { "-": [{ "var": "fee" }, { "/": [{ "var": "discount" }, 2] }] }] },
+      "data": { "qty": 3, "price": 25.5, "fee": 10, "discount": 4 },
+      "expected": 84.5
+    },
+    {
+      "name": "decimal_precision_0_1_plus_0_2",
+      "logic": { "+": [0.1, 0.2] },
+      "data": {},
+      "expected": 0.3
+    },
+    {
+      "name": "nested_formula_discount_and_round",
+      "logic": {
+        "round": [
+          { "*": [{ "*": [{ "var": "qty" }, { "var": "price" }] }, { "-": [1, { "/": [{ "var": "discount_rate" }, 100] }] }] },
+          2
+        ]
+      },
+      "data": { "qty": 3, "price": 19.99, "discount_rate": 15 },
+      "expected": 50.97
+    },
+    {
+      "name": "round_half_away_from_zero_positive",
+      "logic": { "round": [1.005, 2] },
+      "data": {},
+      "expected": 1.01
+    },
+    {
+      "name": "round_half_away_from_zero_negative",
+      "logic": { "round": [-2.345, 2] },
+      "data": {},
+      "expected": -2.35
+    },
+    {
+      "name": "round_default_zero_digits",
+      "logic": { "round": [12.5] },
+      "data": {},
+      "expected": 13
+    },
+    {
+      "name": "round_null_returns_zero",
+      "logic": { "round": [{ "var": "missing_val" }, 2] },
+      "data": {},
+      "expected": 0
+    },
+    {
+      "name": "sum_flat_detail_path",
+      "logic": { "sum": "lines.amount" },
+      "data": {
+        "lines": [
+          { "sku": "A", "amount": 0.1 },
+          { "sku": "B", "amount": 0.2 },
+          { "sku": "C", "amount": 100.45 }
+        ]
+      },
+      "expected": 100.75
+    },
+    {
+      "name": "sum_nested_details_path",
+      "logic": { "sum": "details.lines.amount" },
+      "data": {
+        "header": { "order_no": "PO-001" },
+        "details": {
+          "lines": [
+            { "amount": 120.5 },
+            { "amount": 79.5 },
+            { "amount": null }
+          ]
+        }
+      },
+      "expected": 200
+    },
+    {
+      "name": "sum_var_wrapped_detail_path",
+      "logic": { "sum": [{ "var": "details.items.amount" }] },
+      "data": {
+        "details": {
+          "items": [
+            { "amount": 35.25 },
+            { "amount": 64.75 }
+          ]
+        }
+      },
+      "expected": 100
+    },
+    {
+      "name": "sum_missing_detail_returns_zero",
+      "logic": { "sum": "lines.amount" },
+      "data": { "title": "无明细" },
+      "expected": 0
+    },
+    {
+      "name": "count_flat_detail_rows",
+      "logic": { "count": "lines" },
+      "data": {
+        "lines": [
+          { "id": 1 },
+          { "id": 2 },
+          { "id": 3 }
+        ]
+      },
+      "expected": 3
+    },
+    {
+      "name": "count_nested_details_rows",
+      "logic": { "count": "details.lines" },
+      "data": {
+        "details": {
+          "lines": [
+            { "id": 1 },
+            { "id": 2 }
+          ]
+        }
+      },
+      "expected": 2
+    },
+    {
+      "name": "count_missing_detail_returns_zero",
+      "logic": { "count": "details.missing_lines" },
+      "data": { "details": {} },
+      "expected": 0
+    },
+    {
+      "name": "today_deterministic_override",
+      "logic": { "today": [] },
+      "data": {},
+      "today": "2026-11-30",
+      "expected": "2026-11-30"
+    },
+    {
+      "name": "date_comparison_delivery_gte_order_true",
+      "logic": { ">=": [{ "var": "delivery_date" }, { "var": "order_date" }] },
+      "data": { "order_date": "2026-11-01", "delivery_date": "2026-11-15" },
+      "expected": true
+    },
+    {
+      "name": "date_comparison_delivery_gte_order_false",
+      "logic": { ">=": [{ "var": "delivery_date" }, { "var": "order_date" }] },
+      "data": { "order_date": "2026-11-20", "delivery_date": "2026-11-10" },
+      "expected": false
+    },
+    {
+      "name": "date_comparison_against_today",
+      "logic": { ">=": [{ "var": "delivery_date" }, { "today": [] }] },
+      "data": { "delivery_date": "2026-12-01" },
+      "today": "2026-11-30",
+      "expected": true
+    },
+    {
+      "name": "null_handling_in_arithmetic_and_conditional",
+      "logic": { "if": [{ "==": [{ "var": "bonus" }, null] }, 0, { "+": [{ "var": "base" }, { "var": "bonus" }] }] },
+      "data": { "base": 100, "bonus": null },
+      "expected": 0
+    },
+    {
+      "name": "doc_status_gte_one_confirmed_or_audited",
+      "logic": { ">=": [{ "var": "doc_status" }, 1] },
+      "data": { "doc_status": 1 },
+      "expected": true
+    },
+    {
+      "name": "doc_status_draft_zero_not_gte_one",
+      "logic": { ">=": [{ "var": "doc_status" }, 1] },
+      "data": { "doc_status": 0 },
+      "expected": false
+    },
+    {
+      "name": "nested_header_var_and_detail_sum_combined",
+      "logic": { "+": [{ "sum": "details.items.amount" }, { "var": "header.freight" }] },
+      "data": {
+        "header": { "freight": 18.5 },
+        "details": {
+          "items": [
+            { "amount": 100 },
+            { "amount": 200 }
+          ]
+        }
+      },
+      "expected": 318.5
+    }
+  ]
+}

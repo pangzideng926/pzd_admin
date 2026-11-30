@@ -1,6 +1,8 @@
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Ddl;
+using Admin.Server.Features.LowCode.Extensibility;
 using Admin.Server.Features.LowCode.Publish;
+using Admin.Server.Features.LowCode.Rules;
 using Admin.Server.Features.LowCode.Runtime;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -32,12 +34,17 @@ public static class LowCodeServiceExtensions
         return services;
     }
 
-    /// <summary>注册低代码运行时服务（字段权限提供者、流水号生成器、数据源选项与通用运行时引擎）。</summary>
+    /// <summary>注册低代码运行时服务（字段权限提供者、流水号生成器、规则引擎、扩展点注册表、数据源选项与通用运行时引擎）。</summary>
     public static IServiceCollection AddLowCodeRuntimeServices(this IServiceCollection services)
     {
         services.AddMemoryCache();
         services.TryAddScoped<IFieldPermissionProvider, ServerFieldPermissionProvider>();
         services.TryAddScoped<ILowCodeSerialGenerator, LowCodeSerialGenerator>();
+        services.TryAddSingleton<ILowCodeRuleEngine, LowCodeRuleEngine>();
+        services.TryAddScoped<IPageExtensibilityRegistry, PageExtensibilityRegistry>();
+        services.AddScoped<IPageHandler, PurchaseOrderPageHandler>();
+        services.AddScoped<IPageAction, RecalculatePageAction>();
+        services.AddScoped<IPageAction, MarkUrgentPageAction>();
         services.TryAddScoped<ILowCodeOptionsService, LowCodeOptionsService>();
         services.TryAddScoped<ILowCodeRuntimeService, LowCodeRuntimeService>();
 
