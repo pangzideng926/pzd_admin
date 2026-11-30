@@ -1,30 +1,16 @@
-import { message as antdMessage } from 'antd';
-import type { MessageInstance } from 'antd/es/message/interface';
+import { toast } from 'sonner';
 import { createHttpClient } from '@/shared/api/client';
 import { createEndpoints } from '@/shared/api/endpoints';
 import { useAuthStore } from './stores/authStore';
 
-let messageApi: MessageInstance | null = null;
 let navigateToLogin: (() => void) | null = null;
 
 export function registerHttpHandlers(handlers: {
-  message?: MessageInstance;
   onLoginRedirect?: () => void;
 }) {
-  if (handlers.message) {
-    messageApi = handlers.message;
-  }
   if (handlers.onLoginRedirect) {
     navigateToLogin = handlers.onLoginRedirect;
   }
-}
-
-function notifyError(text: string) {
-  if (messageApi) {
-    messageApi.error(text);
-    return;
-  }
-  antdMessage.error(text);
 }
 
 export const http = createHttpClient({
@@ -46,7 +32,7 @@ export const http = createHttpClient({
     }
   },
   onError: (error) => {
-    notifyError(error.message || '请求失败');
+    toast.error(error.message || '请求失败');
   },
 });
 
