@@ -5,6 +5,7 @@ using Admin.Framework.Tenancy;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Ddl;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Tests.Infrastructure;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
@@ -149,16 +150,16 @@ public sealed class PageDdlDiffTests
 
         var headerCols = db.DbMaintenance.GetColumnInfosByTableName("lc_demo", false)
             .Select(c => c.DbColumnName).ToList();
-        headerCols.Should().Contain(["id", "tenant_id", "org_id", "created_by", "created_at", "updated_by", "updated_at", "is_deleted", "row_version", "code", "old_col", "qty_text"]);
+        headerCols.Should().Contain(["id", "tenant_id", "org_id", "created_by", "created_at", "updated_by", "updated_at", "is_deleted", "version", "progress", "code", "old_col", "qty_text"]);
         headerCols.Should().NotContain("doc_status");
 
         var detailCols = db.DbMaintenance.GetColumnInfosByTableName("lc_demo_items", false)
             .Select(c => c.DbColumnName).ToList();
-        detailCols.Should().Contain(["id", "tenant_id", "org_id", "row_version", "header_id", "sort", "item_name"]);
+        detailCols.Should().Contain(["id", "tenant_id", "org_id", "version", "progress", "header_id", "sort", "item_name"]);
 
         await db.Ado.ExecuteCommandAsync(
-            "INSERT INTO lc_demo (id, tenant_id, org_id, created_by, created_at, updated_by, updated_at, is_deleted, row_version, code, old_col, qty_text) " +
-            "VALUES (1001, 1, 10, 1, '2026-01-01', 1, '2026-01-01', 0, 1, 'PO-01', 'legacy-val', '42')");
+            "INSERT INTO lc_demo (id, tenant_id, org_id, created_by, created_at, updated_by, updated_at, is_deleted, version, progress, code, old_col, qty_text) " +
+            "VALUES (1001, 1, 10, 1, '2026-01-01', 1, '2026-01-01', 0, 1, 0, 'PO-01', 'legacy-val', '42')");
 
         // 2. 安全追加可空字段 + 启用审核流
         var existingHeader = new LcTable { Id = 1, Role = LcTableRole.Header, Code = "header", PhysicalName = "lc_demo", Name = "单头", Status = LcMetaStatus.Active };
@@ -186,6 +187,9 @@ public sealed class PageDdlDiffTests
         db.DbMaintenance.IsAnyColumn("lc_demo", "doc_status", false).Should().BeTrue();
         db.DbMaintenance.IsAnyColumn("lc_demo", "confirmed_by", false).Should().BeTrue();
         db.DbMaintenance.IsAnyColumn("lc_demo", "audited_at", false).Should().BeTrue();
+        db.DbMaintenance.IsAnyColumn("lc_demo", "closed_by", false).Should().BeTrue();
+        db.DbMaintenance.IsAnyColumn("lc_demo", "closed_at", false).Should().BeTrue();
+        db.DbMaintenance.IsAnyColumn("lc_demo", "no_source", false).Should().BeTrue();
 
         existingCols.Add(new LcColumn { Id = 14, TableId = 1, Code = "note", Name = "备注", DataType = "string", Length = 200, Required = false, Unique = false, Status = LcMetaStatus.Active, Sort = 4 });
 
@@ -219,8 +223,8 @@ public sealed class PageDdlDiffTests
 
         // 忽略已停用列插入新行应正常成功
         await db.Ado.ExecuteCommandAsync(
-            "INSERT INTO lc_demo (id, tenant_id, org_id, created_by, created_at, updated_by, updated_at, is_deleted, row_version, doc_status, code, qty_text) " +
-            "VALUES (1002, 1, 10, 1, '2026-01-01', 1, '2026-01-01', 0, 1, 0, 'PO-02', 7)");
+            "INSERT INTO lc_demo (id, tenant_id, org_id, created_by, created_at, updated_by, updated_at, is_deleted, version, progress, doc_status, no_source, code, qty_text) " +
+            "VALUES (1002, 1, 10, 1, '2026-01-01', 1, '2026-01-01', 0, 1, 0, 0, 0, 'PO-02', 7)");
     }
 
     [Fact]
@@ -258,8 +262,10 @@ public sealed class PageDdlDiffTests
                 ["UpdatedBy"] = createdBy,
                 ["UpdatedAt"] = DateTime.UtcNow,
                 ["IsDeleted"] = isDeleted,
-                ["RowVersion"] = 1,
+                ["Version"] = 1,
+                ["Progress"] = 0,
                 ["DocStatus"] = 0,
+                ["NoSource"] = false,
                 ["Title"] = title
             });
             db.InsertableByObject(obj).ExecuteCommand();
@@ -284,5 +290,196 @@ public sealed class PageDdlDiffTests
             var dt = (System.Data.DataTable)await db.QueryableByObject(dynType).ToDataTableAsync();
             dt.Rows.Count.Should().Be(2);
         }
+    }
+
+    [Fact]
+    public async Task CalculateSystemBindingDiff_ShouldOnlyDiffExtensionColumnsAndNeverTouchSystemColumns()
+    {
+        using var factory = new TestWebAppFactory();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+        db.CodeFirst.InitTables(typeof(SysDemoOrder), typeof(SysDemoOrderLine));
+
+        var source = new DemoOrderSystemPageSource();
+        var executor = new SqliteLowCodeDdlExecutor();
+
+        var configV1 = new PageConfig
+        {
+            Basic = new PageBasicConfig
+            {
+                Code = "demo_order_page",
+                Name = "示例销售订单",
+                Storage = "system",
+                SystemSource = "demo_order",
+                Layout = "masterDetail",
+                Audit = "confirmAudit",
+                OpenMode = "drawer"
+            },
+            Header = new PageHeaderConfig
+            {
+                Columns = 2,
+                Fields =
+                [
+                    new FieldConfig { Code = "order_no", Label = "订单号", DataType = "string", Length = 64, Control = "serial", Required = true },
+                    new FieldConfig { Code = "customer_name", Label = "客户名称", DataType = "string", Length = 120, Control = "input", Required = true },
+                    new FieldConfig { Code = "project_code", Label = "项目编码", DataType = "string", Length = 50, Control = "input" },
+                    new FieldConfig { Code = "ext_priority", Label = "优先级", DataType = "int", Control = "int" }
+                ]
+            },
+            Details =
+            [
+                new DetailTableConfig
+                {
+                    Code = "lines",
+                    Title = "订单明细",
+                    Fields =
+                    [
+                        new FieldConfig { Code = "item_name", Label = "品名", DataType = "string", Length = 120, Control = "input", Required = true },
+                        new FieldConfig { Code = "line_tag", Label = "行标签", DataType = "string", Length = 40, Control = "input" }
+                    ]
+                }
+            ]
+        };
+
+        var diff1 = DdlDiffCalculator.CalculateSystemBindingDiff(configV1, source, [], []);
+        diff1.HasDestructiveChanges.Should().BeFalse();
+        diff1.Changes.Select(c => c.ChangeType).Should().AllBe(DdlChangeTypes.AddColumn);
+        diff1.Changes.Select(c => c.ColumnCode).Should().BeEquivalentTo(["ext_project_code", "ext_priority", "ext_line_tag"]);
+        diff1.TablePlans.Should().AllSatisfy(p => p.IsSystemTable.Should().BeTrue());
+        diff1.TablePlans.Should().NotContain(p => p.Action == TableDdlAction.CreateTable);
+
+        await executor.ExecuteAsync(db, diff1);
+
+        // 写入一条已有数据并确认扩展列已加入物理表
+        db.DbMaintenance.IsAnyColumn("sys_demo_order", "ext_project_code", false).Should().BeTrue();
+        db.DbMaintenance.IsAnyColumn("sys_demo_order", "ext_priority", false).Should().BeTrue();
+        db.DbMaintenance.IsAnyColumn("sys_demo_order_line", "ext_line_tag", false).Should().BeTrue();
+
+        await db.Insertable(new SysDemoOrder
+        {
+            Id = 9001,
+            TenantId = 1,
+            OrgId = 1,
+            OrderNo = "DO-9001",
+            CustomerName = "系统客户",
+            DocStatus = 1,
+            Version = 1,
+            Progress = 0
+        }).ExecuteCommandAsync();
+
+        // 二次变更：缩短 ext_project_code 长度、删除 ext_priority（仅对 ext_* 计算有损重建/停用，系统列 order_no 原样保留）
+        var existingTables = new List<LcTable>
+        {
+            new() { Id = 1, Role = LcTableRole.Header, Code = "header", PhysicalName = "sys_demo_order", Name = "示例销售订单", Status = LcMetaStatus.Active },
+            new() { Id = 2, Role = LcTableRole.Detail, Code = "lines", PhysicalName = "sys_demo_order_line", Name = "订单明细", Status = LcMetaStatus.Active }
+        };
+        var existingCols = new List<LcColumn>
+        {
+            new() { Id = 11, TableId = 1, Code = "ext_project_code", Name = "项目编码", DataType = "string", Length = 50, Status = LcMetaStatus.Active, Sort = 1 },
+            new() { Id = 12, TableId = 1, Code = "ext_priority", Name = "优先级", DataType = "int", Status = LcMetaStatus.Active, Sort = 2 },
+            new() { Id = 21, TableId = 2, Code = "ext_line_tag", Name = "行标签", DataType = "string", Length = 40, Status = LcMetaStatus.Active, Sort = 1 }
+        };
+
+        var configV2 = new PageConfig
+        {
+            Basic = configV1.Basic,
+            Header = new PageHeaderConfig
+            {
+                Columns = 2,
+                Fields =
+                [
+                    new FieldConfig { Code = "order_no", Label = "订单号", DataType = "string", Length = 64, Control = "serial", Required = true },
+                    new FieldConfig { Code = "project_code", Label = "项目编码", DataType = "string", Length = 24, Control = "input" }
+                ]
+            },
+            Details = configV1.Details
+        };
+
+        var diff2 = DdlDiffCalculator.CalculateSystemBindingDiff(configV2, source, existingTables, existingCols);
+        diff2.HasDestructiveChanges.Should().BeTrue();
+        diff2.Changes.Select(c => c.ColumnCode).Should().BeEquivalentTo(["ext_project_code", "ext_priority"]);
+        diff2.Changes.Select(c => c.ChangeType).Should().BeEquivalentTo([DdlChangeTypes.NarrowLength, DdlChangeTypes.RemoveColumn]);
+
+        await executor.ExecuteAsync(db, diff2);
+
+        using (db.WithoutTenantFilter())
+        {
+            var sysOrder = await db.Queryable<SysDemoOrder>().Where(o => o.Id == 9001).FirstAsync();
+            sysOrder.OrderNo.Should().Be("DO-9001");
+            sysOrder.CustomerName.Should().Be("系统客户");
+        }
+        db.DbMaintenance.IsAnyColumn("sys_demo_order", "ext_priority", false).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task LowCodeSystemColumnsMigrator_ShouldMigrateRowVersionToVersionAndBeIdempotent()
+    {
+        using var factory = new TestWebAppFactory();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+
+        db.CodeFirst.InitTables(typeof(LcTable));
+
+        // 模拟旧版低代码单头与明细物理表（使用 row_version，缺少 progress/closed_by/closed_at/no_source/doc_status）
+        await db.Ado.ExecuteCommandAsync(
+            "CREATE TABLE \"lc_legacy_hdr\" (" +
+            "\"id\" INTEGER PRIMARY KEY, \"tenant_id\" INTEGER NOT NULL, \"org_id\" INTEGER NOT NULL, " +
+            "\"is_deleted\" INTEGER NOT NULL DEFAULT 0, \"row_version\" INTEGER NOT NULL DEFAULT 1, \"title\" VARCHAR(100))");
+        await db.Ado.ExecuteCommandAsync(
+            "CREATE UNIQUE INDEX \"uq_lc_legacy_hdr_title\" ON \"lc_legacy_hdr\" (\"tenant_id\", \"title\") WHERE \"is_deleted\" = 0");
+        await db.Ado.ExecuteCommandAsync(
+            "INSERT INTO \"lc_legacy_hdr\" (\"id\", \"tenant_id\", \"org_id\", \"is_deleted\", \"row_version\", \"title\") " +
+            "VALUES (100, 1, 1, 0, 5, 'legacy-row')");
+
+        await db.Ado.ExecuteCommandAsync(
+            "CREATE TABLE \"lc_legacy_dtl\" (" +
+            "\"id\" INTEGER PRIMARY KEY, \"tenant_id\" INTEGER NOT NULL, \"org_id\" INTEGER NOT NULL, " +
+            "\"is_deleted\" INTEGER NOT NULL DEFAULT 0, \"row_version\" INTEGER NOT NULL DEFAULT 1, " +
+            "\"header_id\" INTEGER NOT NULL, \"sort\" INTEGER NOT NULL)");
+        await db.Ado.ExecuteCommandAsync(
+            "INSERT INTO \"lc_legacy_dtl\" (\"id\", \"tenant_id\", \"org_id\", \"is_deleted\", \"row_version\", \"header_id\", \"sort\") " +
+            "VALUES (200, 1, 1, 0, 3, 100, 1)");
+
+        var now = DateTime.UtcNow;
+        await db.Insertable(new List<LcTable>
+        {
+            new() { Id = 1, TenantId = 1, PageId = 1, Role = LcTableRole.Header, Code = "header", PhysicalName = "lc_legacy_hdr", Name = "旧单头", CreatedAt = now, UpdatedAt = now },
+            new() { Id = 2, TenantId = 1, PageId = 1, Role = LcTableRole.Detail, Code = "items", PhysicalName = "lc_legacy_dtl", Name = "旧明细", CreatedAt = now, UpdatedAt = now }
+        }).ExecuteCommandAsync();
+
+        var firstRun = await LowCodeSystemColumnsMigrator.MigrateAsync(db);
+        firstRun.Should().Be(2);
+
+        var hdrCols = db.DbMaintenance.GetColumnInfosByTableName("lc_legacy_hdr", false).Select(c => c.DbColumnName).ToList();
+        hdrCols.Should().Contain(["version", "progress", "doc_status", "closed_by", "closed_at", "no_source"]);
+        hdrCols.Should().NotContain("row_version");
+
+        var dtlCols = db.DbMaintenance.GetColumnInfosByTableName("lc_legacy_dtl", false).Select(c => c.DbColumnName).ToList();
+        dtlCols.Should().Contain(["version", "progress"]);
+        dtlCols.Should().NotContain("row_version");
+
+        var migratedHdr = await db.Ado.SqlQuerySingleAsync<dynamic>("SELECT version, progress, doc_status, no_source, title FROM lc_legacy_hdr WHERE id = 100");
+        ((long)migratedHdr.version).Should().Be(5L);
+        ((long)migratedHdr.progress).Should().Be(0L);
+        ((long)migratedHdr.doc_status).Should().Be(0L);
+        ((long)migratedHdr.no_source).Should().Be(0L);
+        ((string)migratedHdr.title).Should().Be("legacy-row");
+
+        var migratedDtl = await db.Ado.SqlQuerySingleAsync<dynamic>("SELECT version, progress FROM lc_legacy_dtl WHERE id = 200");
+        ((long)migratedDtl.version).Should().Be(3L);
+        ((long)migratedDtl.progress).Should().Be(0L);
+
+        // 二次迁移完全幂等
+        var secondRun = await LowCodeSystemColumnsMigrator.MigrateAsync(db);
+        secondRun.Should().Be(0);
+
+        // 验证重建表回退路径也可无损重命名并保留唯一索引
+        await db.Ado.ExecuteCommandAsync("ALTER TABLE \"lc_legacy_hdr\" RENAME COLUMN \"version\" TO \"row_version\"");
+        await LowCodeSystemColumnsMigrator.RebuildSqliteTableRenamingColumnAsync(db, "lc_legacy_hdr", "row_version", "version");
+        var afterFallbackCols = db.DbMaintenance.GetColumnInfosByTableName("lc_legacy_hdr", false).Select(c => c.DbColumnName).ToList();
+        afterFallbackCols.Should().Contain("version").And.NotContain("row_version");
+        var afterFallbackRow = await db.Ado.SqlQuerySingleAsync<dynamic>("SELECT version, title FROM lc_legacy_hdr WHERE id = 100");
+        ((long)afterFallbackRow.version).Should().Be(5L);
+        ((string)afterFallbackRow.title).Should().Be("legacy-row");
     }
 }

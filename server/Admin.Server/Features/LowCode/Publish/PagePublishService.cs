@@ -7,6 +7,7 @@ using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Ddl;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.System;
 using Admin.Server.Features.System.Auth;
 using Admin.Server.Features.System.Menus.Entities;
@@ -35,19 +36,30 @@ public sealed class PagePublishService(
     ILowCodeDdlExecutor ddlExecutor,
     ICurrentUser currentUser,
     ICurrentTenant currentTenant,
-    IMemoryCache cache) : IPagePublishService
+    IMemoryCache cache,
+    ISystemPageSourceRegistry? systemSourceRegistry = null) : IPagePublishService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
         PropertyNameCaseInsensitive = true
     };
 
+    private static readonly (string Action, string Title)[] StandardButtonOrder =
+    [
+        (PermissionActions.Create, "新增"),
+        (PermissionActions.Update, "编辑"),
+        (PermissionActions.Delete, "删除"),
+        (PermissionActions.Import, "导入"),
+        (PermissionActions.Export, "导出"),
+        (PermissionActions.Audit, "审核/确认"),
+        (PermissionActions.Unaudit, "反审核/取消确认"),
+        (PermissionActions.Other, "更多功能")
+    ];
+
     public async Task<PublishPreviewDto> PreviewAsync(long pageId, CancellationToken ct = default)
     {
         var page = await LoadPageAsync(pageId, ct);
-        var compiled = PageConfigValidator.ParseValidateAndCompile(page.DraftJson, out _);
-        var (existingTables, existingColumns, previouslyHadAudit) = await LoadExistingMetaAsync(page.Id, ct);
-        var diff = DdlDiffCalculator.Calculate(compiled, existingTables, existingColumns, previouslyHadAudit);
+        var (_, diff) = await PreparePublishPlanAsync(page, ct);
 
         return new PublishPreviewDto
         {
@@ -62,9 +74,7 @@ public sealed class PagePublishService(
         CancellationToken ct = default)
     {
         var page = await LoadPageAsync(pageId, ct);
-        var compiled = PageConfigValidator.ParseValidateAndCompile(page.DraftJson, out var config);
-        var (existingTables, existingColumns, previouslyHadAudit) = await LoadExistingMetaAsync(page.Id, ct);
-        var diff = DdlDiffCalculator.Calculate(compiled, existingTables, existingColumns, previouslyHadAudit);
+        var (config, diff) = await PreparePublishPlanAsync(page, ct);
 
         if (diff.HasDestructiveChanges && !request.ConfirmDestructive)
         {
@@ -75,10 +85,11 @@ public sealed class PagePublishService(
         var tenantId = currentTenant.TenantId ?? currentUser.TenantId ?? 0;
         var newVersion = page.PublishedVersion + 1;
         var ddlJson = JsonSerializer.Serialize(diff.Changes, AdminJsonOptions.Default);
+        var canonicalConfigJson = JsonSerializer.Serialize(config, AdminJsonOptions.Default);
 
         await DbTransactionHelper.ExecuteAsync(db, async () =>
         {
-            // 1. 执行 DDL（建表 / 改列 / SQLite 重建表）
+            // 1. 执行 DDL（建表 / 改列 / SQLite 重建表；system 模式仅对 ext_* 扩展列执行）
             await ddlExecutor.ExecuteAsync(db, diff, ct);
 
             // 2. 同步 lc_table 与 lc_column 元数据
@@ -91,7 +102,7 @@ public sealed class PagePublishService(
                 TenantId = page.TenantId,
                 PageId = page.Id,
                 Version = newVersion,
-                ConfigJson = page.DraftJson,
+                ConfigJson = canonicalConfigJson,
                 DdlJson = ddlJson,
                 PublishedBy = currentUser.UserId ?? 0,
                 PublishedAt = now
@@ -133,6 +144,38 @@ public sealed class PagePublishService(
         }
 
         return PublishOutcome.Succeeded(PageConfigService.ToDto(page), diff.Changes);
+    }
+
+    private async Task<(PageConfig Config, DdlDiffResult Diff)> PreparePublishPlanAsync(
+        LcPage page,
+        CancellationToken ct)
+    {
+        var compiled = PageConfigValidator.ParseValidateAndCompile(page.DraftJson, out var config);
+        var (existingTables, existingColumns, previouslyHadAudit) = await LoadExistingMetaAsync(page.Id, ct);
+
+        if (string.Equals(config.Basic.Storage, "system", StringComparison.Ordinal))
+        {
+            if (systemSourceRegistry is null)
+            {
+                throw new BizException("系统表数据源注册表未配置，无法发布绑定系统表页面");
+            }
+
+            var sourceCode = config.Basic.SystemSource?.Trim() ?? string.Empty;
+            var systemSource = systemSourceRegistry.GetSource(sourceCode)
+                ?? throw new BizException($"绑定的系统数据源 '{sourceCode}' 不存在");
+
+            var sysErrors = PageConfigValidator.ValidateAgainstSystemSource(config, systemSource);
+            if (sysErrors.Count > 0)
+            {
+                throw PageConfigValidator.ToValidationException(sysErrors);
+            }
+
+            var sysDiff = DdlDiffCalculator.CalculateSystemBindingDiff(config, systemSource, existingTables, existingColumns);
+            return (config, sysDiff);
+        }
+
+        var autoDiff = DdlDiffCalculator.Calculate(compiled, existingTables, existingColumns, previouslyHadAudit);
+        return (config, autoDiff);
     }
 
     private async Task<LcPage> LoadPageAsync(long pageId, CancellationToken ct)
@@ -183,7 +226,8 @@ public sealed class PagePublishService(
     {
         foreach (var tablePlan in diff.TablePlans)
         {
-            if (tablePlan.Action == TableDdlAction.CreateTable)
+            if (tablePlan.Action == TableDdlAction.CreateTable
+                || (tablePlan.IsSystemTable && tablePlan.ExistingTable is null))
             {
                 var table = new LcTable
                 {
@@ -426,12 +470,18 @@ public sealed class PagePublishService(
 
         var existingByCode = new Dictionary<string, SysMenu>(StringComparer.Ordinal);
         var obsoleteButtonIds = new List<long>();
+        var obsoleteStandardButtonIds = new List<long>();
 
         foreach (var btn in existingButtons)
         {
             if (string.IsNullOrWhiteSpace(btn.PermissionCode) || !desiredByCode.ContainsKey(btn.PermissionCode))
             {
                 obsoleteButtonIds.Add(btn.Id);
+                if (string.IsNullOrWhiteSpace(btn.PermissionCode)
+                    || !btn.PermissionCode.Contains(":action:", StringComparison.Ordinal))
+                {
+                    obsoleteStandardButtonIds.Add(btn.Id);
+                }
             }
             else
             {
@@ -441,11 +491,15 @@ public sealed class PagePublishService(
 
         if (obsoleteButtonIds.Count > 0)
         {
+            // 软删除已失效按钮菜单使其不再出现；对独立权限码 lc:{page}:action:{code} 保留已有角色/租户授权记录以便追溯（Spec §7.6）
             await db.SoftDeleteAsync<SysMenu>(m => obsoleteButtonIds.Contains(m.Id), currentUser.UserId);
-            using (db.WithoutTenantFilter())
+            if (obsoleteStandardButtonIds.Count > 0)
             {
-                await db.SoftDeleteAsync<SysTenantMenu>(tm => obsoleteButtonIds.Contains(tm.MenuId), currentUser.UserId);
-                await db.SoftDeleteAsync<SysRoleMenu>(rm => obsoleteButtonIds.Contains(rm.MenuId), currentUser.UserId);
+                using (db.WithoutTenantFilter())
+                {
+                    await db.SoftDeleteAsync<SysTenantMenu>(tm => obsoleteStandardButtonIds.Contains(tm.MenuId), currentUser.UserId);
+                    await db.SoftDeleteAsync<SysRoleMenu>(rm => obsoleteStandardButtonIds.Contains(rm.MenuId), currentUser.UserId);
+                }
             }
         }
 
@@ -500,47 +554,75 @@ public sealed class PagePublishService(
         var result = new List<(string Title, string PermissionCode, int Sort)>();
         var sort = 1;
 
-        var auditEnabled = string.Equals(config.Basic.Audit, "confirmAudit", StringComparison.Ordinal);
-        var builtin = config.Actions?.Builtin ?? new BuiltinActionsConfig
-        {
-            Add = true,
-            Edit = true,
-            Delete = true,
-            Import = true,
-            Export = true,
-            Print = true,
-            Confirm = auditEnabled,
-            Audit = auditEnabled
-        };
+        var actions = config.Actions ?? [];
+        var enabledStandardActions = new HashSet<string>(StringComparer.Ordinal);
+        var standaloneActions = new List<(string Code, string Label)>();
+        var seenStandaloneCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        if (builtin.Add) result.Add(("新增", $"lc:{pageCode}:{PermissionActions.Create}", sort++));
-        if (builtin.Edit) result.Add(("编辑", $"lc:{pageCode}:{PermissionActions.Update}", sort++));
-        if (builtin.Delete) result.Add(("删除", $"lc:{pageCode}:{PermissionActions.Delete}", sort++));
-        if (builtin.Import) result.Add(("导入", $"lc:{pageCode}:{PermissionActions.Import}", sort++));
-        if (builtin.Export) result.Add(("导出", $"lc:{pageCode}:{PermissionActions.Export}", sort++));
-        if (auditEnabled && (builtin.Confirm || builtin.Audit))
+        foreach (var action in actions)
         {
-            result.Add(("审核/确认", $"lc:{pageCode}:{PermissionActions.Audit}", sort++));
-            result.Add(("反审核/取消确认", $"lc:{pageCode}:{PermissionActions.Unaudit}", sort++));
-        }
-
-        var customActions = config.Actions?.Custom ?? [];
-        var hasCustomActions = customActions.Any(c => !string.IsNullOrWhiteSpace(c.Code));
-        if (builtin.Print || hasCustomActions)
-        {
-            result.Add(("更多功能", $"lc:{pageCode}:{PermissionActions.Other}", sort++));
-        }
-
-        foreach (var custom in customActions)
-        {
-            if (string.IsNullOrWhiteSpace(custom.Code) || !custom.Standalone)
+            if (!action.Enabled)
                 continue;
 
-            var label = string.IsNullOrWhiteSpace(custom.Label) ? custom.Code.Trim() : custom.Label.Trim();
-            result.Add((label, $"lc:{pageCode}:action:{custom.Code.Trim()}", sort++));
+            var permAction = ResolveActionPermission(action);
+            if (!string.Equals(permAction, PermissionActions.Select, StringComparison.Ordinal))
+            {
+                enabledStandardActions.Add(permAction);
+            }
+
+            if (action.Standalone && !string.IsNullOrWhiteSpace(action.Code))
+            {
+                var trimmedCode = action.Code.Trim();
+                if (seenStandaloneCodes.Add(trimmedCode))
+                {
+                    var label = string.IsNullOrWhiteSpace(action.Label) ? trimmedCode : action.Label.Trim();
+                    standaloneActions.Add((trimmedCode, label));
+                }
+            }
+        }
+
+        foreach (var (actionKey, title) in StandardButtonOrder)
+        {
+            if (enabledStandardActions.Contains(actionKey))
+            {
+                result.Add((title, $"lc:{pageCode}:{actionKey}", sort++));
+            }
+        }
+
+        foreach (var (code, label) in standaloneActions)
+        {
+            result.Add((label, $"lc:{pageCode}:action:{code}", sort++));
         }
 
         return result;
+    }
+
+    private static string ResolveActionPermission(PageActionConfig action)
+    {
+        if (!string.IsNullOrWhiteSpace(action.Permission)
+            && PermissionActions.IsStandardAction(action.Permission))
+        {
+            return action.Permission.Trim().ToLowerInvariant();
+        }
+
+        return action.Handler?.Trim() switch
+        {
+            "builtin.new" => PermissionActions.Create,
+            "builtin.edit" => PermissionActions.Update,
+            "builtin.view" or "builtin.trace" => PermissionActions.Select,
+            "builtin.delete" => PermissionActions.Delete,
+            "builtin.import" => PermissionActions.Import,
+            "builtin.export" => PermissionActions.Export,
+            "builtin.flow.confirm"
+                or "builtin.flow.audit"
+                or "builtin.flow.reject"
+                or "builtin.flow.close"
+                or "builtin.flow.reopen" => PermissionActions.Audit,
+            "builtin.flow.unconfirm"
+                or "builtin.flow.unaudit"
+                or "builtin.revokeLine" => PermissionActions.Unaudit,
+            _ => PermissionActions.Other
+        };
     }
 
     private static long? ParseParentMenuId(string? parentId)

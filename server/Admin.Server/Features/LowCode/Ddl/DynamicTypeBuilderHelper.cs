@@ -7,7 +7,7 @@ using SqlSugar;
 namespace Admin.Server.Features.LowCode.Ddl;
 
 /// <summary>
-/// 动态低代码实体基类（包含租户、软删除、机构数据权限及乐观锁版本号 <c>row_version</c>）。
+/// 动态低代码实体基类（包含租户、软删除、机构数据权限、乐观锁版本号 <c>version</c> 与执行进度 <c>progress</c>）。
 /// <para>
 /// SqlSugar 5.1.4.221 <c>DynamicBuilder.CreateProperty</c> 会生成非虚访问器，
 /// 通过基类直接实现 <see cref="EntityBase"/> 与 <see cref="IOrgScoped"/> 可原生接入全局查询过滤器。
@@ -18,13 +18,16 @@ public abstract class LowCodeDynamicEntityBase : EntityBase, IOrgScoped
     [SugarColumn(ColumnName = "org_id")]
     public long OrgId { get; set; }
 
-    [SugarColumn(ColumnName = "row_version")]
-    public int RowVersion { get; set; } = 1;
+    [SugarColumn(ColumnName = "version")]
+    public int Version { get; set; } = 1;
+
+    [SugarColumn(ColumnName = "progress")]
+    public int Progress { get; set; }
 }
 
 /// <summary>
-/// 启用审核流程（<c>audit == "confirmAudit"</c>）时的单头动态实体基类。
-/// 在基础系统列之外注入 <c>doc_status</c>、<c>confirmed_by/at</c>、<c>audited_by/at</c>。
+/// 启用审核或单据流转时的单头动态实体基类。
+/// 在基础系统列之外注入 <c>doc_status</c>、<c>confirmed_by/at</c>、<c>audited_by/at</c>、<c>closed_by/at</c> 与 <c>no_source</c>。
 /// </summary>
 public abstract class LowCodeAuditHeaderDynamicEntityBase : LowCodeDynamicEntityBase
 {
@@ -42,6 +45,15 @@ public abstract class LowCodeAuditHeaderDynamicEntityBase : LowCodeDynamicEntity
 
     [SugarColumn(ColumnName = "audited_at", IsNullable = true)]
     public DateTime? AuditedAt { get; set; }
+
+    [SugarColumn(ColumnName = "closed_by", IsNullable = true)]
+    public long? ClosedBy { get; set; }
+
+    [SugarColumn(ColumnName = "closed_at", IsNullable = true)]
+    public DateTime? ClosedAt { get; set; }
+
+    [SugarColumn(ColumnName = "no_source")]
+    public bool NoSource { get; set; }
 }
 
 /// <summary>
@@ -61,6 +73,21 @@ public abstract class LowCodeDetailDynamicEntityBase : LowCodeDynamicEntityBase
 /// </summary>
 public static class DynamicTypeBuilderHelper
 {
+    /// <summary>
+    /// 解析字段对应的物理列名：扩展字段固定加上 <c>ext_</c> 前缀（若已带 <c>ext_</c> 前缀则不重复拼接）。
+    /// </summary>
+    public static string ToPhysicalColumnName(string code, bool isExtension)
+    {
+        var trimmed = code?.Trim() ?? string.Empty;
+        if (!isExtension || string.IsNullOrEmpty(trimmed))
+        {
+            return trimmed;
+        }
+
+        return trimmed.StartsWith("ext_", StringComparison.OrdinalIgnoreCase)
+            ? trimmed
+            : $"ext_{trimmed}";
+    }
     /// <summary>根据物理表名、角色、是否包含审核列与列定义构建动态 CLR 类型。</summary>
     public static Type BuildEntityType(
         ISqlSugarClient db,

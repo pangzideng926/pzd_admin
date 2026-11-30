@@ -48,7 +48,7 @@ public sealed class PagesController(
     public async Task<ApiResult<PageDto>> Create([FromBody] PageSaveRequest request, CancellationToken ct)
         => ApiResult.Ok(await pageConfigService.CreateAsync(request, ct));
 
-    /// <summary>更新低代码页面草稿（已发布页面不可修改编码）。</summary>
+    /// <summary>更新低代码页面草稿（已发布页面不可修改编码、存储方式与绑定的系统数据源）。</summary>
     [HttpPut("{id:long}")]
     [Permission("lowcode:page:update")]
     [OpLog("编辑低代码页面", "低代码")]

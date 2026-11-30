@@ -33,6 +33,9 @@ public sealed class GenericLowCodeDdlExecutor : ILowCodeDdlExecutor
 
     private static void CreateTable(ISqlSugarClient db, TableDdlPlan plan)
     {
+        if (plan.IsSystemTable)
+            return;
+
         var activeColumns = plan.Columns
             .Where(c => c.Target is not null)
             .Select(c => c.Target!)
@@ -59,7 +62,7 @@ public sealed class GenericLowCodeDdlExecutor : ILowCodeDdlExecutor
 
     private static void AlterTable(ISqlSugarClient db, TableDdlPlan plan)
     {
-        if (plan.Role == LcTableRole.Header && plan.HasAuditColumns)
+        if (!plan.IsSystemTable && plan.Role == LcTableRole.Header && plan.HasAuditColumns)
         {
             EnsureAuditColumnsExist(db, plan.PhysicalName);
         }
@@ -68,8 +71,11 @@ public sealed class GenericLowCodeDdlExecutor : ILowCodeDdlExecutor
         {
             if (colPlan.Action == ColumnDdlAction.Add && colPlan.Target is not null)
             {
-                var dbCol = DynamicTypeBuilderHelper.ToDbColumnInfo(colPlan.Target);
-                db.DbMaintenance.AddColumn(plan.PhysicalName, dbCol);
+                if (!db.DbMaintenance.IsAnyColumn(plan.PhysicalName, colPlan.Target.Code, false))
+                {
+                    var dbCol = DynamicTypeBuilderHelper.ToDbColumnInfo(colPlan.Target);
+                    db.DbMaintenance.AddColumn(plan.PhysicalName, dbCol);
+                }
             }
             else if (colPlan.RequiresColumnRebuild)
             {
@@ -108,16 +114,36 @@ public sealed class GenericLowCodeDdlExecutor : ILowCodeDdlExecutor
 
     private static void EnsureAuditColumnsExist(ISqlSugarClient db, string physicalName)
     {
-        if (!db.DbMaintenance.IsAnyColumn(physicalName, "doc_status", false))
+        foreach (var (colName, propName) in new (string, string)[]
+        {
+            ("progress", "Progress"),
+            ("doc_status", "DocStatus")
+        })
+        {
+            if (!db.DbMaintenance.IsAnyColumn(physicalName, colName, false))
+            {
+                db.DbMaintenance.AddColumn(physicalName, new DbColumnInfo
+                {
+                    DbColumnName = colName,
+                    PropertyName = propName,
+                    DataType = "integer",
+                    DefaultValue = "0",
+                    IsNullable = false,
+                    PropertyType = typeof(int)
+                });
+            }
+        }
+
+        if (!db.DbMaintenance.IsAnyColumn(physicalName, "no_source", false))
         {
             db.DbMaintenance.AddColumn(physicalName, new DbColumnInfo
             {
-                DbColumnName = "doc_status",
-                PropertyName = "DocStatus",
-                DataType = "integer",
+                DbColumnName = "no_source",
+                PropertyName = "NoSource",
+                DataType = "bit",
                 DefaultValue = "0",
                 IsNullable = false,
-                PropertyType = typeof(int)
+                PropertyType = typeof(bool)
             });
         }
 
@@ -126,7 +152,9 @@ public sealed class GenericLowCodeDdlExecutor : ILowCodeDdlExecutor
             ("confirmed_by", "ConfirmedBy", "bigint", typeof(long?)),
             ("confirmed_at", "ConfirmedAt", "datetime", typeof(DateTime?)),
             ("audited_by", "AuditedBy", "bigint", typeof(long?)),
-            ("audited_at", "AuditedAt", "datetime", typeof(DateTime?))
+            ("audited_at", "AuditedAt", "datetime", typeof(DateTime?)),
+            ("closed_by", "ClosedBy", "bigint", typeof(long?)),
+            ("closed_at", "ClosedAt", "datetime", typeof(DateTime?))
         })
         {
             if (!db.DbMaintenance.IsAnyColumn(physicalName, colName, false))
