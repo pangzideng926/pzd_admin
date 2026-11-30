@@ -30,6 +30,7 @@ public static class DatabaseInitializer
             typeof(SysRole),
             typeof(SysRoleMenu),
             typeof(SysRoleOrg),
+            typeof(SysFieldPerm),
             typeof(SysMenu),
             typeof(SysDictType),
             typeof(SysDictData),

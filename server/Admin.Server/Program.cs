@@ -6,6 +6,7 @@ using Admin.Server.Features.Print;
 using Admin.Server.Features.System;
 using Admin.Server.Features.System.Auth;
 using Admin.Server.Features.System.Logs;
+using Admin.Server.Features.System.Roles;
 using Admin.Server.Persistence;
 using SqlSugar;
 
@@ -18,6 +19,7 @@ builder.Services.AddOrgIamServices();
 builder.Services.AddLogsServices();
 builder.Services.AddLowCodeMetaServices();
 builder.Services.AddLowCodeRuntimeServices();
+builder.Services.AddFieldPermServices();
 builder.Services.AddPrintServices();
 
 var app = builder.Build();
