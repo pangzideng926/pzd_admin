@@ -24,6 +24,8 @@ using Admin.Server.Features.System.Roles.Entities;
 using Admin.Server.Features.System.SerialRules.Entities;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Features.Warehouse.OtherScrap;
+using Admin.Server.Features.Warehouse.OtherScrap.Entities;
 using Admin.Server.Features.Warehouse.Stocktake;
 using Admin.Server.Features.Warehouse.Stocktake.Entities;
 using Admin.Server.Persistence;
@@ -43,61 +45,7 @@ namespace Admin.Tests.Integration;
 public sealed class StocktakeFlowTests
 {
     private static readonly JsonSerializerOptions JsonOptions = AdminJsonOptions.Default;
-    private const string OthOutDocType = "oth_out";
-
-    [SugarTable("test_stk_oth_out")]
-    private sealed class TestOthOutHeader : WmsDocumentHeaderBase { }
-
-    [SugarTable("test_stk_oth_out_line")]
-    private sealed class TestOthOutLine : WmsDocumentLineBase { }
-
-    [SugarTable("test_stk_oth_out_barcode")]
-    private sealed class TestOthOutBarcode : WmsDocumentBarcodeBase { }
-
-    private sealed class TestOthOutDocTypeProvider : IDocTypeDefinitionProvider
-    {
-        public IEnumerable<DocTypeDefinition> GetDefinitions()
-        {
-            yield return new DocTypeDefinition(
-                Code: OthOutDocType,
-                Name: "其他出库单",
-                Category: DocCategory.Business,
-                AuditMode: DocAuditMode.ConfirmAudit,
-                Tables: new DocTables(
-                    "test_stk_oth_out",
-                    "test_stk_oth_out_line",
-                    "test_stk_oth_out_barcode",
-                    typeof(TestOthOutHeader),
-                    typeof(TestOthOutLine),
-                    typeof(TestOthOutBarcode)),
-                States: StateMachineSpec.CreateDefault(DocAuditMode.ConfirmAudit),
-                Slots:
-                [
-                    new QtySlotSpec("qty", "qty", "出库数量", IsTotalTarget: true),
-                    new QtySlotSpec("executed_qty", "executed_qty", "已出库数量", IsExecutionTarget: true)
-                ],
-                Execution: new Dictionary<DocAction, ExecutionSpec>
-                {
-                    [DocAction.Audit] = new(PostingMode: DocPostingMode.None),
-                    [DocAction.Execute] = new(
-                        PostingMode: DocPostingMode.StockOutbound,
-                        ChangeType: InventoryChangeTypes.OtherOutbound),
-                    [DocAction.Unexecute] = new(ReverseOnAction: true)
-                },
-                Gates:
-                [
-                    new GateBinding(DocGateStage.Save, DocumentGateCodes.LinesNotEmpty),
-                    new GateBinding(DocGateStage.Save, DocumentGateCodes.MaterialEnabled),
-                    new GateBinding(DocGateStage.Save, DocumentGateCodes.UomPrecision),
-                    new GateBinding(DocGateStage.Save, DocumentGateCodes.LocationBelongsToWarehouse)
-                ],
-                Extensions: [],
-                AutoAuditParam: null,
-                NumberRule: "test_oth_out_no",
-                DefaultNumberPattern: "OOT-{yyyyMMdd}-{seq:4}",
-                SupportsProgress: true);
-        }
-    }
+    private const string OthOutDocType = OtherScrapDocTypes.OthOut;
 
     private sealed class StocktakeAppFactory : IAsyncLifetime, IDisposable
     {
@@ -117,8 +65,8 @@ public sealed class StocktakeFlowTests
                 });
                 builder.ConfigureServices(services =>
                 {
+                    services.AddOtherScrapServices();
                     services.AddStocktakeServices();
-                    services.AddSingleton<IDocTypeDefinitionProvider, TestOthOutDocTypeProvider>();
                 });
             });
         }
@@ -128,10 +76,10 @@ public sealed class StocktakeFlowTests
             _ = Factory.CreateClient();
             await using var scope = Factory.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            OtherScrapSchemaMigrator.InitializeTables(db);
             StocktakeSchemaMigrator.InitializeTables(db);
-            db.CodeFirst.InitTables(typeof(TestOthOutHeader), typeof(TestOthOutLine), typeof(TestOthOutBarcode));
+            await OtherScrapSeeder.SeedAsync(db);
             await StocktakeSeeder.SeedAsync(db);
-            await SeedOthOutPageAsync(db);
         }
 
         public Task DisposeAsync()
@@ -159,114 +107,6 @@ public sealed class StocktakeFlowTests
         long Mat1Id,
         long Mat2Id,
         long Mat3Id);
-
-    private static async Task SeedOthOutPageAsync(ISqlSugarClient db)
-    {
-        using (db.WithoutTenantFilter())
-        using (db.WithoutDataScopeFilter())
-        {
-            var tenantIds = await db.Queryable<SysTenant>()
-                .Where(t => !t.IsDeleted)
-                .Select(t => t.Id)
-                .ToListAsync();
-
-            var now = DateTime.UtcNow;
-            var cfg = new PageConfig
-            {
-                Basic = new PageBasicConfig
-                {
-                    Code = OthOutDocType,
-                    Name = "其他出库单",
-                    Category = "business",
-                    Storage = "system",
-                    SystemSource = OthOutDocType,
-                    Layout = "masterDetail",
-                    Audit = "confirmAudit"
-                },
-                Header = new PageHeaderConfig
-                {
-                    Columns = 2,
-                    Fields =
-                    [
-                        new() { Code = "doc_no", Label = "单号", DataType = "string", Length = 64, Control = "serial", Required = true, Unique = true, Default = new FieldDefaultConfig { Type = "serial", Value = JsonSerializer.SerializeToElement("OOT-{yyyyMMdd}-{seq:4}", JsonOptions) } },
-                        new() { Code = "warehouse_id", Label = "仓库", DataType = "string", Length = 32, Control = "input" },
-                        new() { Code = "remark", Label = "备注", DataType = "text", Length = 500, Control = "textarea" }
-                    ]
-                },
-                Details =
-                [
-                    new DetailTableConfig
-                    {
-                        Code = "lines",
-                        Title = "单据明细",
-                        Kind = "edit",
-                        MinRows = 1,
-                        Fields =
-                        [
-                            new() { Code = "material_id", Label = "物料", DataType = "string", Length = 32, Control = "input", Required = true },
-                            new() { Code = "uom_id", Label = "单位", DataType = "string", Length = 32, Control = "input" },
-                            new() { Code = "qty", Label = "出库数量", DataType = "decimal", Precision = 18, Scale = 6, Control = "decimal", Required = true, Slot = "plan" },
-                            new() { Code = "executed_qty", Label = "已出库数量", DataType = "decimal", Precision = 18, Scale = 6, Control = "decimal", Slot = "done" },
-                            new() { Code = "warehouse_id", Label = "仓库", DataType = "string", Length = 32, Control = "input" },
-                            new() { Code = "location_id", Label = "库位", DataType = "string", Length = 32, Control = "input" },
-                            new() { Code = "lot_no", Label = "批号", DataType = "string", Length = 64, Control = "input" }
-                        ]
-                    }
-                ],
-                Actions =
-                [
-                    new() { Code = "new", Label = "新增", Sort = 1, Scope = "toolbar", Handler = "builtin.new", Permission = "create", Enabled = true },
-                    new() { Code = "edit", Label = "编辑", Sort = 2, Scope = "row", Handler = "builtin.edit", Permission = "update", Enabled = true },
-                    new() { Code = "view", Label = "查看", Sort = 3, Scope = "row", Handler = "builtin.view", Permission = "select", Enabled = true },
-                    new() { Code = "delete", Label = "删除", Sort = 4, Scope = "batch", Handler = "builtin.delete", Permission = "delete", Enabled = true },
-                    new() { Code = "confirm", Label = "确认", Sort = 5, Scope = "batch", Handler = "builtin.flow.confirm", Permission = "audit", Enabled = true },
-                    new() { Code = "audit", Label = "审核", Sort = 6, Scope = "batch", Handler = "builtin.flow.audit", Permission = "audit", Enabled = true },
-                    new() { Code = "execute", Label = "执行出库", Sort = 7, Scope = "batch", Handler = "execute", Permission = "other", Enabled = true },
-                    new() { Code = "unexecute", Label = "反执行", Sort = 8, Scope = "batch", Handler = "unexecute", Permission = "other", Enabled = true }
-                ],
-                Menu = new PageMenuConfig { ParentId = "0", Sort = 99, Client = "All" }
-            };
-
-            var json = JsonSerializer.Serialize(cfg, JsonOptions);
-            foreach (var tenantId in tenantIds)
-            {
-                var exists = await db.Queryable<LcPage>()
-                    .AnyAsync(p => p.TenantId == tenantId && p.Code == OthOutDocType && !p.IsDeleted);
-                if (exists)
-                {
-                    continue;
-                }
-
-                var pageId = SnowFlakeSingle.Instance.NextId();
-                await db.Insertable(new LcPage
-                {
-                    Id = pageId,
-                    TenantId = tenantId,
-                    Code = OthOutDocType,
-                    Name = "其他出库单",
-                    Status = LcPageStatus.Published,
-                    DraftJson = json,
-                    PublishedVersion = 1,
-                    PublishedAt = now,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                }).ExecuteCommandAsync();
-
-                await db.Insertable(new LcPageVersion
-                {
-                    Id = SnowFlakeSingle.Instance.NextId(),
-                    TenantId = tenantId,
-                    PageId = pageId,
-                    Version = 1,
-                    ConfigJson = json,
-                    DdlJson = "[]",
-                    PublishedAt = now,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                }).ExecuteCommandAsync();
-            }
-        }
-    }
 
     private static HttpRequestMessage Authorized(
         HttpMethod method,
