@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { App as AntdApp, ConfigProvider } from 'antd';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Toaster } from 'sonner';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/app/stores/authStore';
 import { compileSchema } from '@/features/lowcode/compiler/compileSchema';
 import { DataScopeType } from '@/shared/api/types';
@@ -41,30 +41,6 @@ vi.mock('@/app/http', () => ({
   },
 }));
 
-beforeAll(() => {
-  Object.defineProperty(window, 'matchMedia', {
-    writable: true,
-    value: vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  });
-
-  if (!globalThis.ResizeObserver) {
-    globalThis.ResizeObserver = class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
-});
-
 function renderRolesPage() {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -74,11 +50,8 @@ function renderRolesPage() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ConfigProvider>
-        <AntdApp>
-          <RolesPage />
-        </AntdApp>
-      </ConfigProvider>
+      <RolesPage />
+      <Toaster />
     </QueryClientProvider>,
   );
 }
@@ -206,7 +179,9 @@ describe('Role Field Permissions', () => {
     renderRolesPage();
 
     expect(await screen.findByText('普通员工')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /字段权限/ })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /字段权限/ }),
+    ).not.toBeInTheDocument();
   });
 
   it('opens FieldPermDrawer, loads main and detail fields, switches modes, applies batch action, and saves payload', async () => {
@@ -224,8 +199,10 @@ describe('Role Field Permissions', () => {
     });
 
     const formSelect = within(drawer).getByLabelText('选择低代码表单');
-    fireEvent.mouseDown(formSelect);
-    const formOption = await screen.findByText('采购订单 (purchase_order)');
+    await user.click(formSelect);
+    const formOption = await screen.findByRole('option', {
+      name: '采购订单 (purchase_order)',
+    });
     await user.click(formOption);
 
     await waitFor(() => {
@@ -240,18 +217,18 @@ describe('Role Field Permissions', () => {
 
     // Switch individual field modes
     const orderNoRow = within(drawer).getByTestId('field-perm-row-order_no');
-    await user.click(within(orderNoRow).getByText('只读'));
+    await user.click(within(orderNoRow).getByRole('tab', { name: '只读' }));
 
     const amountRow = within(drawer).getByTestId('field-perm-row-amount');
-    await user.click(within(amountRow).getByText('隐藏'));
+    await user.click(within(amountRow).getByRole('tab', { name: '隐藏' }));
 
     const qtyRow = within(drawer).getByTestId('field-perm-row-items.qty');
-    await user.click(within(qtyRow).getByText('可编辑'));
+    await user.click(within(qtyRow).getByRole('tab', { name: '可编辑' }));
 
     // Batch quick-set followed by an override
     await user.click(within(drawer).getByRole('button', { name: '全部只读' }));
-    await user.click(within(amountRow).getByText('隐藏'));
-    await user.click(within(orderNoRow).getByText('可编辑'));
+    await user.click(within(amountRow).getByRole('tab', { name: '隐藏' }));
+    await user.click(within(orderNoRow).getByRole('tab', { name: '可编辑' }));
 
     await user.click(within(drawer).getByRole('button', { name: /保\s*存/ }));
 
@@ -276,15 +253,19 @@ describe('Role Field Permissions', () => {
 
     const drawer = await screen.findByRole('dialog');
     const formSelect = within(drawer).getByLabelText('选择低代码表单');
-    fireEvent.mouseDown(formSelect);
-    await user.click(await screen.findByText('采购订单 (purchase_order)'));
+    await user.click(formSelect);
+    await user.click(
+      await screen.findByRole('option', { name: '采购订单 (purchase_order)' }),
+    );
 
-    expect(await within(drawer).findByTestId('field-perm-row-items.sku')).toBeInTheDocument();
+    expect(
+      await within(drawer).findByTestId('field-perm-row-items.sku'),
+    ).toBeInTheDocument();
 
     await user.click(within(drawer).getByRole('button', { name: '全部隐藏' }));
     await user.click(within(drawer).getByRole('button', { name: '全部可编辑' }));
     const skuRow = within(drawer).getByTestId('field-perm-row-items.sku');
-    await user.click(within(skuRow).getByText('隐藏'));
+    await user.click(within(skuRow).getByRole('tab', { name: '隐藏' }));
 
     await user.click(within(drawer).getByRole('button', { name: /保\s*存/ }));
 

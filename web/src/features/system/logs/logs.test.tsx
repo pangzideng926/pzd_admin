@@ -2,8 +2,7 @@ import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { App as AntdApp, ConfigProvider } from 'antd';
-import zhCN from 'antd/locale/zh_CN';
+import { Toaster } from 'sonner';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/app/stores/authStore';
 import LogsPage from './index';
@@ -21,28 +20,6 @@ vi.mock('@/app/http', () => ({
 }));
 
 beforeAll(() => {
-  Object.defineProperty(window, 'matchMedia', {
-    writable: true,
-    value: vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  });
-
-  if (typeof globalThis.ResizeObserver === 'undefined') {
-    globalThis.ResizeObserver = class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
-
   if (typeof URL.createObjectURL !== 'function') {
     Object.defineProperty(URL, 'createObjectURL', {
       writable: true,
@@ -67,9 +44,8 @@ function renderWithProviders(ui: ReactNode) {
 
   return render(
     <QueryClientProvider client={queryClient}>
-      <ConfigProvider locale={zhCN}>
-        <AntdApp>{ui}</AntdApp>
-      </ConfigProvider>
+      {ui}
+      <Toaster />
     </QueryClientProvider>,
   );
 }
@@ -109,7 +85,8 @@ const exLogRow = {
   tenantId: 't1',
   exceptionType: 'InvalidOperationException',
   message: 'Unexpected failure',
-  stackTrace: 'at Admin.Server.Controllers.DemoController.Run()\n  at Microsoft.AspNetCore...',
+  stackTrace:
+    'at Admin.Server.Controllers.DemoController.Run()\n  at Microsoft.AspNetCore...',
   method: 'GET',
   url: '/api/v1/demo/fail',
   requestParams: 'secret=***&page=1',
@@ -201,7 +178,9 @@ describe('LogsPage', () => {
     });
 
     await user.click(screen.getByRole('tab', { name: '异常日志' }));
-    expect(await screen.findByText('InvalidOperationException')).toBeInTheDocument();
+    expect(
+      await screen.findByText('InvalidOperationException'),
+    ).toBeInTheDocument();
     expect(mocks.httpGet).toHaveBeenCalledWith('/logs/ex', {
       params: { page: 1, pageSize: 10 },
     });
@@ -244,11 +223,13 @@ describe('LogsPage', () => {
     expect(opParamsPre).toHaveTextContent('"token": "***"');
 
     // Close drawer
-    await user.click(screen.getByRole('button', { name: '关闭' }));
+    await user.click(screen.getByRole('button', { name: '关闭抽屉' }));
 
     // 2. Exception log detail: traceId and stackTrace in monospace <pre>
     await user.click(screen.getByRole('tab', { name: '异常日志' }));
-    expect(await screen.findByText('InvalidOperationException')).toBeInTheDocument();
+    expect(
+      await screen.findByText('InvalidOperationException'),
+    ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /详\s*情/ }));
 
     const traceIdPre = await screen.findByTestId('ex-trace-id');
@@ -257,9 +238,11 @@ describe('LogsPage', () => {
 
     const stackPre = screen.getByTestId('ex-stack-trace');
     expect(stackPre.tagName).toBe('PRE');
-    expect(stackPre).toHaveTextContent('at Admin.Server.Controllers.DemoController.Run()');
+    expect(stackPre).toHaveTextContent(
+      'at Admin.Server.Controllers.DemoController.Run()',
+    );
 
-    await user.click(screen.getByRole('button', { name: '关闭' }));
+    await user.click(screen.getByRole('button', { name: '关闭抽屉' }));
 
     // 3. Diff log detail: before/after JSON comparison
     await user.click(screen.getByRole('tab', { name: '数据变更日志' }));
@@ -292,10 +275,12 @@ describe('LogsPage', () => {
 
     expect(await screen.findByText('alice')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /导出 CSV/ })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /清理日志/ })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /清理日志/ }),
+    ).not.toBeInTheDocument();
   });
 
-  it('requires secondary confirmation before calling POST /logs/clean for superadmin', async () => {
+  it('requires secondary ConfirmDialog before calling POST /logs/clean for superadmin', async () => {
     const user = userEvent.setup();
 
     useAuthStore.setState({
@@ -324,18 +309,22 @@ describe('LogsPage', () => {
     await user.clear(retainInput);
     await user.type(retainInput, '15');
 
-    // Submit first modal -> opens secondary Modal.confirm, does NOT call API yet
+    // Submit first dialog -> opens secondary ConfirmDialog (AlertDialog), does NOT call API yet
     await user.click(within(firstDialog).getByRole('button', { name: /下一步/ }));
 
-    const confirmTitles = await screen.findAllByText('确认清理历史日志？');
-    expect(confirmTitles.length).toBeGreaterThan(0);
+    const confirmDialog = await screen.findByRole('alertdialog');
     expect(
-      screen.getByText(/即将清理「登录日志」中保留 15 天以前的日志/),
+      within(confirmDialog).getByText('确认清理历史日志？'),
+    ).toBeInTheDocument();
+    expect(
+      within(confirmDialog).getByText(
+        /即将清理「登录日志」中保留 15 天以前的日志/,
+      ),
     ).toBeInTheDocument();
     expect(mocks.httpPost).not.toHaveBeenCalled();
 
-    // Confirm secondary dialog -> calls POST /logs/clean
-    await user.click(screen.getByRole('button', { name: /确认清理/ }));
+    // Confirm secondary AlertDialog -> calls POST /logs/clean
+    await user.click(within(confirmDialog).getByRole('button', { name: /确认清理/ }));
 
     await waitFor(() => {
       expect(mocks.httpPost).toHaveBeenCalledWith('/logs/clean', {

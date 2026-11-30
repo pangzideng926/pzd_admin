@@ -1,33 +1,39 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  DeleteOutlined,
-  EditOutlined,
-  PlusOutlined,
-  SubnodeOutlined,
-} from '@ant-design/icons';
-import { ProTable, type ActionType, type ProColumns } from '@ant-design/pro-components';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  App,
-  Button,
-  Col,
-  Form,
-  Input,
-  InputNumber,
-  Modal,
-  Popconfirm,
-  Radio,
-  Row,
-  Segmented,
-  Select,
-  Space,
-  Switch,
-  Tag,
-  TreeSelect,
-} from 'antd';
-import type { DefaultOptionType } from 'antd/es/select';
+  ChevronsDownUp,
+  ChevronsUpDown,
+  CornerDownRight,
+  Loader2,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { menuApi } from '@/app/http';
 import { Auth } from '@/components/Auth';
+import { DataTable, type ColumnDef } from '@/components/data-table/DataTable';
+import { Badge, type BadgeProps } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/ui/page-header';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Segmented } from '@/components/ui/segmented';
+import { SimpleSelect } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
+import { TreeSelect, type TreeNodeData } from '@/components/ui/tree-view';
 import {
   MenuClient,
   MenuType,
@@ -38,17 +44,22 @@ import {
 type ClientFilter = '__all__' | MenuClient;
 
 interface MenuFormValues {
-  parentId?: string | null;
+  parentId: string | null;
   type: MenuType;
   client: MenuClient;
   title: string;
-  path?: string;
-  component?: string;
-  icon?: string;
-  permissionCode?: string;
+  path: string;
+  component: string;
+  icon: string;
+  permissionCode: string;
   sort: number;
   visible: boolean;
   keepAlive: boolean;
+}
+
+interface MenuFormErrors {
+  title?: string;
+  permissionCode?: string;
 }
 
 const CLIENT_FILTER_OPTIONS: Array<{ label: string; value: ClientFilter }> = [
@@ -64,16 +75,22 @@ const CLIENT_FORM_OPTIONS: Array<{ label: string; value: MenuClient }> = [
   { label: 'All', value: MenuClient.All },
 ];
 
-const MENU_TYPE_META: Record<MenuType, { label: string; color: string }> = {
-  [MenuType.Directory]: { label: '目录', color: 'geekblue' },
-  [MenuType.Menu]: { label: '菜单', color: 'blue' },
-  [MenuType.Button]: { label: '按钮', color: 'gold' },
+const MENU_TYPE_META: Record<
+  MenuType,
+  { label: string; variant: BadgeProps['variant'] }
+> = {
+  [MenuType.Directory]: { label: '目录', variant: 'indigo' },
+  [MenuType.Menu]: { label: '菜单', variant: 'info' },
+  [MenuType.Button]: { label: '按钮', variant: 'warning' },
 };
 
-const CLIENT_TAG_META: Record<string, { label: string; color: string }> = {
-  [MenuClient.Web]: { label: 'Web', color: 'cyan' },
-  [MenuClient.Mobile]: { label: 'Mobile', color: 'purple' },
-  [MenuClient.All]: { label: 'All', color: 'green' },
+const CLIENT_TAG_META: Record<
+  string,
+  { label: string; variant: BadgeProps['variant'] }
+> = {
+  [MenuClient.Web]: { label: 'Web', variant: 'info' },
+  [MenuClient.Mobile]: { label: 'Mobile', variant: 'purple' },
+  [MenuClient.All]: { label: 'All', variant: 'success' },
 };
 
 function normalizeMenuTree(nodes: readonly MenuTreeNode[]): MenuTreeNode[] {
@@ -112,20 +129,6 @@ function filterMenuTreeByKeyword(
   }, []);
 }
 
-function collectExpandableIds(nodes: readonly MenuTreeNode[]): string[] {
-  const ids: string[] = [];
-  const walk = (items: readonly MenuTreeNode[]) => {
-    for (const item of items) {
-      if (item.children && item.children.length > 0) {
-        ids.push(item.id);
-        walk(item.children);
-      }
-    }
-  };
-  walk(nodes);
-  return ids;
-}
-
 function collectSubtreeIds(node: MenuTreeNode): Set<string> {
   const ids = new Set<string>([node.id]);
   const walk = (items?: readonly MenuTreeNode[]) => {
@@ -155,46 +158,63 @@ function findNodeById(
   return null;
 }
 
-interface ParentTreeOption extends DefaultOptionType {
-  value: string;
-  title: string;
-  children?: ParentTreeOption[];
-}
-
-function buildParentTreeOptions(
+function buildParentTreeNodes(
   nodes: readonly MenuTreeNode[],
   excludedIds: Set<string>,
-): ParentTreeOption[] {
-  return nodes.reduce<ParentTreeOption[]>((acc, node) => {
+): TreeNodeData[] {
+  return nodes.reduce<TreeNodeData[]>((acc, node) => {
     if (node.type === MenuType.Button || excludedIds.has(node.id)) {
       return acc;
     }
     const children = node.children
-      ? buildParentTreeOptions(node.children, excludedIds)
+      ? buildParentTreeNodes(node.children, excludedIds)
       : [];
     acc.push({
-      value: node.id,
-      title: node.title,
+      key: node.id,
+      searchText: node.title,
+      label: node.title,
       children: children.length > 0 ? children : undefined,
     });
     return acc;
   }, []);
 }
 
+const DEFAULT_FORM_VALUES: MenuFormValues = {
+  parentId: null,
+  type: MenuType.Menu,
+  client: MenuClient.Web,
+  title: '',
+  path: '',
+  component: '',
+  icon: '',
+  permissionCode: '',
+  sort: 0,
+  visible: true,
+  keepAlive: false,
+};
+
 export default function MenusPage() {
-  const { message } = App.useApp();
   const queryClient = useQueryClient();
-  const actionRef = useRef<ActionType | undefined>(undefined);
-  const [form] = Form.useForm<MenuFormValues>();
 
   const [clientFilter, setClientFilter] = useState<ClientFilter>('__all__');
-  const [expandedRowKeys, setExpandedRowKeys] = useState<string[]>([]);
-  const [allExpandableKeys, setAllExpandableKeys] = useState<string[]>([]);
+  const [keyword, setKeyword] = useState('');
+  const [expandAll, setExpandAll] = useState(true);
+  const [expandCycle, setExpandCycle] = useState(0);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingMenu, setEditingMenu] = useState<MenuTreeNode | null>(null);
+  const [formValues, setFormValues] = useState<MenuFormValues>(DEFAULT_FORM_VALUES);
+  const [formErrors, setFormErrors] = useState<MenuFormErrors>({});
 
-  const watchedType = Form.useWatch('type', form) ?? MenuType.Menu;
+  const [deleteTarget, setDeleteTarget] = useState<MenuTreeNode | null>(null);
+
+  const menusQuery = useQuery({
+    queryKey: ['menus', 'tree', clientFilter],
+    queryFn: () =>
+      menuApi.tree(
+        clientFilter !== '__all__' ? { client: clientFilter } : undefined,
+      ),
+  });
 
   const parentTreeQuery = useQuery({
     queryKey: ['menus', 'tree', 'parent-options'],
@@ -203,20 +223,23 @@ export default function MenusPage() {
     staleTime: 30 * 1000,
   });
 
-  const parentTreeData = useMemo(() => {
+  const filteredTree = useMemo(
+    () =>
+      filterMenuTreeByKeyword(
+        Array.isArray(menusQuery.data) ? menusQuery.data : [],
+        keyword,
+      ),
+    [menusQuery.data, keyword],
+  );
+
+  const parentTreeNodes = useMemo(() => {
     const allNodes = parentTreeQuery.data ?? [];
     if (!editingMenu) {
-      return buildParentTreeOptions(allNodes, new Set());
+      return buildParentTreeNodes(allNodes, new Set());
     }
     const targetNode = findNodeById(allNodes, editingMenu.id) ?? editingMenu;
-    return buildParentTreeOptions(allNodes, collectSubtreeIds(targetNode));
+    return buildParentTreeNodes(allNodes, collectSubtreeIds(targetNode));
   }, [parentTreeQuery.data, editingMenu]);
-
-  useEffect(() => {
-    if (watchedType !== MenuType.Button) {
-      form.setFields([{ name: 'permissionCode', errors: [] }]);
-    }
-  }, [watchedType, form]);
 
   const saveMutation = useMutation({
     mutationFn: async (payload: MenuSaveRequest) => {
@@ -226,67 +249,51 @@ export default function MenusPage() {
       return menuApi.create(payload);
     },
     onSuccess: async () => {
-      message.success(editingMenu ? '菜单更新成功' : '菜单创建成功');
+      toast.success(editingMenu ? '菜单更新成功' : '菜单创建成功');
       setModalOpen(false);
       setEditingMenu(null);
       await queryClient.invalidateQueries({ queryKey: ['menus'] });
-      actionRef.current?.reload();
     },
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => menuApi.remove(id),
     onSuccess: async () => {
-      message.success('菜单删除成功');
+      toast.success('菜单删除成功');
       await queryClient.invalidateQueries({ queryKey: ['menus'] });
-      actionRef.current?.reload();
     },
   });
 
   const openCreateModal = () => {
     setEditingMenu(null);
-    form.resetFields();
-    form.setFieldsValue({
-      parentId: undefined,
-      type: MenuType.Menu,
+    setFormErrors({});
+    setFormValues({
+      ...DEFAULT_FORM_VALUES,
       client: clientFilter === '__all__' ? MenuClient.Web : clientFilter,
-      title: '',
-      path: '',
-      component: '',
-      icon: '',
-      permissionCode: '',
-      sort: 0,
-      visible: true,
-      keepAlive: false,
     });
     setModalOpen(true);
   };
 
   const openCreateChildModal = (parent: MenuTreeNode) => {
-    setEditingMenu(null);
-    form.resetFields();
     const defaultChildType =
       parent.type === MenuType.Directory ? MenuType.Menu : MenuType.Button;
-    form.setFieldsValue({
+    setEditingMenu(null);
+    setFormErrors({});
+    setFormValues({
+      ...DEFAULT_FORM_VALUES,
       parentId: parent.id,
       type: defaultChildType,
       client: parent.client ?? MenuClient.Web,
-      title: '',
-      path: '',
-      component: '',
-      icon: '',
-      permissionCode: '',
-      sort: 0,
       visible: defaultChildType !== MenuType.Button,
-      keepAlive: false,
     });
     setModalOpen(true);
   };
 
   const openEditModal = (record: MenuTreeNode) => {
     setEditingMenu(record);
-    form.setFieldsValue({
-      parentId: record.parentId || undefined,
+    setFormErrors({});
+    setFormValues({
+      parentId: record.parentId ?? null,
       type: record.type,
       client: record.client ?? MenuClient.Web,
       title: record.title,
@@ -304,30 +311,41 @@ export default function MenusPage() {
   const closeModal = () => {
     setModalOpen(false);
     setEditingMenu(null);
+    setFormErrors({});
   };
 
-  const handleSubmit = async () => {
-    let values: MenuFormValues;
-    try {
-      values = await form.validateFields();
-    } catch {
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const errors: MenuFormErrors = {};
+    if (!formValues.title.trim()) {
+      errors.title = '请输入菜单标题';
+    }
+    if (
+      formValues.type === MenuType.Button &&
+      !formValues.permissionCode.trim()
+    ) {
+      errors.permissionCode = '按钮类型必须填写权限码';
+    }
+    if (Object.keys(errors).length > 0) {
+      setFormErrors(errors);
       return;
     }
-    const isButton = values.type === MenuType.Button;
-    const isMenu = values.type === MenuType.Menu;
+
+    const isButton = formValues.type === MenuType.Button;
+    const isMenu = formValues.type === MenuType.Menu;
 
     const payload: MenuSaveRequest = {
-      parentId: values.parentId || null,
-      type: values.type,
-      client: values.client,
-      title: values.title.trim(),
-      path: isButton ? null : values.path?.trim() || null,
-      component: isMenu ? values.component?.trim() || null : null,
-      icon: isButton ? null : values.icon?.trim() || null,
-      permissionCode: values.permissionCode?.trim() || null,
-      sort: values.sort ?? 0,
-      visible: isButton ? false : Boolean(values.visible),
-      keepAlive: isMenu ? Boolean(values.keepAlive) : false,
+      parentId: formValues.parentId || null,
+      type: formValues.type,
+      client: formValues.client,
+      title: formValues.title.trim(),
+      path: isButton ? null : formValues.path.trim() || null,
+      component: isMenu ? formValues.component.trim() || null : null,
+      icon: isButton ? null : formValues.icon.trim() || null,
+      permissionCode: formValues.permissionCode.trim() || null,
+      sort: Number.isFinite(formValues.sort) ? formValues.sort : 0,
+      visible: isButton ? false : Boolean(formValues.visible),
+      keepAlive: isMenu ? Boolean(formValues.keepAlive) : false,
     };
 
     try {
@@ -337,327 +355,513 @@ export default function MenusPage() {
     }
   };
 
-  const columns: ProColumns<MenuTreeNode>[] = [
+  const columns: ColumnDef<MenuTreeNode>[] = [
     {
-      title: '关键词',
-      dataIndex: 'keyword',
-      hideInTable: true,
-      fieldProps: {
-        placeholder: '按标题、路由或权限码筛选',
-      },
+      accessorKey: 'title',
+      header: '菜单名称',
+      size: 220,
+      cell: ({ row }) => (
+        <span className="font-medium text-foreground">{row.original.title}</span>
+      ),
     },
     {
-      title: '菜单名称',
-      dataIndex: 'title',
-      hideInSearch: true,
-      width: 220,
-      ellipsis: true,
-    },
-    {
-      title: '类型',
-      dataIndex: 'type',
-      hideInSearch: true,
-      width: 90,
-      render: (_, record) => {
-        const meta = MENU_TYPE_META[record.type];
-        return meta ? <Tag color={meta.color}>{meta.label}</Tag> : <Tag>{record.type}</Tag>;
-      },
-    },
-    {
-      title: '终端',
-      dataIndex: 'client',
-      hideInSearch: true,
-      width: 90,
-      render: (_, record) => {
-        const meta = CLIENT_TAG_META[String(record.client)] ?? {
-          label: String(record.client),
-          color: 'default',
-        };
-        return <Tag color={meta.color}>{meta.label}</Tag>;
-      },
-    },
-    {
-      title: '权限码',
-      dataIndex: 'permissionCode',
-      hideInSearch: true,
-      width: 190,
-      ellipsis: true,
-      render: (_, record) =>
-        record.permissionCode ? <Tag>{record.permissionCode}</Tag> : '-',
-    },
-    {
-      title: '路由路径',
-      dataIndex: 'path',
-      hideInSearch: true,
-      width: 180,
-      ellipsis: true,
-      render: (_, record) => record.path || '-',
-    },
-    {
-      title: '组件路径',
-      dataIndex: 'component',
-      hideInSearch: true,
-      width: 170,
-      ellipsis: true,
-      render: (_, record) => record.component || '-',
-    },
-    {
-      title: '排序',
-      dataIndex: 'sort',
-      hideInSearch: true,
-      width: 75,
-    },
-    {
-      title: '可见',
-      dataIndex: 'visible',
-      hideInSearch: true,
-      width: 80,
-      render: (_, record) => {
-        if (record.type === MenuType.Button) {
-          return '-';
-        }
-        return record.visible ? (
-          <Tag color="success">显示</Tag>
+      accessorKey: 'type',
+      header: '类型',
+      size: 90,
+      cell: ({ row }) => {
+        const meta = MENU_TYPE_META[row.original.type];
+        return meta ? (
+          <Badge variant={meta.variant}>{meta.label}</Badge>
         ) : (
-          <Tag color="default">隐藏</Tag>
+          <Badge variant="secondary">{row.original.type}</Badge>
         );
       },
     },
     {
-      title: '操作',
-      valueType: 'option',
-      width: 230,
-      render: (_, record) => (
-        <Space size={4}>
-          {record.type !== MenuType.Button && (
-            <Auth code="system:menu:add">
+      accessorKey: 'client',
+      header: '终端',
+      size: 90,
+      cell: ({ row }) => {
+        const meta = CLIENT_TAG_META[String(row.original.client)] ?? {
+          label: String(row.original.client),
+          variant: 'secondary' as const,
+        };
+        return <Badge variant={meta.variant}>{meta.label}</Badge>;
+      },
+    },
+    {
+      accessorKey: 'permissionCode',
+      header: '权限码',
+      size: 190,
+      cell: ({ row }) =>
+        row.original.permissionCode ? (
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+            {row.original.permissionCode}
+          </code>
+        ) : (
+          <span className="text-muted-foreground">-</span>
+        ),
+    },
+    {
+      accessorKey: 'path',
+      header: '路由路径',
+      size: 180,
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">{row.original.path || '-'}</span>
+      ),
+    },
+    {
+      accessorKey: 'component',
+      header: '组件路径',
+      size: 170,
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          {row.original.component || '-'}
+        </span>
+      ),
+    },
+    {
+      accessorKey: 'sort',
+      header: '排序',
+      size: 75,
+      cell: ({ row }) => <span className="tabular-nums">{row.original.sort}</span>,
+    },
+    {
+      accessorKey: 'visible',
+      header: '可见',
+      size: 80,
+      cell: ({ row }) => {
+        if (row.original.type === MenuType.Button) {
+          return <span className="text-muted-foreground">-</span>;
+        }
+        return row.original.visible ? (
+          <Badge variant="success">显示</Badge>
+        ) : (
+          <Badge variant="secondary">隐藏</Badge>
+        );
+      },
+    },
+    {
+      id: 'actions',
+      header: '操作',
+      enableHiding: false,
+      size: 240,
+      cell: ({ row }) => {
+        const record = row.original;
+        return (
+          <div className="flex flex-wrap items-center gap-1">
+            {record.type !== MenuType.Button ? (
+              <Auth code="system:menu:add">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs text-primary hover:text-primary"
+                  onClick={() => openCreateChildModal(record)}
+                >
+                  <CornerDownRight className="h-3.5 w-3.5" />
+                  新增下级
+                </Button>
+              </Auth>
+            ) : null}
+            <Auth code="system:menu:edit">
               <Button
-                type="link"
-                size="small"
-                icon={<SubnodeOutlined />}
-                onClick={() => openCreateChildModal(record)}
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs text-primary hover:text-primary"
+                onClick={() => openEditModal(record)}
               >
-                新增下级
+                <Pencil className="h-3.5 w-3.5" />
+                编辑
               </Button>
             </Auth>
-          )}
-          <Auth code="system:menu:edit">
-            <Button
-              type="link"
-              size="small"
-              icon={<EditOutlined />}
-              onClick={() => openEditModal(record)}
-            >
-              编辑
-            </Button>
-          </Auth>
-          <Auth code="system:menu:delete">
-            <Popconfirm
-              title={`确认删除“${record.title}”吗？`}
-              onConfirm={() => deleteMutation.mutateAsync(record.id)}
-              okText="确认"
-              cancelText="取消"
-            >
-              <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+            <Auth code="system:menu:delete">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => setDeleteTarget(record)}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
                 删除
               </Button>
-            </Popconfirm>
-          </Auth>
-        </Space>
-      ),
+            </Auth>
+          </div>
+        );
+      },
     },
   ];
 
   return (
-    <>
-      <ProTable<MenuTreeNode, { clientFilter: ClientFilter; keyword?: string }>
-        headerTitle={
-          <Space size={16}>
-            <span>菜单管理</span>
+    <div className="space-y-4">
+      <PageHeader
+        title="菜单管理"
+        subtitle="按终端维度管理目录、页面路由及按钮权限标识"
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
             <Segmented<ClientFilter>
               options={CLIENT_FILTER_OPTIONS}
               value={clientFilter}
               onChange={(val) => setClientFilter(val)}
             />
-          </Space>
+            <Auth code="system:menu:add">
+              <Button onClick={openCreateModal}>
+                <Plus className="h-4 w-4" />
+                新增菜单
+              </Button>
+            </Auth>
+          </div>
         }
-        rowKey="id"
-        actionRef={actionRef}
-        params={{ clientFilter }}
-        columns={columns}
-        search={{ labelWidth: 'auto' }}
-        pagination={false}
-        expandable={{
-          expandedRowKeys,
-          onExpandedRowsChange: (keys) => setExpandedRowKeys(keys.map(String)),
-        }}
-        request={async (params) => {
-          const query =
-            params.clientFilter && params.clientFilter !== '__all__'
-              ? { client: params.clientFilter }
-              : undefined;
-          const raw = await menuApi.tree(query);
-          const tree = filterMenuTreeByKeyword(
-            Array.isArray(raw) ? raw : [],
-            typeof params.keyword === 'string' ? params.keyword : '',
-          );
-          const expandable = collectExpandableIds(tree);
-          setAllExpandableKeys(expandable);
-          setExpandedRowKeys(expandable);
-          return {
-            data: tree,
-            total: tree.length,
-            success: true,
-          };
-        }}
-        toolBarRender={() => [
-          <Button
-            key="toggle-expand"
-            onClick={() =>
-              setExpandedRowKeys(
-                expandedRowKeys.length > 0 ? [] : allExpandableKeys,
-              )
-            }
-          >
-            {expandedRowKeys.length > 0 ? '全部折叠' : '全部展开'}
-          </Button>,
-          <Auth key="add" code="system:menu:add">
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>
-              新增菜单
-            </Button>
-          </Auth>,
-        ]}
       />
 
-      <Modal
-        title={editingMenu ? '编辑菜单' : '新增菜单'}
-        open={modalOpen}
-        onCancel={closeModal}
-        onOk={handleSubmit}
-        confirmLoading={saveMutation.isPending}
-        destroyOnHidden
-        width={640}
-        okText="保存"
-        cancelText="取消"
-      >
-        <Form<MenuFormValues> form={form} layout="vertical">
-          <Row gutter={16}>
-            <Col span={12}>
-              <Form.Item
-                label="菜单类型"
-                name="type"
-                rules={[{ required: true, message: '请选择菜单类型' }]}
-              >
-                <Radio.Group>
-                  <Radio value={MenuType.Directory}>目录</Radio>
-                  <Radio value={MenuType.Menu}>菜单</Radio>
-                  <Radio value={MenuType.Button}>按钮</Radio>
-                </Radio.Group>
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item
-                label="所属终端"
-                name="client"
-                rules={[{ required: true, message: '请选择所属终端' }]}
-              >
-                <Select options={CLIENT_FORM_OPTIONS} />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <Form.Item label="上级菜单" name="parentId">
-            <TreeSelect
-              allowClear
-              treeDefaultExpandAll
-              placeholder="不选则为顶级菜单"
-              treeData={parentTreeData}
-              loading={parentTreeQuery.isLoading}
+      <DataTable<MenuTreeNode>
+        key={`${clientFilter}-${expandCycle}`}
+        data={filteredTree}
+        columns={columns}
+        loading={menusQuery.isLoading || menusQuery.isFetching}
+        getSubRows={(row) => row.children}
+        defaultExpanded={expandAll}
+        showPagination={false}
+        searchSlot={
+          <div className="relative w-72">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder="按标题、路由或权限码筛选"
+              className="pr-8 pl-8"
             />
-          </Form.Item>
+            {keyword ? (
+              <button
+                type="button"
+                aria-label="清空筛选"
+                onClick={() => setKeyword('')}
+                className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
+          </div>
+        }
+        actionsSlot={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setExpandAll((prev) => !prev);
+              setExpandCycle((c) => c + 1);
+            }}
+          >
+            {expandAll ? (
+              <>
+                <ChevronsDownUp className="h-3.5 w-3.5" />
+                全部折叠
+              </>
+            ) : (
+              <>
+                <ChevronsUpDown className="h-3.5 w-3.5" />
+                全部展开
+              </>
+            )}
+          </Button>
+        }
+      />
 
-          <Row gutter={16}>
-            <Col span={12}>
-              <Form.Item
-                label="菜单标题"
-                name="title"
-                rules={[{ required: true, whitespace: true, message: '请输入菜单标题' }]}
-              >
-                <Input placeholder="例如：角色管理" maxLength={50} />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item
-                label="权限码"
-                name="permissionCode"
-                rules={
-                  watchedType === MenuType.Button
-                    ? [
-                        {
-                          required: true,
-                          whitespace: true,
-                          message: '按钮类型必须填写权限码',
-                        },
-                      ]
-                    : []
+      <Dialog open={modalOpen} onOpenChange={(open) => !open && closeModal()}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{editingMenu ? '编辑菜单' : '新增菜单'}</DialogTitle>
+            <DialogDescription>
+              配置菜单节点层级、所属终端、路由及权限标识
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <div className="flex items-center gap-1">
+                  <Label>菜单类型</Label>
+                  <span className="text-destructive" aria-hidden="true">*</span>
+                </div>
+                <RadioGroup
+                  className="flex items-center gap-4 pt-1"
+                  value={String(formValues.type)}
+                  onValueChange={(val) => {
+                    const nextType = Number(val) as MenuType;
+                    setFormValues((prev) => ({ ...prev, type: nextType }));
+                    if (nextType !== MenuType.Button && formErrors.permissionCode) {
+                      setFormErrors((prev) => ({
+                        ...prev,
+                        permissionCode: undefined,
+                      }));
+                    }
+                  }}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <RadioGroupItem
+                      id="menu-type-dir"
+                      value={String(MenuType.Directory)}
+                    />
+                    <Label htmlFor="menu-type-dir" className="font-normal cursor-pointer">
+                      目录
+                    </Label>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <RadioGroupItem
+                      id="menu-type-menu"
+                      value={String(MenuType.Menu)}
+                    />
+                    <Label htmlFor="menu-type-menu" className="font-normal cursor-pointer">
+                      菜单
+                    </Label>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <RadioGroupItem
+                      id="menu-type-btn"
+                      value={String(MenuType.Button)}
+                    />
+                    <Label htmlFor="menu-type-btn" className="font-normal cursor-pointer">
+                      按钮
+                    </Label>
+                  </div>
+                </RadioGroup>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1">
+                  <Label htmlFor="menu-client">所属终端</Label>
+                  <span className="text-destructive" aria-hidden="true">*</span>
+                </div>
+                <SimpleSelect
+                  id="menu-client"
+                  value={formValues.client}
+                  options={CLIENT_FORM_OPTIONS.map((opt) => ({
+                    value: opt.value,
+                    label: opt.label,
+                  }))}
+                  onValueChange={(val) =>
+                    setFormValues((prev) => ({
+                      ...prev,
+                      client: val as MenuClient,
+                    }))
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>上级菜单</Label>
+              <TreeSelect
+                nodes={parentTreeNodes}
+                value={formValues.parentId}
+                disabled={parentTreeQuery.isLoading}
+                placeholder={
+                  parentTreeQuery.isLoading ? '正在加载菜单树...' : '不选则为顶级菜单'
                 }
-              >
+                onChange={(val) =>
+                  setFormValues((prev) => ({ ...prev, parentId: val }))
+                }
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1">
+                  <Label htmlFor="menu-title">菜单标题</Label>
+                  <span className="text-destructive" aria-hidden="true">*</span>
+                </div>
                 <Input
+                  id="menu-title"
+                  placeholder="例如：角色管理"
+                  maxLength={50}
+                  value={formValues.title}
+                  onChange={(e) => {
+                    setFormValues((prev) => ({ ...prev, title: e.target.value }));
+                    if (formErrors.title) {
+                      setFormErrors((prev) => ({ ...prev, title: undefined }));
+                    }
+                  }}
+                />
+                {formErrors.title ? (
+                  <p className="text-xs text-destructive">{formErrors.title}</p>
+                ) : null}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1">
+                  <Label htmlFor="menu-permission-code">权限码</Label>
+                  {formValues.type === MenuType.Button ? (
+                    <span className="text-destructive" aria-hidden="true">*</span>
+                  ) : null}
+                </div>
+                <Input
+                  id="menu-permission-code"
                   placeholder={
-                    watchedType === MenuType.Button
+                    formValues.type === MenuType.Button
                       ? '必填，例如：system:role:add'
                       : '可选，例如：system:role:list'
                   }
                   maxLength={100}
+                  value={formValues.permissionCode}
+                  onChange={(e) => {
+                    setFormValues((prev) => ({
+                      ...prev,
+                      permissionCode: e.target.value,
+                    }));
+                    if (formErrors.permissionCode) {
+                      setFormErrors((prev) => ({
+                        ...prev,
+                        permissionCode: undefined,
+                      }));
+                    }
+                  }}
                 />
-              </Form.Item>
-            </Col>
-          </Row>
+                {formErrors.permissionCode ? (
+                  <p className="text-xs text-destructive">
+                    {formErrors.permissionCode}
+                  </p>
+                ) : null}
+              </div>
+            </div>
 
-          {watchedType !== MenuType.Button && (
-            <Row gutter={16}>
-              <Col span={12}>
-                <Form.Item label="路由路径" name="path">
-                  <Input placeholder="例如：/system/roles" maxLength={200} />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item label="图标" name="icon">
-                  <Input placeholder="例如：SafetyCertificateOutlined" maxLength={64} />
-                </Form.Item>
-              </Col>
-            </Row>
-          )}
+            {formValues.type !== MenuType.Button ? (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="menu-path">路由路径</Label>
+                  <Input
+                    id="menu-path"
+                    placeholder="例如：/system/roles"
+                    maxLength={200}
+                    value={formValues.path}
+                    onChange={(e) =>
+                      setFormValues((prev) => ({ ...prev, path: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="menu-icon">图标</Label>
+                  <Input
+                    id="menu-icon"
+                    placeholder="例如：ShieldCheck"
+                    maxLength={64}
+                    value={formValues.icon}
+                    onChange={(e) =>
+                      setFormValues((prev) => ({ ...prev, icon: e.target.value }))
+                    }
+                  />
+                </div>
+              </div>
+            ) : null}
 
-          {watchedType === MenuType.Menu && (
-            <Form.Item label="前端组件" name="component">
-              <Input placeholder="例如：system/roles" maxLength={200} />
-            </Form.Item>
-          )}
+            {formValues.type === MenuType.Menu ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="menu-component">前端组件</Label>
+                <Input
+                  id="menu-component"
+                  placeholder="例如：system/roles"
+                  maxLength={200}
+                  value={formValues.component}
+                  onChange={(e) =>
+                    setFormValues((prev) => ({
+                      ...prev,
+                      component: e.target.value,
+                    }))
+                  }
+                />
+              </div>
+            ) : null}
 
-          <Row gutter={16}>
-            <Col span={8}>
-              <Form.Item label="排序" name="sort">
-                <InputNumber min={0} max={9999} style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-            {watchedType !== MenuType.Button && (
-              <Col span={8}>
-                <Form.Item label="是否显示" name="visible" valuePropName="checked">
-                  <Switch checkedChildren="显示" unCheckedChildren="隐藏" />
-                </Form.Item>
-              </Col>
-            )}
-            {watchedType === MenuType.Menu && (
-              <Col span={8}>
-                <Form.Item label="页面缓存" name="keepAlive" valuePropName="checked">
-                  <Switch checkedChildren="开启" unCheckedChildren="关闭" />
-                </Form.Item>
-              </Col>
-            )}
-          </Row>
-        </Form>
-      </Modal>
-    </>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="menu-sort">排序</Label>
+                <Input
+                  id="menu-sort"
+                  type="number"
+                  min={0}
+                  max={9999}
+                  value={formValues.sort}
+                  onChange={(e) =>
+                    setFormValues((prev) => ({
+                      ...prev,
+                      sort: Number(e.target.value || 0),
+                    }))
+                  }
+                />
+              </div>
+
+              {formValues.type !== MenuType.Button ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor="menu-visible">是否显示</Label>
+                  <div className="flex h-9 items-center gap-2.5">
+                    <Switch
+                      id="menu-visible"
+                      checked={formValues.visible}
+                      onCheckedChange={(checked) =>
+                        setFormValues((prev) => ({ ...prev, visible: checked }))
+                      }
+                    />
+                    <span className="text-sm text-muted-foreground">
+                      {formValues.visible ? '显示' : '隐藏'}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+
+              {formValues.type === MenuType.Menu ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor="menu-keep-alive">页面缓存</Label>
+                  <div className="flex h-9 items-center gap-2.5">
+                    <Switch
+                      id="menu-keep-alive"
+                      checked={formValues.keepAlive}
+                      onCheckedChange={(checked) =>
+                        setFormValues((prev) => ({ ...prev, keepAlive: checked }))
+                      }
+                    />
+                    <span className="text-sm text-muted-foreground">
+                      {formValues.keepAlive ? '开启' : '关闭'}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={closeModal}>
+                取消
+              </Button>
+              <Button type="submit" disabled={saveMutation.isPending}>
+                {saveMutation.isPending ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    保存中...
+                  </>
+                ) : (
+                  '保存'
+                )}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeleteTarget(null);
+          }
+        }}
+        title={deleteTarget ? `确认删除“${deleteTarget.title}”吗？` : '确认删除菜单'}
+        description="删除菜单将同步影响其权限标识配置，请确认是否继续。"
+        confirmText="确认删除"
+        variant="destructive"
+        loading={deleteMutation.isPending}
+        onConfirm={async () => {
+          if (deleteTarget) {
+            await deleteMutation.mutateAsync(deleteTarget.id);
+          }
+        }}
+      />
+    </div>
   );
 }

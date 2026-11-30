@@ -1,29 +1,50 @@
 import { useMemo, useState } from 'react';
-import { DeleteOutlined, DownloadOutlined, EyeOutlined } from '@ant-design/icons';
-import { ProTable, type ProColumns } from '@ant-design/pro-components';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import dayjs from 'dayjs';
 import {
-  App,
-  Button,
-  Card,
-  Col,
-  Descriptions,
-  Drawer,
-  Form,
-  InputNumber,
-  Modal,
-  Row,
-  Select,
-  Space,
-  Spin,
-  Table,
-  Tabs,
-  Tag,
-  Typography,
-} from 'antd';
-import dayjs, { type Dayjs } from 'dayjs';
+  Download,
+  Eye,
+  Loader2,
+  RotateCcw,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { useAuthStore } from '@/app/stores/authStore';
 import { Auth } from '@/components/Auth';
+import { DataTable, type ColumnDef } from '@/components/data-table/DataTable';
+import { Badge, type BadgeProps } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/ui/page-header';
+import { SimpleSelect } from '@/components/ui/select';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { cn } from '@/lib/utils';
 import type { PagedResult } from '@/shared/api/types';
 import { logsApi } from './api';
 import type {
@@ -54,35 +75,52 @@ const LOG_TABS: Array<{ key: LogType; label: string }> = [
   { key: 'diff', label: '数据变更日志' },
 ];
 
-const DIFF_TYPE_META: Record<string, { label: string; color: string }> = {
-  Insert: { label: '新增', color: 'success' },
-  Update: { label: '更新', color: 'processing' },
-  Delete: { label: '删除', color: 'error' },
+const DIFF_TYPE_META: Record<
+  string,
+  { label: string; variant: BadgeProps['variant'] }
+> = {
+  Insert: { label: '新增', variant: 'success' },
+  Update: { label: '更新', variant: 'info' },
+  Delete: { label: '删除', variant: 'destructive' },
 };
 
-const PRE_BLOCK_STYLE: React.CSSProperties = {
-  margin: 0,
-  padding: 12,
-  borderRadius: 6,
-  backgroundColor: 'rgba(0, 0, 0, 0.04)',
-  fontFamily:
-    'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
-  fontSize: 12,
-  lineHeight: 1.5,
-  whiteSpace: 'pre-wrap',
-  wordBreak: 'break-all',
-  maxHeight: 280,
-  overflow: 'auto',
+const KEYWORD_PLACEHOLDERS: Record<LogType, string> = {
+  login: '账号 / IP / 租户编码',
+  op: '模块 / 动作 / URL / 操作人',
+  ex: '异常类型 / 信息 / URL / TraceId',
+  diff: '表名 / 主键 / 操作人',
 };
 
-const INLINE_PRE_STYLE: React.CSSProperties = {
-  margin: 0,
-  fontFamily:
-    'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
-  fontSize: 12,
-  whiteSpace: 'pre-wrap',
-  wordBreak: 'break-all',
-};
+interface TabFilterDraft {
+  keyword: string;
+  success: string;
+  resultCode: string;
+  diffType: string;
+  startTime: string;
+  endTime: string;
+}
+
+type FilterDraftMap = Record<LogType, TabFilterDraft>;
+
+function createEmptyDraft(): TabFilterDraft {
+  return {
+    keyword: '',
+    success: '',
+    resultCode: '',
+    diffType: '',
+    startTime: '',
+    endTime: '',
+  };
+}
+
+function createInitialDrafts(): FilterDraftMap {
+  return {
+    login: createEmptyDraft(),
+    op: createEmptyDraft(),
+    ex: createEmptyDraft(),
+    diff: createEmptyDraft(),
+  };
+}
 
 function formatDateTime(value?: string | null): string {
   if (!value) {
@@ -104,7 +142,9 @@ function formatTextSafely(value?: string | null): string {
   }
 }
 
-function tryParseJsonObject(value?: string | null): Record<string, unknown> | null {
+function tryParseJsonObject(
+  value?: string | null,
+): Record<string, unknown> | null {
   if (!value || !value.trim()) {
     return null;
   }
@@ -157,8 +197,12 @@ function buildDiffFieldRows(
   );
 
   const rows = keys.map((key) => {
-    const hasBefore = Boolean(beforeObj && Object.prototype.hasOwnProperty.call(beforeObj, key));
-    const hasAfter = Boolean(afterObj && Object.prototype.hasOwnProperty.call(afterObj, key));
+    const hasBefore = Boolean(
+      beforeObj && Object.prototype.hasOwnProperty.call(beforeObj, key),
+    );
+    const hasAfter = Boolean(
+      afterObj && Object.prototype.hasOwnProperty.call(afterObj, key),
+    );
     const beforeStr = stringifyFieldValue(beforeObj?.[key], hasBefore);
     const afterStr = stringifyFieldValue(afterObj?.[key], hasAfter);
     return {
@@ -172,33 +216,13 @@ function buildDiffFieldRows(
   return { canCompare: true, rows };
 }
 
-function toTrimmedString(value: unknown): string | undefined {
-  if (typeof value !== 'string') {
+function parseIsoBoundary(input: string): string | undefined {
+  const trimmed = input.trim();
+  if (!trimmed) {
     return undefined;
   }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
-function extractDateRange(range: unknown): { startTime?: string; endTime?: string } {
-  if (!Array.isArray(range) || range.length !== 2) {
-    return {};
-  }
-  const [start, end] = range as [Dayjs | string | undefined, Dayjs | string | undefined];
-  const parseBoundary = (input: Dayjs | string | undefined): string | undefined => {
-    if (!input) {
-      return undefined;
-    }
-    if (dayjs.isDayjs(input)) {
-      return input.isValid() ? input.toISOString() : undefined;
-    }
-    const parsed = dayjs(input);
-    return parsed.isValid() ? parsed.toISOString() : undefined;
-  };
-  return {
-    startTime: parseBoundary(start),
-    endTime: parseBoundary(end),
-  };
+  const parsed = dayjs(trimmed);
+  return parsed.isValid() ? parsed.toISOString() : undefined;
 }
 
 function buildExportParams(query: object): Record<string, unknown> {
@@ -237,7 +261,10 @@ interface DetailState {
   record: AnyLogDto;
 }
 
-function fetchLogPage(type: LogType, queries: LogQueryMap): Promise<PagedResult<AnyLogDto>> {
+function fetchLogPage(
+  type: LogType,
+  queries: LogQueryMap,
+): Promise<PagedResult<AnyLogDto>> {
   switch (type) {
     case 'login':
       return logsApi.pageLogin(queries.login);
@@ -263,33 +290,65 @@ function fetchLogDetail(type: LogType, id: string): Promise<AnyLogDto> {
   }
 }
 
+interface DetailField {
+  label: string;
+  value: React.ReactNode;
+  span?: 1 | 2;
+}
+
+function DetailDescriptions({ items }: { items: DetailField[] }) {
+  return (
+    <dl className="grid grid-cols-1 divide-y divide-border overflow-hidden rounded-lg border border-border sm:grid-cols-2 sm:divide-x">
+      {items.map((item) => (
+        <div
+          key={item.label}
+          className={cn(
+            'flex flex-col gap-1 px-3.5 py-2.5 text-sm',
+            item.span === 2 && 'sm:col-span-2',
+          )}
+        >
+          <dt className="text-xs font-medium text-muted-foreground">
+            {item.label}
+          </dt>
+          <dd className="min-w-0 break-words text-foreground">{item.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 function LogDetailBody({ type, record }: { type: LogType; record: AnyLogDto }) {
   if (type === 'login') {
     const item = record as LoginLogDto;
     return (
-      <Descriptions bordered column={2} size="small">
-        <Descriptions.Item label="日志 ID">{item.id}</Descriptions.Item>
-        <Descriptions.Item label="租户编码">{item.tenantCode || '-'}</Descriptions.Item>
-        <Descriptions.Item label="登录账号">{item.account}</Descriptions.Item>
-        <Descriptions.Item label="终端">{item.client || '-'}</Descriptions.Item>
-        <Descriptions.Item label="登录结果">
-          <Tag color={item.success ? 'success' : 'error'}>
-            {item.success ? '成功' : '失败'}
-          </Tag>
-        </Descriptions.Item>
-        <Descriptions.Item label="IP 地址">{item.ip || '-'}</Descriptions.Item>
-        <Descriptions.Item label="登录时间" span={2}>
-          {formatDateTime(item.createdAt)}
-        </Descriptions.Item>
-        <Descriptions.Item label="失败原因" span={2}>
-          {item.failReason || '-'}
-        </Descriptions.Item>
-        <Descriptions.Item label="User-Agent" span={2}>
-          <Typography.Text style={{ wordBreak: 'break-all' }}>
-            {item.userAgent || '-'}
-          </Typography.Text>
-        </Descriptions.Item>
-      </Descriptions>
+      <DetailDescriptions
+        items={[
+          { label: '日志 ID', value: <span className="font-mono text-xs">{item.id}</span> },
+          { label: '租户编码', value: item.tenantCode || '-' },
+          { label: '登录账号', value: item.account },
+          { label: '终端', value: item.client || '-' },
+          {
+            label: '登录结果',
+            value: (
+              <Badge variant={item.success ? 'success' : 'destructive'}>
+                {item.success ? '成功' : '失败'}
+              </Badge>
+            ),
+          },
+          { label: 'IP 地址', value: item.ip || '-' },
+          { label: '登录时间', value: formatDateTime(item.createdAt), span: 2 },
+          { label: '失败原因', value: item.failReason || '-', span: 2 },
+          {
+            label: 'User-Agent',
+            value: (
+              <span className="break-all text-xs text-muted-foreground">
+                {item.userAgent || '-'}
+              </span>
+            ),
+            span: 2,
+          },
+        ]}
+      />
     );
   }
 
@@ -297,198 +356,246 @@ function LogDetailBody({ type, record }: { type: LogType; record: AnyLogDto }) {
     const item = record as OpLogDto;
     const isOk = item.resultCode === 200 || item.resultCode === 0;
     return (
-      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        <Descriptions bordered column={2} size="small">
-          <Descriptions.Item label="日志 ID">{item.id}</Descriptions.Item>
-          <Descriptions.Item label="模块">{item.module}</Descriptions.Item>
-          <Descriptions.Item label="动作">{item.action}</Descriptions.Item>
-          <Descriptions.Item label="请求方法">
-            <Tag>{item.method}</Tag>
-          </Descriptions.Item>
-          <Descriptions.Item label="请求路径" span={2}>
-            <Typography.Text code>{item.url}</Typography.Text>
-          </Descriptions.Item>
-          <Descriptions.Item label="结果状态码">
-            <Tag color={isOk ? 'success' : 'error'}>{item.resultCode}</Tag>
-          </Descriptions.Item>
-          <Descriptions.Item label="耗时">{item.elapsedMs} ms</Descriptions.Item>
-          <Descriptions.Item label="操作账号">{item.operatorAccount || '-'}</Descriptions.Item>
-          <Descriptions.Item label="操作人 ID">{item.operatorId || '-'}</Descriptions.Item>
-          <Descriptions.Item label="IP 地址">{item.ip || '-'}</Descriptions.Item>
-          <Descriptions.Item label="操作时间">{formatDateTime(item.createdAt)}</Descriptions.Item>
-          <Descriptions.Item label="User-Agent" span={2}>
-            <Typography.Text style={{ wordBreak: 'break-all' }}>
-              {item.userAgent || '-'}
-            </Typography.Text>
-          </Descriptions.Item>
-        </Descriptions>
+      <div className="space-y-4">
+        <DetailDescriptions
+          items={[
+            { label: '日志 ID', value: <span className="font-mono text-xs">{item.id}</span> },
+            { label: '模块', value: item.module },
+            { label: '动作', value: item.action },
+            {
+              label: '请求方法',
+              value: <Badge variant="secondary">{item.method}</Badge>,
+            },
+            {
+              label: '请求路径',
+              value: (
+                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all">
+                  {item.url}
+                </code>
+              ),
+              span: 2,
+            },
+            {
+              label: '结果状态码',
+              value: (
+                <Badge variant={isOk ? 'success' : 'destructive'}>
+                  {item.resultCode}
+                </Badge>
+              ),
+            },
+            { label: '耗时', value: `${item.elapsedMs} ms` },
+            { label: '操作账号', value: item.operatorAccount || '-' },
+            { label: '操作人 ID', value: item.operatorId || '-' },
+            { label: 'IP 地址', value: item.ip || '-' },
+            { label: '操作时间', value: formatDateTime(item.createdAt) },
+            {
+              label: 'User-Agent',
+              value: (
+                <span className="break-all text-xs text-muted-foreground">
+                  {item.userAgent || '-'}
+                </span>
+              ),
+              span: 2,
+            },
+          ]}
+        />
 
-        <div>
-          <Typography.Title level={5} style={{ marginBottom: 8 }}>
-            请求参数
-          </Typography.Title>
-          <pre data-testid="log-request-params" style={PRE_BLOCK_STYLE}>
+        <div className="space-y-1.5">
+          <h4 className="text-sm font-semibold text-foreground">请求参数</h4>
+          <pre
+            data-testid="log-request-params"
+            className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all text-foreground"
+          >
             {formatTextSafely(item.requestParams)}
           </pre>
         </div>
-      </Space>
+      </div>
     );
   }
 
   if (type === 'ex') {
     const item = record as ExLogDto;
     return (
-      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        <Descriptions bordered column={2} size="small">
-          <Descriptions.Item label="日志 ID">{item.id}</Descriptions.Item>
-          <Descriptions.Item label="异常类型">
-            <Tag color="error">{item.exceptionType}</Tag>
-          </Descriptions.Item>
-          <Descriptions.Item label="请求方法">
-            <Tag>{item.method}</Tag>
-          </Descriptions.Item>
-          <Descriptions.Item label="用户 ID">{item.userId || '-'}</Descriptions.Item>
-          <Descriptions.Item label="请求路径" span={2}>
-            <Typography.Text code>{item.url}</Typography.Text>
-          </Descriptions.Item>
-          <Descriptions.Item label="IP 地址">{item.ip || '-'}</Descriptions.Item>
-          <Descriptions.Item label="发生时间">{formatDateTime(item.createdAt)}</Descriptions.Item>
-          <Descriptions.Item label="TraceId" span={2}>
-            <pre data-testid="ex-trace-id" style={INLINE_PRE_STYLE}>
-              {item.traceId || '-'}
-            </pre>
-          </Descriptions.Item>
-          <Descriptions.Item label="异常信息" span={2}>
-            {item.message}
-          </Descriptions.Item>
-        </Descriptions>
+      <div className="space-y-4">
+        <DetailDescriptions
+          items={[
+            { label: '日志 ID', value: <span className="font-mono text-xs">{item.id}</span> },
+            {
+              label: '异常类型',
+              value: <Badge variant="destructive">{item.exceptionType}</Badge>,
+            },
+            {
+              label: '请求方法',
+              value: <Badge variant="secondary">{item.method}</Badge>,
+            },
+            { label: '用户 ID', value: item.userId || '-' },
+            {
+              label: '请求路径',
+              value: (
+                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all">
+                  {item.url}
+                </code>
+              ),
+              span: 2,
+            },
+            { label: 'IP 地址', value: item.ip || '-' },
+            { label: '发生时间', value: formatDateTime(item.createdAt) },
+            {
+              label: 'TraceId',
+              value: (
+                <pre
+                  data-testid="ex-trace-id"
+                  className="m-0 font-mono text-xs whitespace-pre-wrap break-all text-foreground"
+                >
+                  {item.traceId || '-'}
+                </pre>
+              ),
+              span: 2,
+            },
+            { label: '异常信息', value: item.message, span: 2 },
+          ]}
+        />
 
-        <div>
-          <Typography.Title level={5} style={{ marginBottom: 8 }}>
-            请求参数
-          </Typography.Title>
-          <pre data-testid="log-request-params" style={PRE_BLOCK_STYLE}>
+        <div className="space-y-1.5">
+          <h4 className="text-sm font-semibold text-foreground">请求参数</h4>
+          <pre
+            data-testid="log-request-params"
+            className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all text-foreground"
+          >
             {formatTextSafely(item.requestParams)}
           </pre>
         </div>
 
-        <div>
-          <Typography.Title level={5} style={{ marginBottom: 8 }}>
-            异常堆栈
-          </Typography.Title>
-          <pre data-testid="ex-stack-trace" style={PRE_BLOCK_STYLE}>
+        <div className="space-y-1.5">
+          <h4 className="text-sm font-semibold text-foreground">异常堆栈</h4>
+          <pre
+            data-testid="ex-stack-trace"
+            className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all text-foreground"
+          >
             {item.stackTrace || '-'}
           </pre>
         </div>
-      </Space>
+      </div>
     );
   }
 
   const item = record as DiffLogDto;
-  const diffMeta = DIFF_TYPE_META[item.diffType] ?? { label: item.diffType, color: 'default' };
+  const diffMeta = DIFF_TYPE_META[item.diffType] ?? {
+    label: item.diffType,
+    variant: 'secondary' as const,
+  };
   const diffComparison = buildDiffFieldRows(item.beforeJson, item.afterJson);
 
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <Descriptions bordered column={2} size="small">
-        <Descriptions.Item label="日志 ID">{item.id}</Descriptions.Item>
-        <Descriptions.Item label="变更类型">
-          <Tag color={diffMeta.color}>{diffMeta.label}</Tag>
-        </Descriptions.Item>
-        <Descriptions.Item label="数据表">{item.tableName}</Descriptions.Item>
-        <Descriptions.Item label="主键值">{item.primaryKey}</Descriptions.Item>
-        <Descriptions.Item label="操作账号">{item.operatorAccount || '-'}</Descriptions.Item>
-        <Descriptions.Item label="操作人 ID">{item.operatorId || '-'}</Descriptions.Item>
-        <Descriptions.Item label="变更时间" span={2}>
-          {formatDateTime(item.createdAt)}
-        </Descriptions.Item>
-      </Descriptions>
+    <div className="space-y-4">
+      <DetailDescriptions
+        items={[
+          { label: '日志 ID', value: <span className="font-mono text-xs">{item.id}</span> },
+          {
+            label: '变更类型',
+            value: <Badge variant={diffMeta.variant}>{diffMeta.label}</Badge>,
+          },
+          { label: '数据表', value: item.tableName },
+          { label: '主键值', value: item.primaryKey },
+          { label: '操作账号', value: item.operatorAccount || '-' },
+          { label: '操作人 ID', value: item.operatorId || '-' },
+          { label: '变更时间', value: formatDateTime(item.createdAt), span: 2 },
+        ]}
+      />
 
-      {diffComparison.canCompare && (
-        <div>
-          <Typography.Title level={5} style={{ marginBottom: 8 }}>
-            字段变更对比
-          </Typography.Title>
-          <Table<DiffFieldRow>
-            rowKey="key"
-            size="small"
-            pagination={false}
-            dataSource={diffComparison.rows}
-            columns={[
-              {
-                title: '字段',
-                dataIndex: 'key',
-                width: 140,
-                render: (val: string, row) => (
-                  <Space size={4}>
-                    <Typography.Text strong={row.changed}>{val}</Typography.Text>
-                    {row.changed && <Tag color="warning">已变更</Tag>}
-                  </Space>
-                ),
-              },
-              {
-                title: '变更前',
-                dataIndex: 'before',
-                render: (val: string) => (
-                  <Typography.Text
-                    type="secondary"
-                    style={{ wordBreak: 'break-all', fontFamily: 'monospace' }}
+      {diffComparison.canCompare ? (
+        <div className="space-y-1.5">
+          <h4 className="text-sm font-semibold text-foreground">字段变更对比</h4>
+          <div className="overflow-hidden rounded-lg border border-border">
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="w-36">字段</TableHead>
+                  <TableHead>变更前</TableHead>
+                  <TableHead>变更后</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {diffComparison.rows.map((row) => (
+                  <TableRow
+                    key={row.key}
+                    className={cn(row.changed && 'bg-amber-50/50 dark:bg-amber-950/20')}
                   >
-                    {val}
-                  </Typography.Text>
-                ),
-              },
-              {
-                title: '变更后',
-                dataIndex: 'after',
-                render: (val: string, row) => (
-                  <Typography.Text
-                    strong={row.changed}
-                    style={{ wordBreak: 'break-all', fontFamily: 'monospace' }}
-                  >
-                    {val}
-                  </Typography.Text>
-                ),
-              },
-            ]}
-          />
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={cn(row.changed && 'font-semibold')}>
+                          {row.key}
+                        </span>
+                        {row.changed ? (
+                          <Badge variant="warning">已变更</Badge>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs break-all text-muted-foreground">
+                      {row.before}
+                    </TableCell>
+                    <TableCell
+                      className={cn(
+                        'font-mono text-xs break-all',
+                        row.changed ? 'font-semibold text-foreground' : 'text-muted-foreground',
+                      )}
+                    >
+                      {row.after}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         </div>
-      )}
+      ) : null}
 
-      <Row gutter={12}>
-        <Col span={12}>
-          <Typography.Title level={5} style={{ marginBottom: 8 }}>
-            变更前 JSON
-          </Typography.Title>
-          <pre data-testid="diff-before-json" style={PRE_BLOCK_STYLE}>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <h4 className="text-sm font-semibold text-foreground">变更前 JSON</h4>
+          <pre
+            data-testid="diff-before-json"
+            className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all text-foreground"
+          >
             {formatTextSafely(item.beforeJson)}
           </pre>
-        </Col>
-        <Col span={12}>
-          <Typography.Title level={5} style={{ marginBottom: 8 }}>
-            变更后 JSON
-          </Typography.Title>
-          <pre data-testid="diff-after-json" style={PRE_BLOCK_STYLE}>
+        </div>
+        <div className="space-y-1.5">
+          <h4 className="text-sm font-semibold text-foreground">变更后 JSON</h4>
+          <pre
+            data-testid="diff-after-json"
+            className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all text-foreground"
+          >
             {formatTextSafely(item.afterJson)}
           </pre>
-        </Col>
-      </Row>
-    </Space>
+        </div>
+      </div>
+    </div>
   );
 }
 
 export default function LogsPage() {
-  const { message, modal } = App.useApp();
   const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
-  const [cleanForm] = Form.useForm<CleanLogsRequest>();
 
   const [activeTab, setActiveTab] = useState<LogType>('login');
   const [tabQueries, setTabQueries] = useState<LogQueryMap>(createInitialQueries);
+  const [filterDrafts, setFilterDrafts] = useState<FilterDraftMap>(createInitialDrafts);
   const [detailState, setDetailState] = useState<DetailState | null>(null);
+
   const [cleanModalOpen, setCleanModalOpen] = useState(false);
+  const [cleanForm, setCleanForm] = useState<{
+    logType: CleanLogType;
+    retainDays: string;
+  }>({
+    logType: 'login',
+    retainDays: '30',
+  });
+  const [cleanError, setCleanError] = useState<string | null>(null);
+  const [pendingClean, setPendingClean] = useState<CleanLogsRequest | null>(null);
 
   const currentQuery = tabQueries[activeTab];
+  const currentDraft = filterDrafts[activeTab];
 
   const logsQuery = useQuery({
     queryKey: ['logs', activeTab, currentQuery],
@@ -509,429 +616,71 @@ export default function LogsPage() {
     onSuccess: (blob) => {
       const filename = `logs-${activeTab}-${dayjs().format('YYYYMMDDHHmmss')}.csv`;
       triggerBlobDownload(blob, filename);
-      message.success('日志导出成功');
+      toast.success('日志导出成功');
     },
   });
 
   const cleanMutation = useMutation({
     mutationFn: (payload: CleanLogsRequest) => logsApi.cleanLogs(payload),
     onSuccess: async (res) => {
-      message.success(`清理完成，共删除 ${res.deletedCount} 条日志`);
+      toast.success(`清理完成，共删除 ${res.deletedCount} 条日志`);
+      setPendingClean(null);
       setCleanModalOpen(false);
-      cleanForm.resetFields();
       await queryClient.invalidateQueries({ queryKey: ['logs'] });
     },
   });
 
-  const openCleanModal = () => {
-    cleanForm.resetFields();
-    cleanForm.setFieldsValue({
-      logType: activeTab,
-      retainDays: 30,
-    });
-    setCleanModalOpen(true);
+  const updateDraft = (patch: Partial<TabFilterDraft>) => {
+    setFilterDrafts((prev) => ({
+      ...prev,
+      [activeTab]: {
+        ...prev[activeTab],
+        ...patch,
+      },
+    }));
   };
 
-  const handleCleanSubmit = (values: CleanLogsRequest) => {
-    const label = LOG_TYPE_LABELS[values.logType] ?? values.logType;
-    modal.confirm({
-      title: '确认清理历史日志？',
-      content: `即将清理「${label}」中保留 ${values.retainDays} 天以前的日志，该操作不可恢复，是否继续？`,
-      okText: '确认清理',
-      cancelText: '取消',
-      okButtonProps: { danger: true },
-      onOk: async () => {
-        await cleanMutation.mutateAsync({
-          logType: values.logType,
-          retainDays: Number(values.retainDays),
-        });
-      },
-    });
-  };
-
-  const openDetailDrawer = <T extends LogType>(type: T, record: LogRecordMap[T]) => {
-    setDetailState({ type, record });
-  };
-
-  const loginColumns = useMemo<ProColumns<LoginLogDto>[]>(
-    () => [
-      {
-        title: '关键字',
-        dataIndex: 'keyword',
-        hideInTable: true,
-        fieldProps: { placeholder: '账号 / IP / 租户编码', allowClear: true },
-      },
-      {
-        title: '登录账号',
-        dataIndex: 'account',
-        search: false,
-        width: 150,
-      },
-      {
-        title: '租户编码',
-        dataIndex: 'tenantCode',
-        search: false,
-        width: 130,
-        renderText: (val) => val || '-',
-      },
-      {
-        title: '终端',
-        dataIndex: 'client',
-        search: false,
-        width: 90,
-        renderText: (val) => val || '-',
-      },
-      {
-        title: '登录结果',
-        dataIndex: 'success',
-        width: 110,
-        valueType: 'select',
-        valueEnum: {
-          true: { text: '成功', status: 'Success' },
-          false: { text: '失败', status: 'Error' },
-        },
-        render: (_, record) => (
-          <Tag color={record.success ? 'success' : 'error'}>
-            {record.success ? '成功' : '失败'}
-          </Tag>
-        ),
-      },
-      {
-        title: '失败原因',
-        dataIndex: 'failReason',
-        search: false,
-        ellipsis: true,
-        renderText: (val) => val || '-',
-      },
-      {
-        title: 'IP 地址',
-        dataIndex: 'ip',
-        search: false,
-        width: 140,
-        renderText: (val) => val || '-',
-      },
-      {
-        title: '时间范围',
-        dataIndex: 'createdRange',
-        valueType: 'dateTimeRange',
-        hideInTable: true,
-      },
-      {
-        title: '登录时间',
-        dataIndex: 'createdAt',
-        search: false,
-        width: 180,
-        render: (_, record) => formatDateTime(record.createdAt),
-      },
-      {
-        title: '操作',
-        valueType: 'option',
-        width: 90,
-        render: (_, record) => [
-          <Button
-            key="detail"
-            type="link"
-            size="small"
-            icon={<EyeOutlined />}
-            onClick={() => openDetailDrawer('login', record)}
-          >
-            详情
-          </Button>,
-        ],
-      },
-    ],
-    [],
-  );
-
-  const opColumns = useMemo<ProColumns<OpLogDto>[]>(
-    () => [
-      {
-        title: '关键字',
-        dataIndex: 'keyword',
-        hideInTable: true,
-        fieldProps: { placeholder: '模块 / 动作 / URL / 操作人', allowClear: true },
-      },
-      {
-        title: '模块',
-        dataIndex: 'module',
-        width: 130,
-      },
-      {
-        title: '动作',
-        dataIndex: 'action',
-        search: false,
-        width: 140,
-      },
-      {
-        title: '方法',
-        dataIndex: 'method',
-        search: false,
-        width: 90,
-        render: (_, record) => <Tag>{record.method}</Tag>,
-      },
-      {
-        title: '请求路径',
-        dataIndex: 'url',
-        search: false,
-        ellipsis: true,
-      },
-      {
-        title: '结果码',
-        dataIndex: 'resultCode',
-        width: 100,
-        valueType: 'select',
-        valueEnum: {
-          200: { text: '200 成功' },
-          400: { text: '400 参数错误' },
-          403: { text: '403 无权限' },
-          500: { text: '500 服务端异常' },
-        },
-        render: (_, record) => {
-          const isOk = record.resultCode === 200 || record.resultCode === 0;
-          return <Tag color={isOk ? 'success' : 'error'}>{record.resultCode}</Tag>;
-        },
-      },
-      {
-        title: '耗时(ms)',
-        dataIndex: 'elapsedMs',
-        search: false,
-        width: 100,
-      },
-      {
-        title: '操作人',
-        dataIndex: 'operatorAccount',
-        search: false,
-        width: 120,
-        renderText: (val) => val || '-',
-      },
-      {
-        title: '时间范围',
-        dataIndex: 'createdRange',
-        valueType: 'dateTimeRange',
-        hideInTable: true,
-      },
-      {
-        title: '操作时间',
-        dataIndex: 'createdAt',
-        search: false,
-        width: 180,
-        render: (_, record) => formatDateTime(record.createdAt),
-      },
-      {
-        title: '操作',
-        valueType: 'option',
-        width: 90,
-        render: (_, record) => [
-          <Button
-            key="detail"
-            type="link"
-            size="small"
-            icon={<EyeOutlined />}
-            onClick={() => openDetailDrawer('op', record)}
-          >
-            详情
-          </Button>,
-        ],
-      },
-    ],
-    [],
-  );
-
-  const exColumns = useMemo<ProColumns<ExLogDto>[]>(
-    () => [
-      {
-        title: '关键字',
-        dataIndex: 'keyword',
-        hideInTable: true,
-        fieldProps: { placeholder: '异常类型 / 信息 / URL / TraceId', allowClear: true },
-      },
-      {
-        title: '异常类型',
-        dataIndex: 'exceptionType',
-        width: 180,
-        ellipsis: true,
-        render: (_, record) => <Tag color="error">{record.exceptionType}</Tag>,
-      },
-      {
-        title: '异常信息',
-        dataIndex: 'message',
-        search: false,
-        ellipsis: true,
-      },
-      {
-        title: '方法',
-        dataIndex: 'method',
-        search: false,
-        width: 85,
-        render: (_, record) => <Tag>{record.method}</Tag>,
-      },
-      {
-        title: '请求路径',
-        dataIndex: 'url',
-        search: false,
-        ellipsis: true,
-      },
-      {
-        title: 'TraceId',
-        dataIndex: 'traceId',
-        width: 160,
-        ellipsis: true,
-        renderText: (val) => val || '-',
-      },
-      {
-        title: 'IP 地址',
-        dataIndex: 'ip',
-        search: false,
-        width: 130,
-        renderText: (val) => val || '-',
-      },
-      {
-        title: '时间范围',
-        dataIndex: 'createdRange',
-        valueType: 'dateTimeRange',
-        hideInTable: true,
-      },
-      {
-        title: '发生时间',
-        dataIndex: 'createdAt',
-        search: false,
-        width: 180,
-        render: (_, record) => formatDateTime(record.createdAt),
-      },
-      {
-        title: '操作',
-        valueType: 'option',
-        width: 90,
-        render: (_, record) => [
-          <Button
-            key="detail"
-            type="link"
-            size="small"
-            icon={<EyeOutlined />}
-            onClick={() => openDetailDrawer('ex', record)}
-          >
-            详情
-          </Button>,
-        ],
-      },
-    ],
-    [],
-  );
-
-  const diffColumns = useMemo<ProColumns<DiffLogDto>[]>(
-    () => [
-      {
-        title: '关键字',
-        dataIndex: 'keyword',
-        hideInTable: true,
-        fieldProps: { placeholder: '表名 / 主键 / 操作人', allowClear: true },
-      },
-      {
-        title: '数据表',
-        dataIndex: 'tableName',
-        width: 160,
-      },
-      {
-        title: '主键值',
-        dataIndex: 'primaryKey',
-        search: false,
-        width: 160,
-        ellipsis: true,
-      },
-      {
-        title: '变更类型',
-        dataIndex: 'diffType',
-        width: 110,
-        valueType: 'select',
-        valueEnum: {
-          Insert: { text: '新增', status: 'Success' },
-          Update: { text: '更新', status: 'Processing' },
-          Delete: { text: '删除', status: 'Error' },
-        },
-        render: (_, record) => {
-          const meta = DIFF_TYPE_META[record.diffType] ?? {
-            label: record.diffType,
-            color: 'default',
-          };
-          return <Tag color={meta.color}>{meta.label}</Tag>;
-        },
-      },
-      {
-        title: '操作人',
-        dataIndex: 'operatorAccount',
-        search: false,
-        width: 130,
-        renderText: (val) => val || '-',
-      },
-      {
-        title: '时间范围',
-        dataIndex: 'createdRange',
-        valueType: 'dateTimeRange',
-        hideInTable: true,
-      },
-      {
-        title: '变更时间',
-        dataIndex: 'createdAt',
-        search: false,
-        width: 180,
-        render: (_, record) => formatDateTime(record.createdAt),
-      },
-      {
-        title: '操作',
-        valueType: 'option',
-        width: 90,
-        render: (_, record) => [
-          <Button
-            key="detail"
-            type="link"
-            size="small"
-            icon={<EyeOutlined />}
-            onClick={() => openDetailDrawer('diff', record)}
-          >
-            详情
-          </Button>,
-        ],
-      },
-    ],
-    [],
-  );
-
-  const handleSubmit = (params: Record<string, unknown>) => {
-    const keyword = toTrimmedString(params.keyword);
-    const { startTime, endTime } = extractDateRange(params.createdRange);
+  const applySearch = () => {
+    const draft = filterDrafts[activeTab];
+    const keyword = draft.keyword.trim() || undefined;
+    const startTime = parseIsoBoundary(draft.startTime);
+    const endTime = parseIsoBoundary(draft.endTime);
     const pageSize = currentQuery.pageSize ?? 10;
 
     setTabQueries((prev) => {
       if (activeTab === 'login') {
-        const rawSuccess = params.success;
         const success =
-          rawSuccess === true || rawSuccess === 'true'
+          draft.success === 'true'
             ? true
-            : rawSuccess === false || rawSuccess === 'false'
+            : draft.success === 'false'
               ? false
               : undefined;
         return {
           ...prev,
-          login: { page: 1, pageSize, keyword, success, startTime, endTime },
+          login: {
+            page: 1,
+            pageSize,
+            ...(keyword ? { keyword } : {}),
+            ...(success !== undefined ? { success } : {}),
+            ...(startTime ? { startTime } : {}),
+            ...(endTime ? { endTime } : {}),
+          },
         };
       }
 
       if (activeTab === 'op') {
-        const rawResultCode = params.resultCode;
-        const parsedCode =
-          rawResultCode !== undefined && rawResultCode !== ''
-            ? Number(rawResultCode)
-            : undefined;
+        const parsedCode = draft.resultCode ? Number(draft.resultCode) : undefined;
         return {
           ...prev,
           op: {
             page: 1,
             pageSize,
-            keyword,
-            module: toTrimmedString(params.module),
-            resultCode: parsedCode !== undefined && !Number.isNaN(parsedCode) ? parsedCode : undefined,
-            startTime,
-            endTime,
+            ...(keyword ? { keyword } : {}),
+            ...(parsedCode !== undefined && !Number.isNaN(parsedCode)
+              ? { resultCode: parsedCode }
+              : {}),
+            ...(startTime ? { startTime } : {}),
+            ...(endTime ? { endTime } : {}),
           },
         };
       }
@@ -942,25 +691,23 @@ export default function LogsPage() {
           ex: {
             page: 1,
             pageSize,
-            keyword,
-            exceptionType: toTrimmedString(params.exceptionType),
-            traceId: toTrimmedString(params.traceId),
-            startTime,
-            endTime,
+            ...(keyword ? { keyword } : {}),
+            ...(startTime ? { startTime } : {}),
+            ...(endTime ? { endTime } : {}),
           },
         };
       }
 
+      const diffType = draft.diffType.trim() || undefined;
       return {
         ...prev,
         diff: {
           page: 1,
           pageSize,
-          keyword,
-          tableName: toTrimmedString(params.tableName),
-          diffType: toTrimmedString(params.diffType),
-          startTime,
-          endTime,
+          ...(keyword ? { keyword } : {}),
+          ...(diffType ? { diffType } : {}),
+          ...(startTime ? { startTime } : {}),
+          ...(endTime ? { endTime } : {}),
         },
       };
     });
@@ -968,6 +715,10 @@ export default function LogsPage() {
 
   const handleReset = () => {
     const pageSize = currentQuery.pageSize ?? 10;
+    setFilterDrafts((prev) => ({
+      ...prev,
+      [activeTab]: createEmptyDraft(),
+    }));
     setTabQueries((prev) => ({
       ...prev,
       [activeTab]: { page: 1, pageSize },
@@ -985,26 +736,379 @@ export default function LogsPage() {
     }));
   };
 
-  const toolBarButtons = [
-    <Auth key="export" code="system:log:export">
-      <Button
-        icon={<DownloadOutlined />}
-        loading={exportMutation.isPending}
-        onClick={() => exportMutation.mutate()}
-      >
-        导出 CSV
-      </Button>
-    </Auth>,
-    ...(user?.isSuperAdmin
-      ? [
-          <Auth key="clean" code="system:log:clean">
-            <Button danger icon={<DeleteOutlined />} onClick={openCleanModal}>
-              清理日志
-            </Button>
-          </Auth>,
-        ]
-      : []),
-  ];
+  const openCleanModal = () => {
+    setCleanForm({
+      logType: activeTab,
+      retainDays: '30',
+    });
+    setCleanError(null);
+    setCleanModalOpen(true);
+  };
+
+  const handleCleanNext = (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = cleanForm.retainDays.trim();
+    const days = trimmed === '' ? Number.NaN : Number(trimmed);
+    if (!Number.isFinite(days) || days < 0 || !Number.isInteger(days)) {
+      setCleanError('请输入大于等于 0 的整数保留天数');
+      return;
+    }
+    setCleanError(null);
+    setPendingClean({
+      logType: cleanForm.logType,
+      retainDays: days,
+    });
+    setCleanModalOpen(false);
+  };
+
+  const openDetailDrawer = <T extends LogType>(
+    type: T,
+    record: LogRecordMap[T],
+  ) => {
+    setDetailState({ type, record });
+  };
+
+  const loginColumns = useMemo<ColumnDef<LoginLogDto>[]>(
+    () => [
+      {
+        accessorKey: 'account',
+        header: '登录账号',
+        size: 150,
+        cell: ({ row }) => (
+          <span className="font-medium text-foreground">
+            {row.original.account}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'tenantCode',
+        header: '租户编码',
+        size: 130,
+        cell: ({ row }) => (
+          <span className="text-muted-foreground">
+            {row.original.tenantCode || '-'}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'client',
+        header: '终端',
+        size: 90,
+        cell: ({ row }) => (
+          <span className="text-muted-foreground">
+            {row.original.client || '-'}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'success',
+        header: '登录结果',
+        size: 110,
+        cell: ({ row }) => (
+          <Badge variant={row.original.success ? 'success' : 'destructive'}>
+            {row.original.success ? '成功' : '失败'}
+          </Badge>
+        ),
+      },
+      {
+        accessorKey: 'failReason',
+        header: '失败原因',
+        cell: ({ row }) => (
+          <span className="text-muted-foreground">
+            {row.original.failReason || '-'}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'ip',
+        header: 'IP 地址',
+        size: 140,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground">
+            {row.original.ip || '-'}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'createdAt',
+        header: '登录时间',
+        size: 180,
+        cell: ({ row }) => (
+          <span className="tabular-nums text-muted-foreground">
+            {formatDateTime(row.original.createdAt)}
+          </span>
+        ),
+      },
+      {
+        id: 'actions',
+        header: '操作',
+        enableHiding: false,
+        size: 90,
+        cell: ({ row }) => (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs text-primary hover:text-primary"
+            onClick={() => openDetailDrawer('login', row.original)}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            详情
+          </Button>
+        ),
+      },
+    ],
+    [],
+  );
+
+  const opColumns = useMemo<ColumnDef<OpLogDto>[]>(
+    () => [
+      {
+        accessorKey: 'module',
+        header: '模块',
+        size: 130,
+      },
+      {
+        accessorKey: 'action',
+        header: '动作',
+        size: 140,
+      },
+      {
+        accessorKey: 'method',
+        header: '方法',
+        size: 90,
+        cell: ({ row }) => <Badge variant="secondary">{row.original.method}</Badge>,
+      },
+      {
+        accessorKey: 'url',
+        header: '请求路径',
+        cell: ({ row }) => (
+          <code className="font-mono text-xs text-muted-foreground">
+            {row.original.url}
+          </code>
+        ),
+      },
+      {
+        accessorKey: 'resultCode',
+        header: '结果码',
+        size: 100,
+        cell: ({ row }) => {
+          const isOk =
+            row.original.resultCode === 200 || row.original.resultCode === 0;
+          return (
+            <Badge variant={isOk ? 'success' : 'destructive'}>
+              {row.original.resultCode}
+            </Badge>
+          );
+        },
+      },
+      {
+        accessorKey: 'elapsedMs',
+        header: '耗时(ms)',
+        size: 100,
+        cell: ({ row }) => (
+          <span className="tabular-nums">{row.original.elapsedMs}</span>
+        ),
+      },
+      {
+        accessorKey: 'operatorAccount',
+        header: '操作人',
+        size: 120,
+        cell: ({ row }) => (
+          <span className="text-muted-foreground">
+            {row.original.operatorAccount || '-'}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'createdAt',
+        header: '操作时间',
+        size: 180,
+        cell: ({ row }) => (
+          <span className="tabular-nums text-muted-foreground">
+            {formatDateTime(row.original.createdAt)}
+          </span>
+        ),
+      },
+      {
+        id: 'actions',
+        header: '操作',
+        enableHiding: false,
+        size: 90,
+        cell: ({ row }) => (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs text-primary hover:text-primary"
+            onClick={() => openDetailDrawer('op', row.original)}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            详情
+          </Button>
+        ),
+      },
+    ],
+    [],
+  );
+
+  const exColumns = useMemo<ColumnDef<ExLogDto>[]>(
+    () => [
+      {
+        accessorKey: 'exceptionType',
+        header: '异常类型',
+        size: 180,
+        cell: ({ row }) => (
+          <Badge variant="destructive">{row.original.exceptionType}</Badge>
+        ),
+      },
+      {
+        accessorKey: 'message',
+        header: '异常信息',
+        cell: ({ row }) => (
+          <span className="line-clamp-1 text-foreground">
+            {row.original.message}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'method',
+        header: '方法',
+        size: 85,
+        cell: ({ row }) => <Badge variant="secondary">{row.original.method}</Badge>,
+      },
+      {
+        accessorKey: 'url',
+        header: '请求路径',
+        cell: ({ row }) => (
+          <code className="font-mono text-xs text-muted-foreground">
+            {row.original.url}
+          </code>
+        ),
+      },
+      {
+        accessorKey: 'traceId',
+        header: 'TraceId',
+        size: 160,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground">
+            {row.original.traceId || '-'}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'ip',
+        header: 'IP 地址',
+        size: 130,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground">
+            {row.original.ip || '-'}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'createdAt',
+        header: '发生时间',
+        size: 180,
+        cell: ({ row }) => (
+          <span className="tabular-nums text-muted-foreground">
+            {formatDateTime(row.original.createdAt)}
+          </span>
+        ),
+      },
+      {
+        id: 'actions',
+        header: '操作',
+        enableHiding: false,
+        size: 90,
+        cell: ({ row }) => (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs text-primary hover:text-primary"
+            onClick={() => openDetailDrawer('ex', row.original)}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            详情
+          </Button>
+        ),
+      },
+    ],
+    [],
+  );
+
+  const diffColumns = useMemo<ColumnDef<DiffLogDto>[]>(
+    () => [
+      {
+        accessorKey: 'tableName',
+        header: '数据表',
+        size: 160,
+        cell: ({ row }) => (
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
+            {row.original.tableName}
+          </code>
+        ),
+      },
+      {
+        accessorKey: 'primaryKey',
+        header: '主键值',
+        size: 160,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground">
+            {row.original.primaryKey}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'diffType',
+        header: '变更类型',
+        size: 110,
+        cell: ({ row }) => {
+          const meta = DIFF_TYPE_META[row.original.diffType] ?? {
+            label: row.original.diffType,
+            variant: 'secondary' as const,
+          };
+          return <Badge variant={meta.variant}>{meta.label}</Badge>;
+        },
+      },
+      {
+        accessorKey: 'operatorAccount',
+        header: '操作人',
+        size: 130,
+        cell: ({ row }) => (
+          <span className="text-muted-foreground">
+            {row.original.operatorAccount || '-'}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'createdAt',
+        header: '变更时间',
+        size: 180,
+        cell: ({ row }) => (
+          <span className="tabular-nums text-muted-foreground">
+            {formatDateTime(row.original.createdAt)}
+          </span>
+        ),
+      },
+      {
+        id: 'actions',
+        header: '操作',
+        enableHiding: false,
+        size: 90,
+        cell: ({ row }) => (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs text-primary hover:text-primary"
+            onClick={() => openDetailDrawer('diff', row.original)}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            详情
+          </Button>
+        ),
+      },
+    ],
+    [],
+  );
 
   const activeColumns = (
     activeTab === 'login'
@@ -1014,99 +1118,305 @@ export default function LogsPage() {
         : activeTab === 'ex'
           ? exColumns
           : diffColumns
-  ) as ProColumns<AnyLogDto>[];
+  ) as ColumnDef<AnyLogDto>[];
 
   const resolvedDetail = detailQuery.data ?? detailState?.record ?? null;
 
   return (
-    <Card>
+    <div className="space-y-4">
+      <PageHeader
+        title="审计日志"
+        subtitle="审计追踪登录、业务操作、系统异常与数据字段变更历史"
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Auth code="system:log:export">
+              <Button
+                variant="outline"
+                disabled={exportMutation.isPending}
+                onClick={() => exportMutation.mutate()}
+              >
+                {exportMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                导出 CSV
+              </Button>
+            </Auth>
+            {user?.isSuperAdmin ? (
+              <Auth code="system:log:clean">
+                <Button variant="destructive" onClick={openCleanModal}>
+                  <Trash2 className="h-4 w-4" />
+                  清理日志
+                </Button>
+              </Auth>
+            ) : null}
+          </div>
+        }
+      />
+
       <Tabs
-        activeKey={activeTab}
-        onChange={(key) => setActiveTab(key as LogType)}
-        items={LOG_TABS}
-      />
+        value={activeTab}
+        onValueChange={(value) => setActiveTab(value as LogType)}
+      >
+        <TabsList>
+          {LOG_TABS.map((tab) => (
+            <TabsTrigger key={tab.key} value={tab.key}>
+              {tab.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
 
-      <ProTable<AnyLogDto>
+      <DataTable<AnyLogDto>
         key={activeTab}
-        rowKey="id"
-        headerTitle={LOG_TYPE_LABELS[activeTab]}
+        data={logsQuery.data?.items ?? []}
         columns={activeColumns}
-        dataSource={logsQuery.data?.items ?? []}
         loading={logsQuery.isLoading || logsQuery.isFetching}
-        search={{ labelWidth: 'auto' }}
-        options={{
-          reload: () => {
-            void logsQuery.refetch();
-          },
-        }}
-        onSubmit={handleSubmit}
-        onReset={handleReset}
-        pagination={{
-          current: currentQuery.page ?? 1,
-          pageSize: currentQuery.pageSize ?? 10,
-          total: logsQuery.data?.total ?? 0,
-          showSizeChanger: true,
-          onChange: handlePageChange,
-        }}
-        toolBarRender={() => toolBarButtons}
+        page={currentQuery.page ?? 1}
+        pageSize={currentQuery.pageSize ?? 10}
+        total={logsQuery.data?.total ?? 0}
+        onPageChange={handlePageChange}
+        searchSlot={
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              applySearch();
+            }}
+          >
+            <div className="relative w-56">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={currentDraft.keyword}
+                onChange={(e) => updateDraft({ keyword: e.target.value })}
+                placeholder={KEYWORD_PLACEHOLDERS[activeTab]}
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
+
+            {activeTab === 'login' ? (
+              <SimpleSelect
+                aria-label="登录结果筛选"
+                className="h-8 w-32 text-xs"
+                allowClear
+                clearLabel="全部结果"
+                placeholder="登录结果"
+                value={currentDraft.success}
+                options={[
+                  { value: 'true', label: '成功' },
+                  { value: 'false', label: '失败' },
+                ]}
+                onValueChange={(val) => updateDraft({ success: val })}
+              />
+            ) : null}
+
+            {activeTab === 'op' ? (
+              <SimpleSelect
+                aria-label="结果码筛选"
+                className="h-8 w-36 text-xs"
+                allowClear
+                clearLabel="全部状态码"
+                placeholder="结果状态码"
+                value={currentDraft.resultCode}
+                options={[
+                  { value: '200', label: '200 成功' },
+                  { value: '400', label: '400 参数错误' },
+                  { value: '403', label: '403 无权限' },
+                  { value: '500', label: '500 服务端异常' },
+                ]}
+                onValueChange={(val) => updateDraft({ resultCode: val })}
+              />
+            ) : null}
+
+            {activeTab === 'diff' ? (
+              <SimpleSelect
+                aria-label="变更类型筛选"
+                className="h-8 w-32 text-xs"
+                allowClear
+                clearLabel="全部变更"
+                placeholder="变更类型"
+                value={currentDraft.diffType}
+                options={[
+                  { value: 'Insert', label: '新增' },
+                  { value: 'Update', label: '更新' },
+                  { value: 'Delete', label: '删除' },
+                ]}
+                onValueChange={(val) => updateDraft({ diffType: val })}
+              />
+            ) : null}
+
+            <Input
+              type="datetime-local"
+              aria-label="开始时间"
+              value={currentDraft.startTime}
+              onChange={(e) => updateDraft({ startTime: e.target.value })}
+              className="h-8 w-44 text-xs"
+            />
+            <span className="text-xs text-muted-foreground">至</span>
+            <Input
+              type="datetime-local"
+              aria-label="结束时间"
+              value={currentDraft.endTime}
+              onChange={(e) => updateDraft({ endTime: e.target.value })}
+              className="h-8 w-44 text-xs"
+            />
+
+            <Button type="submit" variant="secondary" size="sm">
+              查询
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleReset}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              重置
+            </Button>
+          </form>
+        }
       />
 
-      <Drawer
-        title={detailState ? `${LOG_TYPE_LABELS[detailState.type]}详情` : '日志详情'}
+      <Sheet
         open={Boolean(detailState)}
-        width={760}
-        onClose={() => setDetailState(null)}
-        destroyOnHidden
+        onOpenChange={(open) => !open && setDetailState(null)}
       >
-        {detailQuery.isLoading && !resolvedDetail ? (
-          <Spin />
-        ) : detailState && resolvedDetail ? (
-          <LogDetailBody type={detailState.type} record={resolvedDetail} />
-        ) : null}
-      </Drawer>
+        <SheetContent className="flex w-full flex-col gap-0 p-0 sm:max-w-3xl">
+          <SheetHeader className="border-b border-border px-6 py-4">
+            <SheetTitle>
+              {detailState ? `${LOG_TYPE_LABELS[detailState.type]}详情` : '日志详情'}
+            </SheetTitle>
+            <SheetDescription>
+              查看完整请求上下文、脱敏参数与变更详情
+            </SheetDescription>
+          </SheetHeader>
 
-      <Modal
-        title="清理历史日志"
+          <div className="flex-1 overflow-y-auto px-6 py-5">
+            {detailQuery.isLoading && !resolvedDetail ? (
+              <div className="flex h-44 items-center justify-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>正在加载日志详情...</span>
+              </div>
+            ) : detailState && resolvedDetail ? (
+              <LogDetailBody type={detailState.type} record={resolvedDetail} />
+            ) : null}
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      <Dialog
         open={cleanModalOpen}
-        onCancel={() => {
-          setCleanModalOpen(false);
-          cleanForm.resetFields();
+        onOpenChange={(open) => {
+          if (!open) {
+            setCleanModalOpen(false);
+            setCleanError(null);
+          }
         }}
-        onOk={() => cleanForm.submit()}
-        confirmLoading={cleanMutation.isPending}
-        okText="下一步"
-        destroyOnHidden
       >
-        <Form<CleanLogsRequest>
-          form={cleanForm}
-          layout="vertical"
-          onFinish={handleCleanSubmit}
-        >
-          <Form.Item
-            label="日志类型"
-            name="logType"
-            rules={[{ required: true, message: '请选择日志类型' }]}
-          >
-            <Select
-              options={[
-                { label: '全部日志', value: 'all' },
-                { label: '登录日志', value: 'login' },
-                { label: '操作日志', value: 'op' },
-                { label: '异常日志', value: 'ex' },
-                { label: '数据变更日志', value: 'diff' },
-              ]}
-            />
-          </Form.Item>
-          <Form.Item
-            label="保留天数（天）"
-            name="retainDays"
-            rules={[{ required: true, message: '请输入保留天数' }]}
-            extra="将删除早于所选保留天数的历史日志；填 0 表示清空该类型全部日志"
-          >
-            <InputNumber min={0} precision={0} style={{ width: '100%' }} />
-          </Form.Item>
-        </Form>
-      </Modal>
-    </Card>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>清理历史日志</DialogTitle>
+            <DialogDescription>
+              选择需要清理的日志类型及保留天数，将在下一步进行二次确认
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleCleanNext} className="space-y-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1">
+                <Label htmlFor="clean-log-type">日志类型</Label>
+                <span className="text-destructive" aria-hidden="true">*</span>
+              </div>
+              <SimpleSelect
+                id="clean-log-type"
+                value={cleanForm.logType}
+                options={[
+                  { label: '全部日志', value: 'all' },
+                  { label: '登录日志', value: 'login' },
+                  { label: '操作日志', value: 'op' },
+                  { label: '异常日志', value: 'ex' },
+                  { label: '数据变更日志', value: 'diff' },
+                ]}
+                onValueChange={(val) =>
+                  setCleanForm((prev) => ({
+                    ...prev,
+                    logType: val as CleanLogType,
+                  }))
+                }
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1">
+                <Label htmlFor="clean-retain-days">保留天数（天）</Label>
+                <span className="text-destructive" aria-hidden="true">*</span>
+              </div>
+              <Input
+                id="clean-retain-days"
+                type="number"
+                min={0}
+                step={1}
+                value={cleanForm.retainDays}
+                onChange={(e) => {
+                  setCleanForm((prev) => ({
+                    ...prev,
+                    retainDays: e.target.value,
+                  }));
+                  if (cleanError) {
+                    setCleanError(null);
+                  }
+                }}
+              />
+              {cleanError ? (
+                <p className="text-xs text-destructive">{cleanError}</p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  将删除早于所选保留天数的历史日志；填 0 表示清空该类型全部日志
+                </p>
+              )}
+            </div>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setCleanModalOpen(false);
+                  setCleanError(null);
+                }}
+              >
+                取消
+              </Button>
+              <Button type="submit">下一步</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(pendingClean)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPendingClean(null);
+          }
+        }}
+        title="确认清理历史日志？"
+        description={
+          pendingClean
+            ? `即将清理「${LOG_TYPE_LABELS[pendingClean.logType] ?? pendingClean.logType}」中保留 ${pendingClean.retainDays} 天以前的日志，该操作不可恢复，是否继续？`
+            : undefined
+        }
+        confirmText="确认清理"
+        cancelText="取消"
+        variant="destructive"
+        loading={cleanMutation.isPending}
+        onConfirm={async () => {
+          if (pendingClean) {
+            await cleanMutation.mutateAsync(pendingClean);
+          }
+        }}
+      />
+    </div>
   );
 }
