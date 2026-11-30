@@ -4,6 +4,7 @@ using Admin.Server.Features.LowCode.Extensibility;
 using Admin.Server.Features.LowCode.Publish;
 using Admin.Server.Features.LowCode.Rules;
 using Admin.Server.Features.LowCode.Runtime;
+using Admin.Server.Features.LowCode.SystemBinding;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using SqlSugar;
@@ -30,6 +31,9 @@ public static class LowCodeServiceExtensions
 
         services.AddScoped<IPageConfigService, PageConfigService>();
         services.AddScoped<IPagePublishService, PagePublishService>();
+        services.AddScoped<ISystemPageSource, DemoOrderSystemPageSource>();
+        services.AddScoped<ISystemPageWriter, DemoOrderSystemPageWriter>();
+        services.TryAddScoped<ISystemPageSourceRegistry, SystemPageSourceRegistry>();
 
         return services;
     }
@@ -41,6 +45,7 @@ public static class LowCodeServiceExtensions
         services.TryAddScoped<IFieldPermissionProvider, ServerFieldPermissionProvider>();
         services.TryAddScoped<ILowCodeSerialGenerator, LowCodeSerialGenerator>();
         services.TryAddSingleton<ILowCodeRuleEngine, LowCodeRuleEngine>();
+        services.TryAddScoped<IRuleReferenceLoader, RuleReferenceLoader>();
         services.TryAddScoped<IPageExtensibilityRegistry, PageExtensibilityRegistry>();
         services.AddScoped<IPageHandler, PurchaseOrderPageHandler>();
         services.AddScoped<IPageAction, RecalculatePageAction>();

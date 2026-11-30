@@ -32,6 +32,7 @@ public static class FrameworkServiceCollectionExtensions
         services.Configure<PeriodicJobOptions>(configuration.GetSection(PeriodicJobOptions.SectionName));
 
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<IDbLockManager, DbLockManager>();
         services.AddHttpContextAccessor();
 
         services.AddScoped<ICurrentUser, HttpCurrentUser>();

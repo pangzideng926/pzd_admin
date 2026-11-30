@@ -1,4 +1,5 @@
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.Print.Entities;
 using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Auth.Entities;
@@ -70,6 +71,13 @@ public static class DatabaseInitializer
             typeof(LcImportMapping),
             typeof(LcImportLog),
             typeof(LcChangeLog),
+            typeof(LcCommandRequest),
+            typeof(LcHold),
+            typeof(LcRevokeLog),
+            typeof(LcOpinion),
+            typeof(LcDocLink),
+            typeof(SysDemoOrder),
+            typeof(SysDemoOrderLine),
             typeof(PrintTemplate));
     }
 }

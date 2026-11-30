@@ -1,5 +1,7 @@
 using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
+using Admin.Server.Features.LowCode.Config;
+using Admin.Server.Features.LowCode.Ddl;
 using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
 using Admin.Server.Features.System.Menus.Entities;
@@ -20,6 +22,8 @@ public static class DatabaseSeeder
         using (db.WithoutDataScopeFilter())
         {
             await PermissionActionMigrator.MigrateAsync(db, cancellationToken);
+            await PageActionMigrator.MigrateAsync(db, cancellationToken);
+            await LowCodeSystemColumnsMigrator.MigrateAsync(db, cancellationToken);
             await SerialRuleMigrator.MigrateAsync(db, cancellationToken);
             await SeedActionsAsync(db, cancellationToken);
             var (menus, newlySeededMenuIds) = await SeedMenusAsync(db, cancellationToken);
