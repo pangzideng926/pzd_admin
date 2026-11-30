@@ -452,7 +452,11 @@ public sealed class LowCodePagePublishTests
             var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
             using (db.WithoutTenantFilter())
             {
-                var remarkCol = await db.Queryable<LcColumn>().FirstAsync(c => c.Code == "remark" && !c.IsDeleted);
+                var parsedPageId = long.Parse(pageId);
+                var poTable = await db.Queryable<LcTable>()
+                    .FirstAsync(t => t.PageId == parsedPageId && t.TableName == "lc_purchase_order" && !t.IsDeleted);
+                var remarkCol = await db.Queryable<LcColumn>()
+                    .FirstAsync(c => c.TableId == poTable.Id && c.Code == "remark" && !c.IsDeleted);
                 remarkCol.Status.Should().Be(LcMetaStatus.Disabled);
                 db.DbMaintenance.IsAnyColumn("lc_purchase_order", "remark", false).Should().BeTrue();
 
