@@ -739,6 +739,72 @@
       },
       "expectedValid": false,
       "expectedErrorCodes": ["INVALID_UNIQUE_BY"]
+    },
+    {
+      "name": "valid_attachment_fields",
+      "config": {
+        "basic": {
+          "code": "contract_archive",
+          "name": "合同归档",
+          "layout": "single",
+          "audit": "none",
+          "openMode": "drawer",
+          "drawer": { "placement": "right", "size": 60 }
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            {
+              "code": "contract_file",
+              "label": "合同附件",
+              "dataType": "string",
+              "length": 200,
+              "control": "attachment",
+              "list": { "show": true }
+            },
+            {
+              "code": "extra_files",
+              "label": "补充材料",
+              "dataType": "text",
+              "control": "attachment",
+              "list": { "show": true }
+            }
+          ]
+        },
+        "details": [],
+        "actions": { "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false }, "custom": [] },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": true,
+      "expectedErrorCodes": []
+    },
+    {
+      "name": "invalid_attachment_datatype_mismatch",
+      "config": {
+        "basic": {
+          "code": "bad_attachment_type",
+          "name": "非法附件类型",
+          "layout": "single",
+          "audit": "none",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "bad_int_attach", "label": "整数附件", "dataType": "int", "control": "attachment" },
+            { "code": "bad_bool_attach", "label": "布尔附件", "dataType": "bool", "control": "attachment" }
+          ]
+        },
+        "details": [],
+        "actions": { "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false }, "custom": [] },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["CONTROL_DATATYPE_MISMATCH"]
     }
   ]
 }

@@ -351,6 +351,7 @@ describe('validateConfig', () => {
       'serial',
       'currentUser',
       'currentOrg',
+      'attachment',
     ];
     const dataTypes: FieldDataType[] = [
       'string',
@@ -569,6 +570,63 @@ describe('validateConfig', () => {
       ]),
     );
     expect(errors.some((e) => e.path.startsWith('rules[6]'))).toBe(false);
+  });
+
+  describe('attachment control validation', () => {
+    it('allows attachment on string and text in header and detail tables without requiring source', () => {
+      const config = makeValidConfig();
+      config.header.fields.push(
+        {
+          code: 'contract_file',
+          label: '合同附件',
+          dataType: 'string',
+          length: 200,
+          control: 'attachment',
+        },
+        {
+          code: 'extra_files',
+          label: '补充附件',
+          dataType: 'text',
+          control: 'attachment',
+        },
+      );
+      config.details[0].fields.push({
+        code: 'line_files',
+        label: '行附件',
+        dataType: 'text',
+        control: 'attachment',
+      });
+
+      expect(validateConfig(config)).toEqual([]);
+    });
+
+    it('rejects attachment on int, decimal, date, datetime, and bool', () => {
+      const incompatibleTypes: FieldDataType[] = ['int', 'decimal', 'date', 'datetime', 'bool'];
+      for (const dataType of incompatibleTypes) {
+        const config = makeValidConfig();
+        config.basic.layout = 'single';
+        config.details = [];
+        config.rules = [];
+        config.header.fields = [
+          {
+            code: 'bad_attach',
+            label: '非法附件',
+            dataType,
+            control: 'attachment',
+          },
+        ];
+
+        const errors = validateConfig(config);
+        expect(errors).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: 'CONTROL_DATATYPE_MISMATCH',
+              path: 'header.fields[0].control',
+            }),
+          ]),
+        );
+      }
+    });
   });
 
   describe('docs/test-fixtures/lowcode-validate-cases.json 对齐校验', () => {

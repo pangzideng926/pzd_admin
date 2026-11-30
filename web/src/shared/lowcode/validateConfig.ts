@@ -95,7 +95,7 @@ function validateField(
     });
   }
 
-  if (field.dataType === 'string' && field.length !== undefined) {
+  if (field.dataType === 'string' && field.length !== undefined && field.length !== null) {
     if (!Number.isInteger(field.length) || field.length < 1 || field.length > 4000) {
       errors.push({
         code: 'INVALID_LENGTH',
@@ -107,7 +107,7 @@ function validateField(
 
   if (field.dataType === 'decimal') {
     const { precision, scale } = field;
-    if (precision !== undefined) {
+    if (precision !== undefined && precision !== null) {
       if (!Number.isInteger(precision) || precision < 1 || precision > 38) {
         errors.push({
           code: 'INVALID_DECIMAL',
@@ -116,9 +116,9 @@ function validateField(
         });
       }
     }
-    if (scale !== undefined) {
+    if (scale !== undefined && scale !== null) {
       const effectivePrecision =
-        precision !== undefined && Number.isInteger(precision) && precision >= 1 && precision <= 38
+        precision !== undefined && precision !== null && Number.isInteger(precision) && precision >= 1 && precision <= 38
           ? precision
           : 18;
       if (!Number.isInteger(scale) || scale < 0 || scale > effectivePrecision) {
