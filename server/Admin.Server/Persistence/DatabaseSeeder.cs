@@ -2,6 +2,7 @@ using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Ddl;
+using Admin.Server.Features.Print;
 using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
 using Admin.Server.Features.System.Menus.Entities;
@@ -25,6 +26,7 @@ public static class DatabaseSeeder
             await PageActionMigrator.MigrateAsync(db, cancellationToken);
             await LowCodeSystemColumnsMigrator.MigrateAsync(db, cancellationToken);
             await SerialRuleMigrator.MigrateAsync(db, cancellationToken);
+            await PrintTemplateMigrator.MigrateAsync(db, cancellationToken);
             await SeedActionsAsync(db, cancellationToken);
             var (menus, newlySeededMenuIds) = await SeedMenusAsync(db, cancellationToken);
 
@@ -258,6 +260,7 @@ public static class DatabaseSeeder
             ("新增模板", "print:template:create", 1),
             ("编辑模板", "print:template:update", 2),
             ("删除模板", "print:template:delete", 3));
+        await EnsureMenu(printDir.Id, MenuType.Menu, "打印记录", "/print/requests", "print/requests", "HistoryOutlined", "print:request:select", 2);
 
         return (allMenus, newlySeededIds);
     }
