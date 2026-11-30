@@ -5,6 +5,7 @@ import type {
   PrintFieldItem,
   PrintFieldsConfig,
   PrintFormFieldsDto,
+  PrintTemplateDto,
 } from './types';
 
 export interface DictOptionLike {
@@ -238,6 +239,7 @@ function normalizeFieldItem(raw: unknown): PrintFieldItem | null {
     text,
     dataType: typeof obj.dataType === 'string' ? obj.dataType : undefined,
     dictCode: typeof obj.dictCode === 'string' ? obj.dictCode : null,
+    ...(typeof obj.required === 'boolean' ? { required: obj.required } : {}),
   };
 }
 
@@ -397,4 +399,185 @@ export function buildSampleDataFromFields(
   }
 
   return sample;
+}
+
+export interface PrintRequiredFieldMeta {
+  field: string;
+  label: string;
+}
+
+export interface PrintRecordMissingFields {
+  recordIndex: number;
+  fields: PrintRequiredFieldMeta[];
+}
+
+export interface PrintRequiredValidationResult {
+  valid: boolean;
+  message: string | null;
+  missing: PrintRecordMissingFields[];
+}
+
+function isPrintFieldValueMissing(value: unknown): boolean {
+  if (value === null || value === undefined) {
+    return true;
+  }
+  if (typeof value === 'string') {
+    return value.trim().length === 0;
+  }
+  if (Array.isArray(value)) {
+    return value.length === 0;
+  }
+  return false;
+}
+
+function readRecordFieldValue(record: PrintDataRecord, fieldPath: string): unknown {
+  if (Object.prototype.hasOwnProperty.call(record, fieldPath)) {
+    return record[fieldPath];
+  }
+  if (!fieldPath.includes('.')) {
+    return undefined;
+  }
+  const parts = fieldPath.split('.');
+  let current: unknown = record;
+  for (const part of parts) {
+    if (!current || typeof current !== 'object') {
+      return undefined;
+    }
+    current = (current as Record<string, unknown>)[part];
+  }
+  return current;
+}
+
+export function collectTemplateRequiredFields(
+  template?: Pick<PrintTemplateDto, 'requiredFields' | 'fieldsJson'> | null,
+): PrintRequiredFieldMeta[] {
+  if (!template) {
+    return [];
+  }
+
+  const config = parseFieldsConfig(template.fieldsJson);
+  const labelMap = new Map<string, string>();
+  for (const item of config.mainFields) {
+    labelMap.set(item.field, item.text || item.field);
+  }
+  for (const table of config.detailTables) {
+    for (const col of table.columns) {
+      labelMap.set(col.field, col.text || col.field);
+      labelMap.set(`${table.code}.${col.field}`, col.text || col.field);
+    }
+  }
+
+  const orderedCodes: string[] = [];
+  const seen = new Set<string>();
+
+  const pushCode = (rawCode: unknown) => {
+    if (typeof rawCode !== 'string') {
+      return;
+    }
+    const code = rawCode.trim();
+    if (!code || seen.has(code)) {
+      return;
+    }
+    seen.add(code);
+    orderedCodes.push(code);
+  };
+
+  for (const code of template.requiredFields ?? []) {
+    pushCode(code);
+  }
+  for (const item of config.mainFields) {
+    if (item.required) {
+      pushCode(item.field);
+    }
+  }
+
+  return orderedCodes.map((field) => ({
+    field,
+    label: labelMap.get(field) || field,
+  }));
+}
+
+/**
+ * Validates that every record contains non-empty values for all required template fields.
+ */
+export function validatePrintRequiredFields(
+  template: Pick<PrintTemplateDto, 'requiredFields' | 'fieldsJson'> | null | undefined,
+  records: PrintDataInput,
+): PrintRequiredValidationResult {
+  const requiredMetas = collectTemplateRequiredFields(template);
+  if (requiredMetas.length === 0) {
+    return { valid: true, message: null, missing: [] };
+  }
+
+  const rawList = Array.isArray(records)
+    ? records.filter(
+        (item): item is PrintDataRecord =>
+          Boolean(item) && typeof item === 'object',
+      )
+    : records && typeof records === 'object'
+      ? [records]
+      : [];
+
+  const targetRecords = rawList.length > 0 ? rawList : [{}];
+  const missing: PrintRecordMissingFields[] = [];
+
+  targetRecords.forEach((record, index) => {
+    const missingFields = requiredMetas.filter((meta) =>
+      isPrintFieldValueMissing(readRecordFieldValue(record, meta.field)),
+    );
+    if (missingFields.length > 0) {
+      missing.push({
+        recordIndex: index + 1,
+        fields: missingFields,
+      });
+    }
+  });
+
+  if (missing.length === 0) {
+    return { valid: true, message: null, missing: [] };
+  }
+
+  const detailText = missing
+    .map(
+      (entry) =>
+        `第 ${entry.recordIndex} 条缺少「${entry.fields.map((f) => f.label).join('、')}」`,
+    )
+    .join('；');
+
+  return {
+    valid: false,
+    message: `缺少必填字段，无法渲染打印：${detailText}`,
+    missing,
+  };
+}
+
+export function generatePrintRequestId(): string {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return crypto.randomUUID();
+  }
+  return `pr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function resolvePrintBizIds(
+  explicitBizIds: string[] | undefined,
+  records: PrintDataRecord[],
+): string[] {
+  if (explicitBizIds && explicitBizIds.length > 0) {
+    return explicitBizIds
+      .map((item) => String(item).trim())
+      .filter(Boolean);
+  }
+  const extracted = records.map((rec, index) => {
+    const candidate =
+      rec.id ?? rec.barcode ?? rec.code ?? rec.order_no ?? rec.bizId;
+    return candidate !== undefined &&
+      candidate !== null &&
+      String(candidate).trim()
+      ? String(candidate).trim()
+      : `record-${index + 1}`;
+  });
+  return extracted.length > 0 ? extracted : ['default'];
 }

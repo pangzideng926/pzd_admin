@@ -15,7 +15,9 @@ import {
   Eye,
   Image as ImageIcon,
   Loader2,
+  Lock,
   Minus,
+  Plus,
   QrCode,
   Save,
   SeparatorVertical,
@@ -23,6 +25,7 @@ import {
   Table2,
   Type,
   Upload,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -31,6 +34,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -60,7 +64,11 @@ import {
 } from '../printDataBuilder';
 import { PrintPreviewModal } from '../preview/PrintPreviewModal';
 import {
+  isLabelTemplateType,
+  LABEL_PAPER_LOCKED_NOTICE,
+  normalizePrintTemplateType,
   PAPER_PRESETS,
+  PRINT_TEMPLATE_TYPE_OPTIONS,
   type PrintDataRecord,
   type PrintDetailTableField,
   type PrintFieldItem,
@@ -68,6 +76,7 @@ import {
   type PrintOrientation,
   type PrintPaperType,
   type PrintTemplateDto,
+  type PrintTemplateType,
 } from '../types';
 
 export interface PrintDesignerSavePayload {
@@ -78,6 +87,8 @@ export interface PrintDesignerSavePayload {
   width: number;
   height: number;
   orientation: PrintOrientation;
+  templateType: PrintTemplateType;
+  requiredFields: string[];
 }
 
 export interface PrintDesignerProps {
@@ -259,6 +270,9 @@ export function PrintDesigner({
     useState<PrintOrientation>(initialOrientation);
   const [paperWidth, setPaperWidth] = useState<number>(initialSize.width);
   const [paperHeight, setPaperHeight] = useState<number>(initialSize.height);
+  const [templateType, setTemplateType] = useState<PrintTemplateType>(() =>
+    normalizePrintTemplateType(template?.templateType),
+  );
   const [zoom, setZoom] = useState<number>(1);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -276,6 +290,54 @@ export function PrintDesigner({
     () => parseFieldsConfig(template?.fieldsJson, formFields),
     [template?.fieldsJson, formFields],
   );
+
+  const [requiredFields, setRequiredFields] = useState<string[]>(() => {
+    const initialSet = new Set<string>();
+    for (const code of template?.requiredFields ?? []) {
+      const trimmed = code.trim();
+      if (trimmed) {
+        initialSet.add(trimmed);
+      }
+    }
+    const parsedInitialFields = parseFieldsConfig(
+      template?.fieldsJson,
+      formFields,
+    );
+    for (const item of parsedInitialFields.mainFields) {
+      if (item.required) {
+        initialSet.add(item.field);
+      }
+    }
+    return Array.from(initialSet);
+  });
+  const [customRequiredCode, setCustomRequiredCode] = useState('');
+
+  const requiredFieldSet = useMemo(
+    () => new Set(requiredFields),
+    [requiredFields],
+  );
+
+  const toggleRequiredField = (fieldCode: string, checked: boolean) => {
+    const code = fieldCode.trim();
+    if (!code) {
+      return;
+    }
+    setRequiredFields((prev) => {
+      if (checked) {
+        return prev.includes(code) ? prev : [...prev, code];
+      }
+      return prev.filter((item) => item !== code);
+    });
+  };
+
+  const handleAddCustomRequiredField = () => {
+    const code = customRequiredCode.trim();
+    if (!code) {
+      return;
+    }
+    toggleRequiredField(code, true);
+    setCustomRequiredCode('');
+  };
 
   const hiprintFields = useMemo(
     () => flattenHiprintFields(fieldsConfig),
@@ -575,7 +637,14 @@ export function PrintDesigner({
             paperHeight,
           );
 
-    const fieldsJsonStr = JSON.stringify(fieldsConfig);
+    const syncedFieldsConfig = {
+      ...fieldsConfig,
+      mainFields: fieldsConfig.mainFields.map((item) => ({
+        ...item,
+        ...(requiredFieldSet.has(item.field) ? { required: true } : { required: false }),
+      })),
+    };
+    const fieldsJsonStr = JSON.stringify(syncedFieldsConfig);
     const sampleDataJsonStr = JSON.stringify(resolvedSampleData, null, 2);
 
     return {
@@ -586,6 +655,8 @@ export function PrintDesigner({
       width: paperWidth,
       height: paperHeight,
       orientation,
+      templateType,
+      requiredFields,
     };
   };
 
@@ -661,6 +732,21 @@ export function PrintDesigner({
       <Card>
         <CardContent className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-xs font-medium text-muted-foreground">
+              类型
+            </span>
+            <SimpleSelect
+              aria-label="模板类型"
+              className="h-8 w-32 text-xs"
+              value={templateType}
+              onValueChange={(val) =>
+                setTemplateType(normalizePrintTemplateType(val))
+              }
+              options={PRINT_TEMPLATE_TYPE_OPTIONS}
+            />
+
+            <Separator orientation="vertical" className="hidden h-5 sm:block" />
+
             <span className="text-xs font-medium text-muted-foreground">
               纸张
             </span>
@@ -793,6 +879,13 @@ export function PrintDesigner({
         </CardContent>
       </Card>
 
+      {isLabelTemplateType(templateType) ? (
+        <Alert variant="info" data-testid="designer-label-paper-notice">
+          <Lock className="h-4 w-4" />
+          <AlertDescription>{LABEL_PAPER_LOCKED_NOTICE}</AlertDescription>
+        </Alert>
+      ) : null}
+
       {loadError ? (
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />
@@ -843,21 +936,33 @@ export function PrintDesigner({
                     </p>
                     <div className="space-y-1.5">
                       {fieldsConfig.mainFields.map((field) => (
-                        <Button
+                        <div
                           key={field.field}
-                          variant="outline"
-                          size="sm"
-                          className="w-full justify-between px-2.5 font-normal"
-                          onClick={() => handleAddMainField(field)}
+                          className="flex items-center gap-1.5"
                         >
-                          <span className="truncate">{field.text}</span>
-                          <Badge
-                            variant="secondary"
-                            className="ml-2 max-w-[100px] truncate font-mono text-[10px]"
+                          <Checkbox
+                            aria-label={`必填 ${field.field}`}
+                            title="勾选设为打印必填字段"
+                            checked={requiredFieldSet.has(field.field)}
+                            onCheckedChange={(checked) =>
+                              toggleRequiredField(field.field, checked === true)
+                            }
+                          />
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="min-w-0 flex-1 justify-between px-2.5 font-normal"
+                            onClick={() => handleAddMainField(field)}
                           >
-                            {field.field}
-                          </Badge>
-                        </Button>
+                            <span className="truncate">{field.text}</span>
+                            <Badge
+                              variant="secondary"
+                              className="ml-2 max-w-[100px] truncate font-mono text-[10px]"
+                            >
+                              {field.field}
+                            </Badge>
+                          </Button>
+                        </div>
                       ))}
                     </div>
                   </div>
@@ -899,6 +1004,61 @@ export function PrintDesigner({
                   </div>
                 </>
               ) : null}
+              <Separator />
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-muted-foreground">
+                  必填字段（打印阻断校验）
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    aria-label="输入必填字段编码"
+                    placeholder="手工输入字段编码"
+                    value={customRequiredCode}
+                    onChange={(e) => setCustomRequiredCode(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomRequiredField();
+                      }
+                    }}
+                    className="h-7 text-xs"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-sm"
+                    aria-label="添加必填字段"
+                    onClick={handleAddCustomRequiredField}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+                {requiredFields.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {requiredFields.map((code) => (
+                      <Badge
+                        key={code}
+                        variant="secondary"
+                        className="gap-1 font-mono text-[11px]"
+                      >
+                        <span>{code}</span>
+                        <button
+                          type="button"
+                          aria-label={`移除必填 ${code}`}
+                          onClick={() => toggleRequiredField(code, false)}
+                          className="cursor-pointer rounded-full hover:text-destructive"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </Badge>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    暂无必填字段，勾选上方字段或手工添加
+                  </p>
+                )}
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -1020,6 +1180,8 @@ export function PrintDesigner({
                 width: paperWidth,
                 height: paperHeight,
                 orientation,
+                templateType,
+                requiredFields,
               }
             : {
                 code: 'preview',
@@ -1029,6 +1191,8 @@ export function PrintDesigner({
                 width: paperWidth,
                 height: paperHeight,
                 orientation,
+                templateType,
+                requiredFields,
               }
         }
         data={previewSampleData}

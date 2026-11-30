@@ -5,6 +5,7 @@ import {
   Download,
   Eye,
   Loader2,
+  Lock,
   Paintbrush,
   Pencil,
   Plus,
@@ -12,12 +13,15 @@ import {
   Search,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Auth } from '@/components/Auth';
 import { DataTable, type ColumnDef } from '@/components/data-table/DataTable';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   Dialog,
@@ -50,21 +54,33 @@ import {
   createDefaultHiprintTemplate,
   parseTemplateJson,
 } from '../hiprintLoader';
-import { buildSampleDataFromFields } from '../printDataBuilder';
+import {
+  buildSampleDataFromFields,
+  collectTemplateRequiredFields,
+  parseFieldsConfig,
+} from '../printDataBuilder';
 import { PrintPreviewModal } from '../preview/PrintPreviewModal';
 import {
+  getPrintTemplateTypeLabel,
+  isLabelTemplateType,
+  LABEL_PAPER_LOCKED_NOTICE,
+  normalizePrintTemplateType,
   PAPER_PRESETS,
+  PRINT_TEMPLATE_TYPE_OPTIONS,
   type PrintDataRecord,
   type PrintFormFieldsDto,
   type PrintOrientation,
   type PrintPaperType,
   type PrintTemplateDto,
   type PrintTemplateSaveRequest,
+  type PrintTemplateType,
 } from '../types';
 
 interface TemplateFormValues {
   code: string;
   name: string;
+  templateType: PrintTemplateType;
+  requiredFields: string[];
   paperType: PrintPaperType;
   orientation: PrintOrientation;
   width: number;
@@ -79,6 +95,8 @@ interface TemplateFormValues {
 const DEFAULT_FORM_VALUES: TemplateFormValues = {
   code: '',
   name: '',
+  templateType: 'Document',
+  requiredFields: [],
   paperType: 'A4',
   orientation: 'portrait',
   width: PAPER_PRESETS.A4.width,
@@ -141,6 +159,7 @@ export default function PrintTemplatesPage() {
   const [formValues, setFormValues] = useState<TemplateFormValues>(DEFAULT_FORM_VALUES);
   const [formErrors, setFormErrors] = useState<Partial<Record<keyof TemplateFormValues, string>>>({});
   const [loadingFormFields, setLoadingFormFields] = useState(false);
+  const [customRequiredInput, setCustomRequiredInput] = useState('');
 
   const [designerOpen, setDesignerOpen] = useState(false);
   const [designingTemplate, setDesigningTemplate] =
@@ -188,6 +207,8 @@ export default function PrintTemplatesPage() {
       const payload: PrintTemplateSaveRequest = {
         code: values.code.trim(),
         name: values.name.trim(),
+        templateType: values.templateType,
+        requiredFields: values.requiredFields,
         paperType: values.paperType,
         width: values.width,
         height: values.height,
@@ -231,6 +252,8 @@ export default function PrintTemplatesPage() {
       return printTemplatesApi.update(designingTemplate.id, {
         code: designingTemplate.code,
         name: designingTemplate.name,
+        templateType: payload.templateType,
+        requiredFields: payload.requiredFields,
         paperType: payload.paperType,
         width: payload.width,
         height: payload.height,
@@ -264,6 +287,7 @@ export default function PrintTemplatesPage() {
     setEditingTemplate(null);
     setFormValues({ ...DEFAULT_FORM_VALUES });
     setFormErrors({});
+    setCustomRequiredInput('');
     setModalOpen(true);
   };
 
@@ -274,6 +298,10 @@ export default function PrintTemplatesPage() {
       setFormValues({
         code: detail.code,
         name: detail.name,
+        templateType: normalizePrintTemplateType(detail.templateType),
+        requiredFields: collectTemplateRequiredFields(detail).map(
+          (item) => item.field,
+        ),
         paperType:
           detail.paperType === 'A5' || detail.paperType === 'Custom'
             ? detail.paperType
@@ -289,6 +317,7 @@ export default function PrintTemplatesPage() {
         templateJson: detail.templateJson ?? '',
       });
       setFormErrors({});
+      setCustomRequiredInput('');
       setModalOpen(true);
     } catch {
       // Handled by http interceptor
@@ -308,11 +337,17 @@ export default function PrintTemplatesPage() {
         detailTables: fields.detailTables,
       };
       const sampleData = buildSampleDataFromFields(fieldsConfig, fields);
+      const formRequired = (fields.mainFields ?? [])
+        .filter((f) => f.required)
+        .map((f) => f.field);
       setFormValues((prev) => ({
         ...prev,
         lowCodeFormId: formId,
         fieldsJson: JSON.stringify(fieldsConfig, null, 2),
         sampleDataJson: JSON.stringify(sampleData, null, 2),
+        requiredFields: Array.from(
+          new Set([...prev.requiredFields, ...formRequired]),
+        ),
       }));
       toast.success(`已从表单「${fields.formName}」同步字段清单`);
     } catch {
@@ -320,6 +355,35 @@ export default function PrintTemplatesPage() {
     } finally {
       setLoadingFormFields(false);
     }
+  };
+
+  const candidateFields = useMemo(
+    () => parseFieldsConfig(formValues.fieldsJson).mainFields,
+    [formValues.fieldsJson],
+  );
+
+  const toggleFormRequiredField = (fieldCode: string, checked: boolean) => {
+    const code = fieldCode.trim();
+    if (!code) {
+      return;
+    }
+    setFormValues((prev) => ({
+      ...prev,
+      requiredFields: checked
+        ? prev.requiredFields.includes(code)
+          ? prev.requiredFields
+          : [...prev.requiredFields, code]
+        : prev.requiredFields.filter((item) => item !== code),
+    }));
+  };
+
+  const handleAddCustomRequiredField = () => {
+    const code = customRequiredInput.trim();
+    if (!code) {
+      return;
+    }
+    toggleFormRequiredField(code, true);
+    setCustomRequiredInput('');
   };
 
   const handleSubmitForm = async () => {
@@ -444,6 +508,8 @@ export default function PrintTemplatesPage() {
       await printTemplatesApi.create({
         code,
         name,
+        templateType: 'Document',
+        requiredFields: [],
         paperType,
         width,
         height,
@@ -505,6 +571,19 @@ export default function PrintTemplatesPage() {
             </button>
           </div>
         ),
+      },
+      {
+        accessorKey: 'templateType',
+        header: '模板类型',
+        size: 130,
+        cell: ({ row }) => {
+          const tplType = row.original.templateType;
+          return (
+            <Badge variant={isLabelTemplateType(tplType) ? 'indigo' : 'outline'}>
+              {getPrintTemplateTypeLabel(tplType)}
+            </Badge>
+          );
+        },
       },
       {
         accessorKey: 'paperType',
@@ -757,25 +836,50 @@ export default function PrintTemplatesPage() {
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="tpl-lowcode-form">
-                关联低代码表单（自动同步字段）
-              </Label>
-              <SimpleSelect
-                id="tpl-lowcode-form"
-                aria-label="关联低代码表单（自动同步字段）"
-                allowClear
-                clearLabel="不关联表单"
-                disabled={formsQuery.isLoading || loadingFormFields}
-                placeholder="可选：绑定已发布的低代码表单"
-                value={formValues.lowCodeFormId ?? ''}
-                onValueChange={(val) => void handleFormSelectChange(val)}
-                options={selectableForms.map((item) => ({
-                  label: `${item.name} (${item.code})`,
-                  value: item.id,
-                }))}
-              />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="tpl-type">模板类型</Label>
+                <SimpleSelect
+                  id="tpl-type"
+                  aria-label="模板类型"
+                  value={formValues.templateType}
+                  onValueChange={(val) =>
+                    setFormValues((prev) => ({
+                      ...prev,
+                      templateType: normalizePrintTemplateType(val),
+                    }))
+                  }
+                  options={PRINT_TEMPLATE_TYPE_OPTIONS}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="tpl-lowcode-form">
+                  关联低代码表单（自动同步字段）
+                </Label>
+                <SimpleSelect
+                  id="tpl-lowcode-form"
+                  aria-label="关联低代码表单（自动同步字段）"
+                  allowClear
+                  clearLabel="不关联表单"
+                  disabled={formsQuery.isLoading || loadingFormFields}
+                  placeholder="可选：绑定已发布的低代码表单"
+                  value={formValues.lowCodeFormId ?? ''}
+                  onValueChange={(val) => void handleFormSelectChange(val)}
+                  options={selectableForms.map((item) => ({
+                    label: `${item.name} (${item.code})`,
+                    value: item.id,
+                  }))}
+                />
+              </div>
             </div>
+
+            {isLabelTemplateType(formValues.templateType) ? (
+              <Alert variant="info" data-testid="template-label-paper-notice">
+                <Lock className="h-4 w-4" />
+                <AlertDescription>{LABEL_PAPER_LOCKED_NOTICE}</AlertDescription>
+              </Alert>
+            ) : null}
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
               <div className="space-y-1.5">
@@ -897,6 +1001,93 @@ export default function PrintTemplatesPage() {
                   ]}
                 />
               </div>
+            </div>
+
+            <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <Label>必填字段（缺失时阻断渲染与打印）</Label>
+                <span className="text-xs text-muted-foreground">
+                  已选 {formValues.requiredFields.length} 项
+                </span>
+              </div>
+
+              {candidateFields.length > 0 ? (
+                <div className="flex flex-wrap gap-x-4 gap-y-2">
+                  {candidateFields.map((field) => {
+                    const checked = formValues.requiredFields.includes(
+                      field.field,
+                    );
+                    const checkboxId = `tpl-req-${field.field}`;
+                    return (
+                      <label
+                        key={field.field}
+                        htmlFor={checkboxId}
+                        className="flex cursor-pointer items-center gap-1.5 text-xs"
+                      >
+                        <Checkbox
+                          id={checkboxId}
+                          checked={checked}
+                          onCheckedChange={(next) =>
+                            toggleFormRequiredField(field.field, next === true)
+                          }
+                        />
+                        <span>{field.text}</span>
+                        <code className="rounded bg-muted px-1 text-[10px] text-muted-foreground">
+                          {field.field}
+                        </code>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              <div className="flex items-center gap-2">
+                <Input
+                  aria-label="手工添加必填字段"
+                  placeholder="手工输入字段编码，如 barcode_no"
+                  value={customRequiredInput}
+                  onChange={(e) => setCustomRequiredInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomRequiredField();
+                    }
+                  }}
+                  className="h-8 text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label="添加必填字段"
+                  onClick={handleAddCustomRequiredField}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  添加
+                </Button>
+              </div>
+
+              {formValues.requiredFields.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {formValues.requiredFields.map((code) => (
+                    <Badge
+                      key={code}
+                      variant="secondary"
+                      className="gap-1 font-mono text-xs"
+                    >
+                      <span>{code}</span>
+                      <button
+                        type="button"
+                        aria-label={`移除必填字段 ${code}`}
+                        onClick={() => toggleFormRequiredField(code, false)}
+                        className="cursor-pointer rounded-full hover:text-destructive"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </Badge>
+                  ))}
+                </div>
+              ) : null}
             </div>
 
             <div className="space-y-1.5">
