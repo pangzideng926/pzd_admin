@@ -2,6 +2,7 @@ using Admin.Framework;
 using Admin.Framework.Logging;
 using Admin.Framework.Web;
 using Admin.Server.Features.LowCode;
+using Admin.Server.Features.Print;
 using Admin.Server.Features.System;
 using Admin.Server.Features.System.Auth;
 using Admin.Server.Features.System.Logs;
@@ -17,6 +18,7 @@ builder.Services.AddOrgIamServices();
 builder.Services.AddLogsServices();
 builder.Services.AddLowCodeMetaServices();
 builder.Services.AddLowCodeRuntimeServices();
+builder.Services.AddPrintServices();
 
 var app = builder.Build();
 
