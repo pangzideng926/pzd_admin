@@ -24,10 +24,20 @@ public sealed class GlobalExceptionMiddleware(
         }
         catch (BizException ex)
         {
-            await WriteJsonAsync(
-                context,
-                ex.HttpStatusCode,
-                ApiResult.Fail(ex.Code, ex.Message).WithTraceId(TraceContext.CurrentTraceId));
+            if (ex.DataPayload is not null)
+            {
+                await WriteJsonAsync(
+                    context,
+                    ex.HttpStatusCode,
+                    ApiResult<object?>.Fail(ex.Code, ex.Message, ex.DataPayload).WithTraceId(TraceContext.CurrentTraceId));
+            }
+            else
+            {
+                await WriteJsonAsync(
+                    context,
+                    ex.HttpStatusCode,
+                    ApiResult.Fail(ex.Code, ex.Message).WithTraceId(TraceContext.CurrentTraceId));
+            }
         }
         catch (ValidationException ex)
         {
@@ -81,7 +91,8 @@ public sealed class GlobalExceptionMiddleware(
         }
     }
 
-    private static async Task WriteJsonAsync(HttpContext context, int statusCode, ApiResult payload)
+    private static async Task WriteJsonAsync<T>(HttpContext context, int statusCode, T payload)
+        where T : IApiResult
     {
         if (context.Response.HasStarted)
             return;
