@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { PageConfig, Rule } from './pageConfigTypes';
+import jsonLogicCasesFixture from '../../../../docs/test-fixtures/lowcode-jsonlogic-cases.json';
+import type { JsonLogic, PageConfig, Rule } from './pageConfigTypes';
 import {
   applyComputeRules,
   buildEvalData,
@@ -614,5 +615,33 @@ describe('JSON Logic 规则引擎 (rules)', () => {
         ]),
       );
     });
+  });
+
+  describe('前后端共享夹具一致性校验 (lowcode-jsonlogic-cases.json)', () => {
+    interface JsonLogicFixtureCase {
+      name: string;
+      logic: JsonLogic;
+      data: Record<string, unknown>;
+      today?: string;
+      expected: unknown;
+    }
+
+    const fixture = jsonLogicCasesFixture as {
+      todayOverride: string;
+      cases: JsonLogicFixtureCase[];
+    };
+
+    it('包含不少于 22 条前后端对齐测试夹具', () => {
+      expect(fixture.cases.length).toBeGreaterThanOrEqual(22);
+    });
+
+    it.each(fixture.cases)(
+      '共享夹具用例: $name',
+      ({ logic, data, today, expected }) => {
+        setTodayProvider(() => today ?? fixture.todayOverride);
+        const actual = evaluateJsonLogic(logic, data);
+        expect(actual).toEqual(expected);
+      },
+    );
   });
 });

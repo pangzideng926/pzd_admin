@@ -30,6 +30,29 @@ vi.mock('../api', () => ({
     publishPreview: mocks.publishPreview,
     publish: mocks.publish,
   },
+  lowcodeDatasourcesApi: {
+    all: vi.fn().mockResolvedValue([]),
+  },
+  lowcodeExtensibilityApi: {
+    list: vi.fn().mockResolvedValue({ handlers: [], actions: [] }),
+  },
+  lowcodeFieldPermMatrixApi: {
+    get: vi.fn().mockResolvedValue({
+      pageId: 'p-pub',
+      pageCode: 'purchase_order',
+      pageName: '采购订单',
+      roles: [],
+      groups: [],
+      matrix: {},
+    }),
+    save: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+
+vi.mock('@/features/print/api', () => ({
+  printTemplatesApi: {
+    page: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 200 }),
+  },
 }));
 
 vi.mock('@/app/http', () => ({
@@ -309,11 +332,11 @@ describe('LowCodeConfigPage', () => {
     expect(screen.getByText('lc:xsck:view')).toBeInTheDocument();
     expect(screen.getByText('lc:xsck:add')).toBeInTheDocument();
 
-    // 校验 Step 2.3 占位 Tab
-    await user.click(screen.getByRole('tab', { name: '操作' }));
-    expect(screen.getByText('页面操作配置')).toBeInTheDocument();
-    await user.click(screen.getByRole('tab', { name: '校验规则' }));
-    expect(screen.getByText('计算与校验规则')).toBeInTheDocument();
+    // 校验已实现的操作与规则 Tab
+    await user.click(screen.getByRole('tab', { name: /操作 \(0\)/ }));
+    expect(screen.getByText('内置标准操作')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /校验规则 \(0\)/ }));
+    expect(screen.getByText('规则列表 (0)')).toBeInTheDocument();
 
     // 保存草稿
     await user.click(screen.getByRole('button', { name: /保存草稿/ }));
