@@ -1,0 +1,663 @@
+using Admin.Framework.Persistence;
+using Admin.Framework.Web;
+using Admin.Server.Features.Barcode.Entities;
+using Admin.Server.Features.Barcode.Services;
+using Admin.Server.Features.Documents.Abstractions;
+using Admin.Server.Features.Documents.Entities;
+using Admin.Server.Features.Inventory.Dtos;
+using Admin.Server.Features.Inventory.Entities;
+using Admin.Server.Features.Inventory.Services;
+using Admin.Server.Features.Warehouse.OtherScrap.Entities;
+using Admin.Server.Features.Warehouse.OtherScrap.Gates;
+using SqlSugar;
+
+namespace Admin.Server.Features.Warehouse.OtherScrap.Extensions;
+
+/// <summary>
+/// 扩展点 1：其他入库单 / 其他出库单（<c>oth_in</c> / <c>oth_out</c>）执行后回写对应申请单行的 <c>executed_qty</c>
+/// 并在全部行完成时自动关闭申请单；<c>Unexecute</c> / <c>Unaudit</c> / <c>RevokeLine</c> 时冲回并恢复申请单状态（<c>ext.oth_apply_writeback</c>）。
+/// </summary>
+public sealed class OthApplyWritebackExtension(
+    IDbLockManager dbLockManager,
+    TimeProvider? timeProvider = null) : IDocumentExtension
+{
+    private const string BeforeExecutedQtyKey = "OthApply.BeforeExecutedQty";
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+    public string Code => OtherScrapExtensionCodes.OthApplyWriteback;
+
+    public Task BeforeActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        if (context.Action is DocAction.Audit or DocAction.Execute or DocAction.Unaudit or DocAction.Unexecute or DocAction.RevokeLine)
+        {
+            context.Items[BeforeExecutedQtyKey] = context.Document.Lines.ToDictionary(l => l.Id, l => l.ExecutedQty);
+        }
+        return Task.CompletedTask;
+    }
+
+    public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        if (context.Action is not (DocAction.Audit or DocAction.Execute or DocAction.Unaudit or DocAction.Unexecute or DocAction.RevokeLine))
+        {
+            return;
+        }
+
+        var doc = context.Document;
+        var isInbound = string.Equals(doc.DocType, OtherScrapDocTypes.OthIn, StringComparison.OrdinalIgnoreCase);
+        var isOutbound = string.Equals(doc.DocType, OtherScrapDocTypes.OthOut, StringComparison.OrdinalIgnoreCase);
+        if (!isInbound && !isOutbound)
+        {
+            return;
+        }
+
+        var beforeMap = context.Items.TryGetValue(BeforeExecutedQtyKey, out var raw) && raw is Dictionary<long, decimal> map
+            ? map
+            : new Dictionary<long, decimal>();
+
+        var expectedApplyType = isInbound ? OtherScrapDocTypes.OthInApply : OtherScrapDocTypes.OthOutApply;
+        var applyDeltas = new Dictionary<long, decimal>();
+        var changedLineFlags = new List<(long LineId, bool WrittenBack)>();
+
+        foreach (var line in doc.Lines)
+        {
+            var before = beforeMap.GetValueOrDefault(line.Id);
+            var delta = line.ExecutedQty - before;
+            if (delta == 0m)
+            {
+                continue;
+            }
+
+            var writtenBack = line.ExecutedQty > 0m;
+            changedLineFlags.Add((line.Id, writtenBack));
+            line.ExtraFields["chain_written_back"] = writtenBack;
+
+            if (line.SourceLineId is > 0
+                && (string.IsNullOrWhiteSpace(line.SourcePage)
+                    || string.Equals(line.SourcePage.Trim(), expectedApplyType, StringComparison.OrdinalIgnoreCase)))
+            {
+                var applyLineId = line.SourceLineId.Value;
+                applyDeltas[applyLineId] = applyDeltas.GetValueOrDefault(applyLineId) + delta;
+            }
+        }
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var db = context.Db;
+
+        if (changedLineFlags.Count > 0)
+        {
+            foreach (var (lineId, writtenBack) in changedLineFlags)
+            {
+                if (isInbound)
+                {
+                    await db.Updateable<WmsOthInLine>()
+                        .SetColumns(l => new WmsOthInLine { ChainWrittenBack = writtenBack, UpdatedBy = context.UserId, UpdatedAt = now })
+                        .Where(l => l.Id == lineId && l.TenantId == context.TenantId && !l.IsDeleted)
+                        .ExecuteCommandAsync(ct);
+                }
+                else
+                {
+                    await db.Updateable<WmsOthOutLine>()
+                        .SetColumns(l => new WmsOthOutLine { ChainWrittenBack = writtenBack, UpdatedBy = context.UserId, UpdatedAt = now })
+                        .Where(l => l.Id == lineId && l.TenantId == context.TenantId && !l.IsDeleted)
+                        .ExecuteCommandAsync(ct);
+                }
+            }
+        }
+
+        if (applyDeltas.Count == 0)
+        {
+            return;
+        }
+
+        if (isInbound)
+        {
+            await ApplyWritebackToApplyAsync<WmsOthInApplyLine, WmsOthInApplyHeader>(
+                db,
+                dbLockManager,
+                context.TenantId,
+                context.UserId,
+                OtherScrapTables.OthInApplyLine,
+                OtherScrapTables.OthInApplyHeader,
+                applyDeltas,
+                (h, status, progress, closedBy, closedAt, autoClosed, uid, ts) =>
+                    db.Updateable<WmsOthInApplyHeader>()
+                        .SetColumns(x => new WmsOthInApplyHeader
+                        {
+                            DocStatus = status,
+                            Progress = progress,
+                            ClosedBy = closedBy,
+                            ClosedAt = closedAt,
+                            AutoClosed = autoClosed,
+                            UpdatedBy = uid,
+                            UpdatedAt = ts
+                        })
+                        .Where(x => x.Id == h.Id && x.TenantId == context.TenantId && !x.IsDeleted)
+                        .ExecuteCommandAsync(ct),
+                h => h.AutoClosed,
+                now,
+                ct);
+        }
+        else
+        {
+            await ApplyWritebackToApplyAsync<WmsOthOutApplyLine, WmsOthOutApplyHeader>(
+                db,
+                dbLockManager,
+                context.TenantId,
+                context.UserId,
+                OtherScrapTables.OthOutApplyLine,
+                OtherScrapTables.OthOutApplyHeader,
+                applyDeltas,
+                (h, status, progress, closedBy, closedAt, autoClosed, uid, ts) =>
+                    db.Updateable<WmsOthOutApplyHeader>()
+                        .SetColumns(x => new WmsOthOutApplyHeader
+                        {
+                            DocStatus = status,
+                            Progress = progress,
+                            ClosedBy = closedBy,
+                            ClosedAt = closedAt,
+                            AutoClosed = autoClosed,
+                            UpdatedBy = uid,
+                            UpdatedAt = ts
+                        })
+                        .Where(x => x.Id == h.Id && x.TenantId == context.TenantId && !x.IsDeleted)
+                        .ExecuteCommandAsync(ct),
+                h => h.AutoClosed,
+                now,
+                ct);
+        }
+    }
+
+    private static async Task ApplyWritebackToApplyAsync<TApplyLine, TApplyHeader>(
+        ISqlSugarClient db,
+        IDbLockManager dbLockManager,
+        long tenantId,
+        long userId,
+        string applyLineTable,
+        string applyHeaderTable,
+        Dictionary<long, decimal> applyDeltas,
+        Func<TApplyHeader, int, int, long?, DateTime?, bool, long, DateTime, Task> updateHeaderAsync,
+        Func<TApplyHeader, bool> isAutoClosedGetter,
+        DateTime now,
+        CancellationToken ct)
+        where TApplyLine : WmsDocumentLineBase, new()
+        where TApplyHeader : WmsDocumentHeaderBase, new()
+    {
+        var lineIds = applyDeltas.Keys.OrderBy(id => id).ToList();
+        await dbLockManager.LockRowsAsync(db, applyLineTable, lineIds, ct);
+
+        var applyLines = await db.Queryable<TApplyLine>()
+            .Where(l => lineIds.Contains(l.Id) && l.TenantId == tenantId && !l.IsDeleted)
+            .ToListAsync(ct);
+
+        var touchedHeaderIds = new HashSet<long>();
+        foreach (var line in applyLines)
+        {
+            var delta = applyDeltas[line.Id];
+            line.ExecutedQty = Math.Max(0m, line.ExecutedQty + delta);
+            line.Progress = OtherScrapHelper.ComputeLineProgress(line.Qty, line.ExecutedQty);
+            line.UpdatedBy = userId;
+            line.UpdatedAt = now;
+
+            await db.Updateable(line)
+                .UpdateColumns(l => new { l.ExecutedQty, l.Progress, l.UpdatedBy, l.UpdatedAt })
+                .ExecuteCommandAsync(ct);
+
+            touchedHeaderIds.Add(line.HeaderId);
+        }
+
+        if (touchedHeaderIds.Count == 0)
+        {
+            return;
+        }
+
+        var orderedHeaderIds = touchedHeaderIds.OrderBy(id => id).ToList();
+        await dbLockManager.LockRowsAsync(db, applyHeaderTable, orderedHeaderIds, ct);
+
+        foreach (var headerId in orderedHeaderIds)
+        {
+            var header = await db.Queryable<TApplyHeader>()
+                .Where(h => h.Id == headerId && h.TenantId == tenantId && !h.IsDeleted)
+                .FirstAsync(ct);
+            if (header is null)
+            {
+                continue;
+            }
+
+            var allLines = await db.Queryable<TApplyLine>()
+                .Where(l => l.HeaderId == headerId && l.TenantId == tenantId && !l.IsDeleted)
+                .ToListAsync(ct);
+
+            var progress = OtherScrapHelper.ComputeHeaderProgress(allLines);
+            var status = header.DocStatus;
+            var closedBy = header.ClosedBy;
+            var closedAt = header.ClosedAt;
+            var autoClosed = isAutoClosedGetter(header);
+
+            if (progress == DocProgresses.Completed && status == DocStatuses.Audited)
+            {
+                status = DocStatuses.Closed;
+                closedBy = userId;
+                closedAt = now;
+                autoClosed = true;
+            }
+            else if (status == DocStatuses.Closed && autoClosed && progress != DocProgresses.Completed)
+            {
+                status = DocStatuses.Audited;
+                closedBy = null;
+                closedAt = null;
+                autoClosed = false;
+            }
+
+            await updateHeaderAsync(header, status, progress, closedBy, closedAt, autoClosed, userId, now);
+        }
+    }
+}
+
+/// <summary>
+/// 扩展点 2：报废单（<c>inv_scrap</c>）三段式生命周期（<c>ext.scrap_lifecycle</c>）：
+/// <list type="number">
+/// <item>登记锁定：Draft 保存时释放旧锁（若有）并对所有明细行执行 <c>AdminFreeze</c> 锁定（在库不变、可用减少）；</item>
+/// <item>删除释放：Draft 删除前若存在 <c>lock_posting_id</c> 则先冲销解锁；</item>
+/// <item>执行核销或转废仓：审核只流转状态不动库存；Execute 按 <c>disposal_mode</c> 执行锁下核销（<c>scrap_out</c>）或同批原子解锁+移入报废仓（<c>scrap_transfer_in</c>）；Unexecute 冲销恢复锁定。</item>
+/// </list>
+/// </summary>
+public sealed class ScrapLifecycleExtension(
+    IInventoryPostingKernel postingKernel,
+    IContainerService? containerService = null,
+    TimeProvider? timeProvider = null) : IDocumentExtension
+{
+    private const string OldLockPostingIdKey = "Scrap.OldLockPostingId";
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+    public string Code => OtherScrapExtensionCodes.ScrapLifecycle;
+
+    public async Task BeforeSaveAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        if (context.Document.Id <= 0)
+        {
+            return;
+        }
+
+        var existing = await context.Db.Queryable<WmsScrapHeader>()
+            .Where(h => h.Id == context.Document.Id && h.TenantId == context.TenantId && !h.IsDeleted)
+            .Select(h => new { h.LockPostingId })
+            .FirstAsync(ct);
+
+        if (existing?.LockPostingId is > 0)
+        {
+            context.Items[OldLockPostingIdKey] = existing.LockPostingId.Value;
+        }
+    }
+
+    public async Task AfterSaveAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        var doc = context.Document;
+        if (doc.DocStatus != DocStatuses.Draft)
+        {
+            return;
+        }
+
+        var oldLockPostingId = context.Items.TryGetValue(OldLockPostingIdKey, out var rawOld) && rawOld is long oldId && oldId > 0
+            ? oldId
+            : OtherScrapHelper.ReadLong(doc.ExtraFields, "lock_posting_id");
+
+        if (oldLockPostingId is > 0)
+        {
+            var oldPosting = await context.Db.Queryable<InvPosting>()
+                .Where(p => p.Id == oldLockPostingId.Value)
+                .Select(p => new { p.Id, p.IsReversed })
+                .FirstAsync(ct);
+
+            if (oldPosting is { IsReversed: false })
+            {
+                await postingKernel.PostAsync(new PostingBatchRequest
+                {
+                    IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:unlock_resave:{Guid.NewGuid():N}",
+                    SourcePage = doc.DocType,
+                    SourceId = doc.Id,
+                    SourceNo = doc.DocNo,
+                    Action = "unlock_resave",
+                    Remark = $"报废单 {doc.DocNo} 修改重存释放原锁定",
+                    Commands =
+                    [
+                        PostingCommand.Reverse(oldLockPostingId.Value, $"报废单 {doc.DocNo} 修改重存释放原锁定")
+                    ]
+                }, ct);
+            }
+        }
+
+        if (doc.Lines.Count == 0)
+        {
+            return;
+        }
+
+        var headerReason = OtherScrapHelper.ReadString(doc.ExtraFields, "scrap_reason") ?? doc.Remark;
+        var commands = new List<PostingCommand>(doc.Lines.Count);
+
+        foreach (var line in doc.Lines)
+        {
+            var whId = line.WarehouseId ?? doc.WarehouseId ?? 0;
+            var locId = line.LocationId ?? 0;
+            if (whId <= 0 || locId <= 0)
+            {
+                throw new BizException($"第 {line.Sort} 行报废单必须指定有效的仓库和库位", 422, 422);
+            }
+
+            var dim = new InventoryDimensionKey(
+                line.MaterialId,
+                whId,
+                locId,
+                InventoryLotHelper.NormalizeLotNo(line.LotNo));
+
+            var lineReason = OtherScrapHelper.ReadString(line.ExtraFields, "scrap_reason") ?? headerReason;
+            commands.Add(PostingCommand.Lock(
+                dim,
+                line.Qty,
+                InventoryLockReasons.AdminFreeze,
+                detailReason: lineReason,
+                remark: line.Remark ?? lineReason));
+        }
+
+        var batch = await postingKernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:lock:{Guid.NewGuid():N}",
+            SourcePage = doc.DocType,
+            SourceId = doc.Id,
+            SourceNo = doc.DocNo,
+            Action = "lock",
+            Remark = headerReason,
+            Commands = commands
+        }, ct);
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        await context.Db.Updateable<WmsScrapHeader>()
+            .SetColumns(h => new WmsScrapHeader
+            {
+                LockPostingId = batch.PostingId,
+                UpdatedBy = context.UserId,
+                UpdatedAt = now
+            })
+            .Where(h => h.Id == doc.Id && h.TenantId == context.TenantId && !h.IsDeleted)
+            .ExecuteCommandAsync(ct);
+
+        doc.ExtraFields["lock_posting_id"] = batch.PostingId;
+    }
+
+    public async Task BeforeActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        switch (context.Action)
+        {
+            case DocAction.Delete:
+                await HandleBeforeDeleteAsync(context, ct);
+                break;
+
+            case DocAction.Unaudit:
+                if (context.Document.PostingId is > 0 || context.Document.Lines.Any(l => l.ExecutedQty > 0m))
+                {
+                    throw new BizException($"报废单「{context.Document.DocNo}」已执行过账，请先反执行再反审核", 422, 422);
+                }
+                break;
+
+            case DocAction.Execute:
+                await HandleBeforeExecuteAsync(context, ct);
+                break;
+
+            case DocAction.Unexecute:
+                await HandleBeforeUnexecuteAsync(context, ct);
+                break;
+        }
+    }
+
+    private async Task HandleBeforeDeleteAsync(DocumentExtensionContext context, CancellationToken ct)
+    {
+        var doc = context.Document;
+        var header = await context.Db.Queryable<WmsScrapHeader>()
+            .Where(h => h.Id == doc.Id && h.TenantId == context.TenantId && !h.IsDeleted)
+            .Select(h => new { h.LockPostingId })
+            .FirstAsync(ct);
+
+        var lockPostingId = header?.LockPostingId ?? OtherScrapHelper.ReadLong(doc.ExtraFields, "lock_posting_id");
+        if (lockPostingId is not > 0)
+        {
+            return;
+        }
+
+        var posting = await context.Db.Queryable<InvPosting>()
+            .Where(p => p.Id == lockPostingId.Value)
+            .Select(p => new { p.Id, p.IsReversed })
+            .FirstAsync(ct);
+
+        if (posting is { IsReversed: false })
+        {
+            await postingKernel.PostAsync(new PostingBatchRequest
+            {
+                IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:delete_unlock:{Guid.NewGuid():N}",
+                SourcePage = doc.DocType,
+                SourceId = doc.Id,
+                SourceNo = doc.DocNo,
+                Action = "delete_unlock",
+                Remark = $"删除报废草稿单 {doc.DocNo} 释放锁定",
+                Commands =
+                [
+                    PostingCommand.Reverse(lockPostingId.Value, $"删除报废草稿单 {doc.DocNo} 释放锁定")
+                ]
+            }, ct);
+        }
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        await context.Db.Updateable<WmsScrapHeader>()
+            .SetColumns(h => new WmsScrapHeader
+            {
+                LockPostingId = null,
+                UpdatedBy = context.UserId,
+                UpdatedAt = now
+            })
+            .Where(h => h.Id == doc.Id && h.TenantId == context.TenantId && !h.IsDeleted)
+            .ExecuteCommandAsync(ct);
+
+        doc.ExtraFields["lock_posting_id"] = null;
+    }
+
+    private async Task HandleBeforeExecuteAsync(DocumentExtensionContext context, CancellationToken ct)
+    {
+        var doc = context.Document;
+        if (doc.PostingId is > 0 || doc.Lines.All(l => l.ExecutedQty >= l.Qty))
+        {
+            throw new BizException($"报废单「{doc.DocNo}」已执行过账，不能重复执行", 422, 422);
+        }
+
+        var dbHeader = await context.Db.Queryable<WmsScrapHeader>()
+            .Where(h => h.Id == doc.Id && h.TenantId == context.TenantId && !h.IsDeleted)
+            .Select(h => new { h.DisposalMode, h.ScrapReason })
+            .FirstAsync(ct);
+
+        var disposalMode = ScrapDisposalModes.Normalize(
+            OtherScrapHelper.ReadString(doc.ExtraFields, "disposal_mode") ?? dbHeader?.DisposalMode);
+        if (!ScrapDisposalModes.IsValid(disposalMode))
+        {
+            throw new BizException("报废处置方式无效，无法执行报废过账", 422, 422);
+        }
+
+        var headerReason = OtherScrapHelper.ReadString(doc.ExtraFields, "scrap_reason")
+            ?? dbHeader?.ScrapReason
+            ?? doc.Remark;
+        var headerToLocId = OtherScrapHelper.ReadLong(doc.ExtraFields, "to_location_id");
+
+        var commands = new List<PostingCommand>();
+        var isTransferIn = string.Equals(disposalMode, ScrapDisposalModes.ScrapTransferIn, StringComparison.OrdinalIgnoreCase);
+
+        foreach (var line in doc.Lines)
+        {
+            var whId = line.WarehouseId ?? doc.WarehouseId ?? 0;
+            var locId = line.LocationId ?? 0;
+            if (whId <= 0 || locId <= 0)
+            {
+                throw new BizException($"第 {line.Sort} 行报废单必须指定有效的仓库与库位", 422, 422);
+            }
+
+            var lot = InventoryLotHelper.NormalizeLotNo(line.LotNo);
+            var fromDim = new InventoryDimensionKey(line.MaterialId, whId, locId, lot);
+            var lineReason = OtherScrapHelper.ReadString(line.ExtraFields, "scrap_reason")
+                ?? headerReason
+                ?? line.Remark;
+
+            var barcodeSpecs = await ResolveBarcodeSpecsAsync(context.Db, context.TenantId, doc.GetBarcodesForLine(line.Id), ct);
+
+            if (isTransferIn)
+            {
+                var toWhId = line.ToWarehouseId ?? doc.ToWarehouseId ?? 0;
+                var toLocId = line.ToLocationId ?? headerToLocId ?? 0;
+                if (toWhId <= 0 || toLocId <= 0)
+                {
+                    throw new BizException($"第 {line.Sort} 行报废转废仓必须指定有效的目标仓库与目标库位", 422, 422);
+                }
+
+                var toDim = new InventoryDimensionKey(line.MaterialId, toWhId, toLocId, lot);
+                commands.Add(PostingCommand.Unlock(
+                    fromDim,
+                    line.Qty,
+                    lockId: null,
+                    lockReason: InventoryLockReasons.AdminFreeze,
+                    detailReason: lineReason,
+                    remark: lineReason));
+                commands.Add(PostingCommand.Move(
+                    fromDim,
+                    toDim,
+                    line.Qty,
+                    InventoryChangeTypes.ScrapTransferIn,
+                    barcodes: barcodeSpecs.Count > 0 ? barcodeSpecs : null,
+                    targetChangeType: InventoryChangeTypes.ScrapTransferIn,
+                    sourceLineId: line.Id,
+                    remark: lineReason));
+            }
+            else
+            {
+                commands.Add(PostingCommand.Out(
+                    fromDim,
+                    line.Qty,
+                    InventoryChangeTypes.ScrapOutbound,
+                    barcodes: barcodeSpecs.Count > 0 ? barcodeSpecs : null,
+                    fromLockReasons:
+                    [
+                        InventoryLockReasons.AdminFreeze,
+                        InventoryLockReasons.QcUnqualified,
+                        InventoryLockReasons.Other
+                    ],
+                    sourceLineId: line.Id,
+                    isScrap: true,
+                    remark: lineReason));
+            }
+        }
+
+        var batch = await postingKernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:execute:{Guid.NewGuid():N}",
+            SourcePage = doc.DocType,
+            SourceId = doc.Id,
+            SourceNo = doc.DocNo,
+            Action = "execute",
+            Remark = context.Opinion ?? context.Reason ?? headerReason,
+            Commands = commands
+        }, ct);
+
+        doc.PostingId = batch.PostingId;
+        doc.ReversedPostingId = null;
+
+        foreach (var line in doc.Lines)
+        {
+            line.ExecutedQty = line.Qty;
+            line.PostingId = batch.PostingId;
+        }
+
+        context.PostingResult = batch;
+    }
+
+    private async Task HandleBeforeUnexecuteAsync(DocumentExtensionContext context, CancellationToken ct)
+    {
+        var doc = context.Document;
+        if (doc.PostingId is not > 0)
+        {
+            throw new BizException($"报废单「{doc.DocNo}」尚未执行过账，无法反执行", 422, 422);
+        }
+
+        var revBatch = await postingKernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:unexecute:{Guid.NewGuid():N}",
+            SourcePage = doc.DocType,
+            SourceId = doc.Id,
+            SourceNo = doc.DocNo,
+            Action = "reverse",
+            Remark = context.Opinion ?? context.Reason ?? $"反执行报废单 {doc.DocNo}",
+            Commands =
+            [
+                PostingCommand.Reverse(
+                    doc.PostingId.Value,
+                    context.Opinion ?? context.Reason ?? $"反执行报废单 {doc.DocNo}")
+            ]
+        }, ct);
+
+        doc.ReversedPostingId = revBatch.PostingId;
+        doc.PostingId = null;
+
+        foreach (var line in doc.Lines)
+        {
+            line.ExecutedQty = 0m;
+            line.PostingId = null;
+        }
+
+        context.PostingResult = revBatch;
+    }
+
+    private async Task<List<BarcodePostingSpec>> ResolveBarcodeSpecsAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        IReadOnlyList<DocumentBarcodeRecord> records,
+        CancellationToken ct)
+    {
+        if (records.Count == 0)
+        {
+            return [];
+        }
+
+        var specs = new List<BarcodePostingSpec>(records.Count);
+        foreach (var rec in records)
+        {
+            if (rec.BarcodeId is > 0)
+            {
+                specs.Add(new BarcodePostingSpec(rec.BarcodeId.Value, rec.Qty > 0m ? rec.Qty : null));
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(rec.BarcodeCode))
+            {
+                var bc = await db.Queryable<BcBarcode>()
+                    .Where(b => b.Code == rec.BarcodeCode.Trim())
+                    .FirstAsync(ct);
+                if (bc is not null)
+                {
+                    if (string.Equals(bc.Kind, BarcodeKinds.Container, StringComparison.OrdinalIgnoreCase) && containerService is not null)
+                    {
+                        var container = await db.Queryable<BcContainer>().Where(c => c.Code == bc.Code).FirstAsync(ct);
+                        if (container is not null)
+                        {
+                            var expanded = await containerService.ExpandContainerBarcodesAsync(tenantId, container.Id, ct);
+                            specs.AddRange(expanded.Select(x => new BarcodePostingSpec(x.Id, x.Qty)));
+                            continue;
+                        }
+                    }
+
+                    specs.Add(new BarcodePostingSpec(bc.Id, rec.Qty > 0m ? rec.Qty : bc.Qty));
+                    continue;
+                }
+            }
+
+            if (rec.ContainerId is > 0 && containerService is not null)
+            {
+                var expanded = await containerService.ExpandContainerBarcodesAsync(tenantId, rec.ContainerId.Value, ct);
+                specs.AddRange(expanded.Select(x => new BarcodePostingSpec(x.Id, x.Qty)));
+            }
+        }
+
+        return specs;
+    }
+}
