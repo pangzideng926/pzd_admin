@@ -22,6 +22,7 @@ import {
   Filter,
   History,
   Loader2,
+  Paperclip,
   Pencil,
   Plus,
   Printer,
@@ -72,6 +73,7 @@ import {
   SELECTION_CONTROLS,
   buildEvalData,
   evaluateCondition,
+  parseAttachmentValue,
   type CustomAction,
   type Field,
   type PageConfig,
@@ -135,6 +137,25 @@ function renderListCell(
 ): ReactNode {
   if (value === null || value === undefined || value === '') {
     return <span className="text-muted-foreground">-</span>;
+  }
+
+  if (field.control === 'attachment') {
+    const items = parseAttachmentValue(value);
+    if (items.length === 0) {
+      return <span className="text-muted-foreground">-</span>;
+    }
+    const namesText = items.map((item) => item.name).join('、');
+    return (
+      <div className="flex max-w-56 items-center gap-1.5" title={namesText}>
+        <Badge variant="secondary" className="shrink-0 gap-1 tabular-nums">
+          <Paperclip className="h-3 w-3" />
+          {items.length} 个附件
+        </Badge>
+        <span className="truncate text-xs text-muted-foreground">
+          {namesText}
+        </span>
+      </div>
+    );
   }
 
   if (field.control === 'switch' || field.dataType === 'bool') {

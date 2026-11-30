@@ -124,7 +124,8 @@ export type FieldControlType =
   | 'lookup'
   | 'serial'
   | 'currentUser'
-  | 'currentOrg';
+  | 'currentOrg'
+  | 'attachment';
 
 /** 数据类型与允许控件的兼容性映射 */
 export const CONTROL_DATATYPE_COMPATIBILITY: Record<
@@ -141,8 +142,9 @@ export const CONTROL_DATATYPE_COMPATIBILITY: Record<
     'serial',
     'currentUser',
     'currentOrg',
+    'attachment',
   ]),
-  text: new Set<FieldControlType>(['input', 'textarea', 'multiSelect']),
+  text: new Set<FieldControlType>(['input', 'textarea', 'multiSelect', 'attachment']),
   int: new Set<FieldControlType>([
     'int',
     'select',

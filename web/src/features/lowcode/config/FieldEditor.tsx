@@ -267,12 +267,12 @@ export function FieldEditor({
       ? field.dataType
       : (controlMeta?.defaultDataType ?? field.dataType);
 
-    let nextSource = field.source;
+    let nextSource = nextControl === 'attachment' ? undefined : field.source;
     if (SELECTION_CONTROLS.has(nextControl) && !nextSource) {
       nextSource = createDefaultSource('options');
     }
 
-    onChange({
+    const nextField: Field = {
       ...field,
       control: nextControl,
       dataType: nextDataType,
@@ -280,8 +280,13 @@ export function FieldEditor({
       ...(nextDataType === 'decimal' && field.precision === undefined
         ? { precision: 18, scale: 2 }
         : {}),
-      ...(nextSource ? { source: nextSource } : {}),
-    });
+      source: nextSource,
+    };
+    if (!nextSource) {
+      delete nextField.source;
+    }
+
+    onChange(nextField);
   };
 
   const updateSource = (nextSource: DataSourceRef | undefined) => {
@@ -546,7 +551,12 @@ export function FieldEditor({
           />
         </div>
 
-        {/* 数据源配置（选择类控件必填，其余可选） */}
+        {field.control === 'attachment' ? (
+          <div className="rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+            附件控件支持单/多文件上传、文件名与大小展示及带鉴权下载，物理字段类型兼容字符串 (string) 或长文本 (text)。
+          </div>
+        ) : (
+        /* 数据源配置（选择类控件必填，其余可选） */
         <div className="space-y-2.5 rounded-lg border border-border p-3">
           <div className="flex items-center justify-between">
             <Label htmlFor="field-prop-source-type" className="text-xs font-semibold">
@@ -912,6 +922,7 @@ export function FieldEditor({
             </div>
           ) : null}
         </div>
+        )}
       </TabsContent>
 
       {/* 表单属性 */}

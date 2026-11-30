@@ -1,6 +1,7 @@
-import { useMemo, useState, type KeyboardEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronDown, Search } from 'lucide-react';
+import { ChevronDown, Download, Loader2, Paperclip, Search, Trash2, Upload } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -13,8 +14,16 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { SimpleSelect } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import { downloadFile, uploadFile } from '@/features/system/files/fileApi';
 import { cn } from '@/lib/utils';
-import type { DataSourceRef, Field } from '@/shared/lowcode';
+import {
+  formatAttachmentSize,
+  parseAttachmentValue,
+  serializeAttachmentValue,
+  type AttachmentItem,
+  type DataSourceRef,
+  type Field,
+} from '@/shared/lowcode';
 import {
   lowcodeRuntimeApi,
   type RuntimeOptionItem,
@@ -370,7 +379,167 @@ function SelectOrRadioControl(props: FieldControlProps) {
   );
 }
 
-/** 通用字段运行时控件（支持全部 15 种控件与数据源自动带出） */
+function AttachmentControl({
+  field,
+  value,
+  readOnly = false,
+  compact = false,
+  id,
+  ariaLabel,
+  onChange,
+  onKeyDown,
+}: FieldControlProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
+  const items = useMemo(() => parseAttachmentValue(value), [value]);
+  const maxLen = field.dataType === 'string' ? (field.length ?? 200) : undefined;
+
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (files.length === 0 || readOnly) {
+      return;
+    }
+
+    setUploading(true);
+    const uploaded: AttachmentItem[] = [];
+    try {
+      for (const file of files) {
+        const dto = await uploadFile(file);
+        const parsedSize = Number(dto.size);
+        uploaded.push({
+          id: String(dto.id),
+          name: dto.name,
+          size: Number.isFinite(parsedSize) ? parsedSize : file.size,
+        });
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '附件上传失败');
+    } finally {
+      if (uploaded.length > 0) {
+        const existingIds = new Set(items.map((item) => item.id));
+        const nextItems = [
+          ...items,
+          ...uploaded.filter((u) => !existingIds.has(u.id)),
+        ];
+        onChange(serializeAttachmentValue(nextItems, maxLen));
+      }
+      setUploading(false);
+    }
+  };
+
+  const handleDownload = async (item: AttachmentItem) => {
+    setDownloadingId(item.id);
+    try {
+      await downloadFile(item.id, item.name);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '附件下载失败');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleRemove = (targetId: string) => {
+    if (readOnly) {
+      return;
+    }
+    const nextItems = items.filter((item) => item.id !== targetId);
+    onChange(serializeAttachmentValue(nextItems, maxLen));
+  };
+
+  return (
+    <div className={cn('space-y-1.5', compact && 'space-y-1')}>
+      <div className="flex items-center gap-2">
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          aria-label={`选择${field.label}`}
+          disabled={readOnly || uploading}
+          onChange={(e) => void handleFileChange(e)}
+        />
+        <Button
+          id={id}
+          type="button"
+          variant="outline"
+          size={compact ? 'sm' : 'default'}
+          disabled={readOnly || uploading}
+          aria-label={ariaLabel}
+          className={cn(compact ? 'h-8 px-2.5 text-xs' : 'h-9 text-xs')}
+          onClick={() => fileInputRef.current?.click()}
+          onKeyDown={onKeyDown}
+        >
+          {uploading ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Upload className="h-3.5 w-3.5" />
+          )}
+          {uploading ? '上传中...' : '上传附件'}
+        </Button>
+        {!compact && items.length === 0 ? (
+          <span className="text-xs text-muted-foreground">暂无附件</span>
+        ) : null}
+      </div>
+
+      {items.length > 0 ? (
+        <ul className={cn('space-y-1', compact && 'space-y-0.5')}>
+          {items.map((item) => {
+            const sizeLabel = formatAttachmentSize(item.size);
+            const isDownloading = downloadingId === item.id;
+            return (
+              <li
+                key={item.id}
+                className={cn(
+                  'flex items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-2.5 py-1 text-xs',
+                  compact && 'px-2 py-0.5',
+                )}
+              >
+                <button
+                  type="button"
+                  disabled={isDownloading}
+                  aria-label={`下载附件 ${item.name}`}
+                  title={`点击下载 ${item.name}`}
+                  onClick={() => void handleDownload(item)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-primary hover:underline disabled:cursor-wait disabled:opacity-60"
+                >
+                  {isDownloading ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  ) : (
+                    <Paperclip className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="truncate font-medium">{item.name}</span>
+                  {sizeLabel ? (
+                    <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                      ({sizeLabel})
+                    </span>
+                  ) : null}
+                  <Download className="h-3 w-3 shrink-0 opacity-70" />
+                </button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={readOnly}
+                  aria-label={`删除附件 ${item.name}`}
+                  title="删除附件"
+                  className="h-6 w-6 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive disabled:opacity-40"
+                  onClick={() => handleRemove(item.id)}
+                >
+                  <Trash2 className="h-3 w-3" />
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+/** 通用字段运行时控件（支持全部 16 种控件与数据源自动带出） */
 export function FieldControl(props: FieldControlProps) {
   const {
     field,
@@ -532,6 +701,9 @@ export function FieldControl(props: FieldControlProps) {
 
     case 'lookup':
       return <LookupControl {...props} />;
+
+    case 'attachment':
+      return <AttachmentControl {...props} />;
 
     case 'input':
     default:

@@ -10,7 +10,7 @@ import {
   type PageDto,
 } from '@/shared/lowcode';
 
-/** 全部 15 种字段控件类型及中文标签与默认物理数据类型 */
+/** 全部 16 种字段控件类型及中文标签与默认物理数据类型 */
 export const FIELD_CONTROL_OPTIONS: ReadonlyArray<{
   value: FieldControlType;
   label: string;
@@ -31,6 +31,7 @@ export const FIELD_CONTROL_OPTIONS: ReadonlyArray<{
   { value: 'serial', label: '流水号 (serial)', defaultDataType: 'string' },
   { value: 'currentUser', label: '当前用户 (currentUser)', defaultDataType: 'int' },
   { value: 'currentOrg', label: '当前机构 (currentOrg)', defaultDataType: 'int' },
+  { value: 'attachment', label: '附件 (attachment)', defaultDataType: 'text' },
 ];
 
 /** 物理数据类型选项 */
