@@ -590,7 +590,7 @@ public static class MasterDataPageSeeder
             BuildMaterialConfig),
         new(3, "CalculatorOutlined", "md_uom", [], BuildUomConfig),
         new(4, "SwapOutlined", "md_uom_conversion", [], BuildUomConversionConfig),
-        new(5, "HomeOutlined", "md_warehouse", [("zones", "库区", "md_zone")], BuildWarehouseConfig),
+        new(5, "HomeOutlined", "md_warehouse", [], BuildWarehouseConfig),
         new(6, "EnvironmentOutlined", "md_location", [], BuildLocationConfig),
         new(7, "ContactsOutlined", "md_partner", [("contacts", "联系人", "md_partner_contact")], BuildPartnerConfig),
         new(8, "InboxOutlined", "md_package_spec", [], BuildPackageSpecConfig),
@@ -702,11 +702,11 @@ public static class MasterDataPageSeeder
         List = new FieldListConfig { Show = true, Width = 100, Sortable = true, Condition = true }
     };
 
-    private static FieldConfig RemarkField(int length = 255, string? group = null, int span = 2) => new()
+    private static FieldConfig RemarkField(int length = 255, string? group = null, int span = 2, string dataType = "string") => new()
     {
         Code = "remark",
         Label = "备注",
-        DataType = "string",
+        DataType = dataType,
         Length = length,
         Control = "textarea",
         Form = new FieldFormConfig { Span = span, Group = group },
@@ -756,7 +756,7 @@ public static class MasterDataPageSeeder
             new() { Code = "name", Label = "分类名称", DataType = "string", Length = 120, Control = "input", Required = true, List = new() { Show = true, QuickFilter = true, Sortable = true } },
             new() { Code = "tree_path", Label = "树路径", DataType = "string", Length = 500, Control = "input", Form = new() { Readonly = true }, List = new() { Show = false } },
             StatusField(),
-            RemarkField(500)
+            RemarkField(500, dataType: "text")
         ];
         return cfg;
     }
@@ -826,7 +826,7 @@ public static class MasterDataPageSeeder
             },
             BoolField("is_backflush", "倒扣料", defaultVal: false, group: "storage", listShow: false),
             LookupField("default_package_spec_id", "默认包装规格", "md_package_spec", required: false, group: "storage", listShow: false),
-            RemarkField(500, "storage", span: 3)
+            RemarkField(500, "storage", span: 3, dataType: "text")
         ];
 
         cfg.Details =
@@ -940,7 +940,7 @@ public static class MasterDataPageSeeder
     // 5. 仓库档案
     private static PageConfig BuildWarehouseConfig(long parentMenuId)
     {
-        var cfg = CreateBasePageConfig("md_warehouse", "仓库档案", "master", "masterDetail", parentMenuId, "HomeOutlined", 5);
+        var cfg = CreateBasePageConfig("md_warehouse", "仓库档案", "master", "single", parentMenuId, "HomeOutlined", 5);
         cfg.Header.Fields =
         [
             new() { Code = "code", Label = "仓库编码", DataType = "string", Length = 64, Control = "input", Required = true, Unique = true, List = new() { Show = true, QuickFilter = true, Sortable = true } },
@@ -960,22 +960,7 @@ public static class MasterDataPageSeeder
             LookupField("partner_id", "委外供应商", "md_partner", required: false, paramsObj: new { partner_type = "supplier" }),
             BoolField("location_required", "启用库位管理", defaultVal: true),
             StatusField(),
-            RemarkField(500)
-        ];
-        cfg.Details =
-        [
-            new DetailTableConfig
-            {
-                Code = "zones", Title = "库区", Kind = "edit", BlankRow = false,
-                Fields =
-                [
-                    new() { Code = "code", Label = "库区编码", DataType = "string", Length = 64, Control = "input", Required = true },
-                    new() { Code = "name", Label = "库区名称", DataType = "string", Length = 120, Control = "input", Required = true },
-                    BoolField("is_frozen", "是否冻结"),
-                    StatusField(),
-                    RemarkField(255)
-                ]
-            }
+            RemarkField(500, dataType: "text")
         ];
         return cfg;
     }
@@ -1015,7 +1000,7 @@ public static class MasterDataPageSeeder
             new() { Code = "address", Label = "地址", DataType = "string", Length = 255, Control = "input", List = new() { Show = false } },
             new() { Code = "tax_no", Label = "税号", DataType = "string", Length = 64, Control = "input", List = new() { Show = false } },
             StatusField(),
-            RemarkField(500)
+            RemarkField(500, dataType: "text")
         ];
         cfg.Details =
         [

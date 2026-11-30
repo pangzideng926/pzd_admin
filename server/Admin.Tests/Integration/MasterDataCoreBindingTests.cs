@@ -133,10 +133,31 @@ public sealed class MasterDataCoreBindingTests
 
     private static async Task<string> CreateAndPublishPageAsync(HttpClient client, string token, PageConfig config)
     {
-        var createRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/pages", token, new { config }));
-        createRes.StatusCode.Should().Be(HttpStatusCode.OK, await createRes.Content.ReadAsStringAsync());
-        var pageId = (await createRes.Content.ReadFromJsonAsync<JsonElement>())
-            .GetProperty("data").GetProperty("id").GetString()!;
+        string? pageId = null;
+        var allRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/lc/pages/all", token));
+        allRes.StatusCode.Should().Be(HttpStatusCode.OK, await allRes.Content.ReadAsStringAsync());
+        var allData = (await allRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        foreach (var item in allData.EnumerateArray())
+        {
+            if (string.Equals(item.GetProperty("code").GetString(), config.Basic.Code, StringComparison.Ordinal))
+            {
+                pageId = item.GetProperty("id").GetString();
+                break;
+            }
+        }
+
+        if (string.IsNullOrEmpty(pageId))
+        {
+            var createRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/pages", token, new { config }));
+            createRes.StatusCode.Should().Be(HttpStatusCode.OK, await createRes.Content.ReadAsStringAsync());
+            pageId = (await createRes.Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("data").GetProperty("id").GetString()!;
+        }
+        else
+        {
+            var updateRes = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/lc/pages/{pageId}", token, new { config }));
+            updateRes.StatusCode.Should().Be(HttpStatusCode.OK, await updateRes.Content.ReadAsStringAsync());
+        }
 
         var pubRes = await client.SendAsync(Authorized(
             HttpMethod.Post,
