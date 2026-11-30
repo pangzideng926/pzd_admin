@@ -1,0 +1,212 @@
+using Admin.Framework.Auth;
+using Admin.Framework.Logging;
+using Admin.Framework.Web;
+using Admin.Server.Features.Barcode.Dtos;
+using Admin.Server.Features.Documents.Abstractions;
+using Admin.Server.Features.Inventory.Dtos;
+using Admin.Server.Features.Pda.Dtos;
+using Admin.Server.Features.Pda.Services;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Admin.Server.Features.Pda.Controllers;
+
+/// <summary>
+/// WP12 PDA 移动终端薄层 API 控制器（Spec §13）。
+/// 全部写入接口强制校验 <c>Idempotency-Key</c> 请求头并委派至领域服务。
+/// </summary>
+[ApiController]
+[Route("api/v1/pda")]
+public sealed class PdaController(
+    PdaAppService pdaAppService,
+    PdaIdempotencyService idempotencyService) : ControllerBase
+{
+    [HttpGet("bootstrap")]
+    public async Task<ApiResult<PdaBootstrapDto>> Bootstrap(CancellationToken ct)
+        => ApiResult.Ok(await pdaAppService.GetBootstrapAsync(ct));
+
+    [HttpGet("requests/{key}")]
+    public async Task<ApiResult<PdaRequestStatusDto>> GetRequestStatus(string key, CancellationToken ct)
+        => ApiResult.Ok(await pdaAppService.GetRequestStatusAsync(Uri.UnescapeDataString(key), ct));
+
+    [HttpGet("scan/{value}")]
+    public async Task<ApiResult<PdaScanCheckResultDto>> ScanGet(string value, CancellationToken ct)
+        => ApiResult.Ok(await pdaAppService.ScanAsync(new PdaScanRequest { Value = Uri.UnescapeDataString(value) }, ct));
+
+    [HttpPost("scan")]
+    public async Task<ApiResult<PdaScanCheckResultDto>> ScanPost(
+        [FromBody] PdaScanRequest request,
+        CancellationToken ct)
+        => ApiResult.Ok(await pdaAppService.ScanAsync(request, ct));
+
+    [HttpGet("documents/{docType}/todos")]
+    public async Task<ApiResult<PagedResult<PdaTodoDocDto>>> GetDocumentTodos(
+        string docType,
+        [FromQuery] string? keyword = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken ct = default)
+        => ApiResult.Ok(await pdaAppService.GetTodosAsync(docType, keyword, page, pageSize, ct));
+
+    [HttpGet("documents/{docType}/{id:long}")]
+    public async Task<ApiResult<PdaDocumentDetailDto>> GetDocumentDetail(
+        string docType,
+        long id,
+        CancellationToken ct)
+        => ApiResult.Ok(await pdaAppService.GetDocumentDetailAsync(docType, id, ct));
+
+    [HttpPost("documents/{docType}/submit")]
+    [OpLog("PDA单据提交", "PDA作业")]
+    public async Task<ApiResult<PdaCommandResponseDto<DocumentCommandResult>>> SubmitDocument(
+        string docType,
+        [FromBody] PdaDocumentSubmitRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.SubmitDocumentAsync(docType, request, key, Response, ct));
+    }
+
+    [HttpPost("documents/{docType}/{id:long}/actions/{actionCode}")]
+    [OpLog("PDA单据动作执行", "PDA作业")]
+    public async Task<ApiResult<PdaCommandResponseDto<DocumentCommandResult>>> ExecuteDocumentAction(
+        string docType,
+        long id,
+        string actionCode,
+        [FromBody] PdaDocumentActionRequest? request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.ExecuteDocumentActionAsync(docType, id, actionCode, request, key, Response, ct));
+    }
+
+    [HttpPost("stocktake/{planId:long}/count")]
+    [OpLog("PDA盘点录入提交", "PDA作业")]
+    public async Task<ApiResult<PdaCommandResponseDto<DocumentCommandResult>>> SubmitStocktakeCount(
+        long planId,
+        [FromBody] PdaStocktakeCountRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.SubmitStocktakeCountAsync(planId, request, key, Response, ct));
+    }
+
+    [HttpPost("barcodes/generate")]
+    [Permission("barcode:generate:create")]
+    [OpLog("PDA生成条码", "PDA条码")]
+    public async Task<ApiResult<PdaCommandResponseDto<BarcodeGenerateResultDto>>> GenerateBarcodes(
+        [FromBody] BarcodeGenerateRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.GenerateBarcodesAsync(request, key, Response, ct));
+    }
+
+    [HttpPost("barcodes/{code}/reprint")]
+    [Permission("barcode:barcode:other")]
+    [OpLog("PDA补打条码", "PDA条码")]
+    public async Task<ApiResult<PdaCommandResponseDto<BarcodeOperationResultDto>>> ReprintBarcode(
+        string code,
+        [FromBody] BarcodeReprintRequest? request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.ReprintBarcodeAsync(code, request, key, Response, ct));
+    }
+
+    [HttpPost("barcodes/{code}/split")]
+    [Permission("lc:barcode:action:split")]
+    [OpLog("PDA拆分条码", "PDA条码")]
+    public async Task<ApiResult<PdaCommandResponseDto<BarcodeOperationResultDto>>> SplitBarcode(
+        string code,
+        [FromBody] BarcodeSplitRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.SplitBarcodeAsync(code, request, key, Response, ct));
+    }
+
+    [HttpPost("barcodes/{code}/merge")]
+    [Permission("lc:barcode:action:merge")]
+    [OpLog("PDA合并条码", "PDA条码")]
+    public async Task<ApiResult<PdaCommandResponseDto<BarcodeOperationResultDto>>> MergeBarcodes(
+        string code,
+        [FromBody] BarcodeMergeRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.MergeBarcodesAsync(code, request, key, Response, ct));
+    }
+
+    [HttpPost("containers/{code}/pack")]
+    [Permission("barcode:container:update")]
+    [OpLog("PDA容器装箱", "PDA容器")]
+    public async Task<ApiResult<PdaCommandResponseDto<ContainerDetailDto>>> PackContainer(
+        string code,
+        [FromBody] ContainerPackRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.PackContainerAsync(code, request, key, Response, ct));
+    }
+
+    [HttpPost("containers/{code}/unpack")]
+    [Permission("barcode:container:update")]
+    [OpLog("PDA容器拆箱", "PDA容器")]
+    public async Task<ApiResult<PdaCommandResponseDto<ContainerDetailDto>>> UnpackContainer(
+        string code,
+        [FromBody] ContainerUnpackRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.UnpackContainerAsync(code, request, key, Response, ct));
+    }
+
+    [HttpPost("containers/{code}/transfer")]
+    [Permission("barcode:container:update")]
+    [OpLog("PDA容器转箱", "PDA容器")]
+    public async Task<ApiResult<PdaCommandResponseDto<ContainerTransferResultDto>>> TransferContainer(
+        string code,
+        [FromBody] ContainerTransferRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.TransferContainerAsync(code, request, key, Response, ct));
+    }
+
+    [HttpGet("inventory/balances")]
+    [Permission("inv:balance:select")]
+    public async Task<ApiResult<PagedResult<InvBalanceDto>>> GetInventoryBalances(
+        [FromQuery] InventoryBalancePageQuery query,
+        CancellationToken ct)
+        => ApiResult.Ok(await pdaAppService.GetInventoryBalancesAsync(query, ct));
+
+    [HttpGet("barcodes/{code}")]
+    [Permission("barcode:barcode:select")]
+    public async Task<ApiResult<BarcodeDetailDto>> GetBarcodeDetail(string code, CancellationToken ct)
+        => ApiResult.Ok(await pdaAppService.GetBarcodeDetailAsync(code, ct));
+
+    [HttpGet("containers/{code}")]
+    [Permission("barcode:barcode:select")]
+    public async Task<ApiResult<ContainerDetailDto>> GetContainerDetail(string code, CancellationToken ct)
+        => ApiResult.Ok(await pdaAppService.GetContainerDetailAsync(code, ct));
+
+    [HttpGet("lookup/warehouses")]
+    public async Task<ApiResult<IReadOnlyList<PdaWarehouseOptionDto>>> LookupWarehouses(
+        [FromQuery] string? keyword = null,
+        [FromQuery] string? type = null,
+        CancellationToken ct = default)
+        => ApiResult.Ok(await pdaAppService.LookupWarehousesAsync(keyword, type, ct));
+
+    [HttpGet("lookup/locations")]
+    public async Task<ApiResult<IReadOnlyList<PdaLocationOptionDto>>> LookupLocations(
+        [FromQuery] long? warehouseId = null,
+        [FromQuery] string? keyword = null,
+        CancellationToken ct = default)
+        => ApiResult.Ok(await pdaAppService.LookupLocationsAsync(warehouseId, keyword, ct));
+
+    [HttpGet("lookup/materials")]
+    public async Task<ApiResult<IReadOnlyList<PdaMaterialOptionDto>>> LookupMaterials(
+        [FromQuery] string? keyword = null,
+        [FromQuery] string? controlType = null,
+        CancellationToken ct = default)
+        => ApiResult.Ok(await pdaAppService.LookupMaterialsAsync(keyword, controlType, ct));
+}
