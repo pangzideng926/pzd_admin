@@ -25,6 +25,12 @@ describe('routeRegistry', () => {
       'barcode/generate',
       'barcode/records',
       'barcode/containers',
+      'inventory/balances',
+      'inventory/ledger',
+      'inventory/locks',
+      'inventory/fifo-violations',
+      'inventory/checks',
+      'inventory/trace',
     ];
 
     for (const key of expectedKeys) {

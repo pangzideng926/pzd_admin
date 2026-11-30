@@ -25,6 +25,12 @@ export const ROUTE_COMPONENTS: Record<string, LazyPageComponent> = {
   'barcode/generate': lazy(() => import('@/features/barcode/generate')),
   'barcode/records': lazy(() => import('@/features/barcode/records')),
   'barcode/containers': lazy(() => import('@/features/barcode/containers')),
+  'inventory/balances': lazy(() => import('@/features/inventory/balances')),
+  'inventory/ledger': lazy(() => import('@/features/inventory/ledger')),
+  'inventory/locks': lazy(() => import('@/features/inventory/locks')),
+  'inventory/fifo-violations': lazy(() => import('@/features/inventory/fifo-violations')),
+  'inventory/checks': lazy(() => import('@/features/inventory/checks')),
+  'inventory/trace': lazy(() => import('@/features/inventory/trace')),
 };
 
 export interface DynamicRouteItem {

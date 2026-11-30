@@ -54,6 +54,9 @@ import {
 } from '../utils';
 
 const PREVIEW_PAGE_SIZE = 50;
+const LARGE_PRINT_GUARD_THRESHOLD = 100;
+
+type BarcodePrintScope = 'all' | 'first100' | 'currentPage';
 
 export default function BarcodeGeneratePage() {
   const auth = useAuth();
@@ -84,6 +87,7 @@ export default function BarcodeGeneratePage() {
   const [listPage, setListPage] = useState(1);
 
   const [selectedTemplateCode, setSelectedTemplateCode] = useState('');
+  const [printScope, setPrintScope] = useState<BarcodePrintScope>('all');
   const [printOpen, setPrintOpen] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
 
@@ -304,6 +308,7 @@ export default function BarcodeGeneratePage() {
       setGeneratedResult(res);
       setPreviewResult(null);
       setListPage(1);
+      setPrintScope('all');
       if (res.duplicated) {
         toast.info('检测到重复提交，已幂等返回该批次结果');
       } else {
@@ -347,6 +352,20 @@ export default function BarcodeGeneratePage() {
         : [],
     [generatedResult, pageStart],
   );
+
+  const isLargePrintBatch =
+    (generatedResult?.barcodes.length ?? 0) > LARGE_PRINT_GUARD_THRESHOLD;
+
+  const printTargetBarcodes = useMemo(() => {
+    if (!generatedResult) return [];
+    if (!isLargePrintBatch || printScope === 'all') {
+      return generatedResult.barcodes;
+    }
+    if (printScope === 'first100') {
+      return generatedResult.barcodes.slice(0, LARGE_PRINT_GUARD_THRESHOLD);
+    }
+    return pagedGeneratedBarcodes;
+  }, [generatedResult, isLargePrintBatch, printScope, pagedGeneratedBarcodes]);
 
   const pagedPreviewCodes = useMemo(
     () =>
@@ -700,6 +719,30 @@ export default function BarcodeGeneratePage() {
               </CardTitle>
               {generatedResult && generatedResult.barcodes.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-2">
+                  {isLargePrintBatch ? (
+                    <SimpleSelect
+                      aria-label="选择打印范围"
+                      className="w-44"
+                      value={printScope}
+                      onValueChange={(v) =>
+                        setPrintScope(v as BarcodePrintScope)
+                      }
+                      options={[
+                        {
+                          value: 'first100',
+                          label: `仅前 ${LARGE_PRINT_GUARD_THRESHOLD} 张（推荐）`,
+                        },
+                        {
+                          value: 'currentPage',
+                          label: `仅当前页 (${pagedGeneratedBarcodes.length} 张)`,
+                        },
+                        {
+                          value: 'all',
+                          label: `全部 (${generatedResult.barcodes.length} 张)`,
+                        },
+                      ]}
+                    />
+                  ) : null}
                   <SimpleSelect
                     aria-label="选择打印模板"
                     className="w-52"
@@ -713,11 +756,11 @@ export default function BarcodeGeneratePage() {
                   />
                   <Button
                     type="button"
-                    disabled={!activeTemplate}
+                    disabled={!activeTemplate || printTargetBarcodes.length === 0}
                     onClick={() => setPrintOpen(true)}
                   >
                     <Printer className="h-4 w-4" />
-                    打印标签 ({generatedResult.barcodes.length})
+                    打印标签 ({printTargetBarcodes.length})
                   </Button>
                 </div>
               ) : null}
@@ -779,6 +822,54 @@ export default function BarcodeGeneratePage() {
                         {BARCODE_QUALITY_STATUS_META[previewResult.qualityStatus]
                           ?.label ?? previewResult.qualityStatus}
                       </span>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+
+                {isLargePrintBatch ? (
+                  <Alert variant="warning" data-testid="large-batch-print-guard">
+                    <AlertCircle className="h-4 w-4" />
+                    <AlertTitle>
+                      大批量预览打印保护（共 {generatedResult?.barcodes.length}{' '}
+                      张）
+                    </AlertTitle>
+                    <AlertDescription className="space-y-2 pt-1 text-xs">
+                      <p>
+                        一次在预览弹窗 DOM 渲染超过{' '}
+                        {LARGE_PRINT_GUARD_THRESHOLD}{' '}
+                        张 SVG 标签可能导致浏览器卡顿，可切换为“仅预览打印前{' '}
+                        {LARGE_PRINT_GUARD_THRESHOLD} 张”或“仅当前页”。
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={
+                            printScope === 'first100' ? 'default' : 'outline'
+                          }
+                          onClick={() => setPrintScope('first100')}
+                        >
+                          仅预览打印前 {LARGE_PRINT_GUARD_THRESHOLD} 张
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={
+                            printScope === 'currentPage' ? 'default' : 'outline'
+                          }
+                          onClick={() => setPrintScope('currentPage')}
+                        >
+                          仅预览打印当前页 ({pagedGeneratedBarcodes.length} 张)
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={printScope === 'all' ? 'default' : 'outline'}
+                          onClick={() => setPrintScope('all')}
+                        >
+                          全部预览打印 ({generatedResult?.barcodes.length} 张)
+                        </Button>
+                      </div>
                     </AlertDescription>
                   </Alert>
                 ) : null}
@@ -924,11 +1015,11 @@ export default function BarcodeGeneratePage() {
           open={printOpen}
           title={`条码标签打印 - ${generatedResult.batch?.batchNo || ''}`}
           template={activeTemplate}
-          data={buildBarcodeLabelPrintData(generatedResult.barcodes)}
+          data={buildBarcodeLabelPrintData(printTargetBarcodes)}
           bizType="bc_barcode"
-          bizIds={generatedResult.barcodes.map((b) => b.code)}
+          bizIds={printTargetBarcodes.map((b) => b.code)}
           onPrinted={() => {
-            const codes = generatedResult.barcodes.map((b) => b.code);
+            const codes = printTargetBarcodes.map((b) => b.code);
             if (codes.length > 0) {
               printRecordMutation.mutate(codes);
             }

@@ -306,7 +306,10 @@ export function ScanResolveDialog({
 
               {containerDto ? (
                 <div className="space-y-3">
-                  <div className="rounded-lg border border-border p-4 space-y-3">
+                  <div
+                    className="rounded-lg border border-border p-4 space-y-3"
+                    data-testid="scan-container-card"
+                  >
                     <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
                       <Box className="h-4 w-4 text-primary" />
                       容器属性
@@ -330,6 +333,20 @@ export function ScanResolveDialog({
                         <div className="font-mono font-medium">{containerDto.code}</div>
                       </div>
                       <div>
+                        <span className="text-xs text-muted-foreground">容器状态</span>
+                        <div className="pt-0.5">
+                          <Badge
+                            variant={
+                              CONTAINER_STATUS_META[containerDto.status]?.variant ??
+                              'outline'
+                            }
+                          >
+                            {CONTAINER_STATUS_META[containerDto.status]?.label ??
+                              containerDto.status}
+                          </Badge>
+                        </div>
+                      </div>
+                      <div>
                         <span className="text-xs text-muted-foreground">容器类型</span>
                         <div>
                           {containerDto.containerTypeName || '-'}{' '}
@@ -339,21 +356,26 @@ export function ScanResolveDialog({
                         </div>
                       </div>
                       <div>
-                        <span className="text-xs text-muted-foreground">容量规则</span>
+                        <span className="text-xs text-muted-foreground">容量模式 / 上限</span>
                         <div>
                           {CONTAINER_CAPACITY_MODE_LABELS[
                             containerDto.capacityMode ?? ''
                           ] ??
                             containerDto.capacityMode ??
                             '-'}{' '}
-                          · 上限 {formatQty(containerDto.capacity)}
+                          / 上限 {formatQty(containerDto.capacity)}
                         </div>
                       </div>
                       <div>
-                        <span className="text-xs text-muted-foreground">当前仓位</span>
+                        <span className="text-xs text-muted-foreground">当前仓库库位</span>
                         <div>
-                          {containerDto.warehouseName || '-'} /{' '}
-                          {containerDto.locationName || '-'}
+                          {containerDto.warehouseName ||
+                            containerDto.warehouseCode ||
+                            '-'}{' '}
+                          /{' '}
+                          {containerDto.locationName ||
+                            containerDto.locationCode ||
+                            '-'}
                         </div>
                       </div>
                       <div>
@@ -370,15 +392,10 @@ export function ScanResolveDialog({
                       </div>
                       <div>
                         <span className="text-xs text-muted-foreground">
-                          递归总条码数
+                          递归总条码数 / 总量
                         </span>
                         <div className="font-medium tabular-nums">
-                          {containerDto.totalBarcodeCount}
-                        </div>
-                      </div>
-                      <div>
-                        <span className="text-xs text-muted-foreground">总数量</span>
-                        <div className="font-medium tabular-nums">
+                          {containerDto.totalBarcodeCount} 条 /{' '}
                           {formatQty(containerDto.totalQty)}
                         </div>
                       </div>
