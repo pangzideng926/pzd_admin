@@ -5,31 +5,45 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentType,
 } from 'react';
 import {
-  DownloadOutlined,
-  EyeOutlined,
-  SaveOutlined,
-  UploadOutlined,
-  ZoomInOutlined,
-  ZoomOutOutlined,
-} from '@ant-design/icons';
+  AlertCircle,
+  AlignLeft,
+  Barcode,
+  Download,
+  Eye,
+  Image as ImageIcon,
+  Loader2,
+  Minus,
+  QrCode,
+  Save,
+  SeparatorVertical,
+  Square,
+  Table2,
+  Type,
+  Upload,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
-  Alert,
-  App,
-  Button,
-  Card,
-  Divider,
-  Input,
-  InputNumber,
-  Modal,
-  Segmented,
-  Select,
-  Space,
-  Spin,
-  Tag,
-  Typography,
-} from 'antd';
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Segmented } from '@/components/ui/segmented';
+import { SimpleSelect } from '@/components/ui/select';
+import { Separator } from '@/components/ui/separator';
+import { Textarea } from '@/components/ui/textarea';
 import {
   cleanupHiprintGlobalDom,
   createDefaultHiprintTemplate,
@@ -80,27 +94,22 @@ interface PaletteElementItem {
   tid: string;
   label: string;
   type: string;
+  icon: ComponentType<{ className?: string }>;
 }
 
 const BASIC_PALETTE_ELEMENTS: PaletteElementItem[] = [
-  { tid: 'defaultModule.text', label: '文本', type: 'text' },
-  { tid: 'defaultModule.longText', label: '长文本', type: 'longText' },
-  { tid: 'defaultModule.image', label: '图片', type: 'image' },
-  { tid: 'defaultModule.barcode', label: '条形码', type: 'barcode' },
-  { tid: 'defaultModule.qrcode', label: '二维码', type: 'qrcode' },
-  { tid: 'defaultModule.table', label: '表格', type: 'table' },
-  { tid: 'defaultModule.hline', label: '横线', type: 'hline' },
-  { tid: 'defaultModule.vline', label: '竖线', type: 'vline' },
-  { tid: 'defaultModule.rect', label: '矩形', type: 'rect' },
+  { tid: 'defaultModule.text', label: '文本', type: 'text', icon: Type },
+  { tid: 'defaultModule.longText', label: '长文本', type: 'longText', icon: AlignLeft },
+  { tid: 'defaultModule.image', label: '图片', type: 'image', icon: ImageIcon },
+  { tid: 'defaultModule.barcode', label: '条形码', type: 'barcode', icon: Barcode },
+  { tid: 'defaultModule.qrcode', label: '二维码', type: 'qrcode', icon: QrCode },
+  { tid: 'defaultModule.table', label: '表格', type: 'table', icon: Table2 },
+  { tid: 'defaultModule.hline', label: '横线', type: 'hline', icon: Minus },
+  { tid: 'defaultModule.vline', label: '竖线', type: 'vline', icon: SeparatorVertical },
+  { tid: 'defaultModule.rect', label: '矩形', type: 'rect', icon: Square },
 ];
 
-const ZOOM_OPTIONS = [
-  { label: '50%', value: 0.5 },
-  { label: '75%', value: 0.75 },
-  { label: '100%', value: 1 },
-  { label: '125%', value: 1.25 },
-  { label: '150%', value: 1.5 },
-];
+const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5];
 
 function resolvePaperSize(
   paperType: PrintPaperType,
@@ -227,7 +236,6 @@ export function PrintDesigner({
   onSave,
   onPreview,
 }: PrintDesignerProps) {
-  const { message } = App.useApp();
   const reactId = useId().replace(/:/g, '');
   const settingContainerId = `hiprint-setting-${reactId}`;
 
@@ -236,7 +244,6 @@ export function PrintDesigner({
   const settingRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const templateInstanceRef = useRef<HiprintTemplateInstance | null>(null);
-  const loadedDollarRef = useRef<((selector: unknown) => unknown) | null>(null);
 
   const initialPaperType = normalizePaperType(template?.paperType);
   const initialOrientation = normalizeOrientation(template?.orientation);
@@ -248,7 +255,8 @@ export function PrintDesigner({
   );
 
   const [paperType, setPaperType] = useState<PrintPaperType>(initialPaperType);
-  const [orientation, setOrientation] = useState<PrintOrientation>(initialOrientation);
+  const [orientation, setOrientation] =
+    useState<PrintOrientation>(initialOrientation);
   const [paperWidth, setPaperWidth] = useState<number>(initialSize.width);
   const [paperHeight, setPaperHeight] = useState<number>(initialSize.height);
   const [zoom, setZoom] = useState<number>(1);
@@ -260,7 +268,9 @@ export function PrintDesigner({
 
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewTemplateJson, setPreviewTemplateJson] = useState('');
-  const [previewSampleData, setPreviewSampleData] = useState<PrintDataRecord>({});
+  const [previewSampleData, setPreviewSampleData] = useState<PrintDataRecord>(
+    {},
+  );
 
   const fieldsConfig = useMemo(
     () => parseFieldsConfig(template?.fieldsJson, formFields),
@@ -287,6 +297,17 @@ export function PrintDesigner({
     return buildSampleDataFromFields(fieldsConfig, formFields);
   }, [sampleDataJsonRaw, fieldsConfig, formFields]);
 
+  const zoomOptions = useMemo(() => {
+    const values = new Set<number>(ZOOM_PRESETS);
+    values.add(zoom);
+    return Array.from(values)
+      .sort((a, b) => a - b)
+      .map((val) => ({
+        label: `${Math.round(val * 100)}%`,
+        value: String(val),
+      }));
+  }, [zoom]);
+
   useEffect(() => {
     let cancelled = false;
     const canvasEl = canvasRef.current;
@@ -301,7 +322,6 @@ export function PrintDesigner({
         if (cancelled) {
           return;
         }
-        loadedDollarRef.current = $;
 
         const initialTplJson = parseTemplateJson(
           template?.templateJson,
@@ -316,7 +336,10 @@ export function PrintDesigner({
         });
         templateInstanceRef.current = instance;
 
-        if (hiprintFields.length > 0 && typeof instance.setFields === 'function') {
+        if (
+          hiprintFields.length > 0 &&
+          typeof instance.setFields === 'function'
+        ) {
           instance.setFields(hiprintFields);
         }
 
@@ -326,7 +349,9 @@ export function PrintDesigner({
         }
 
         if (paletteEl) {
-          const draggableEls = $(paletteEl.querySelectorAll('.ep-draggable-item'));
+          const draggableEls = $(
+            paletteEl.querySelectorAll('.ep-draggable-item'),
+          );
           hiprint.PrintElementTypeManager.buildByHtml(draggableEls);
         }
       } catch (err) {
@@ -352,7 +377,6 @@ export function PrintDesigner({
         // Ignore cleanup errors
       }
       templateInstanceRef.current = null;
-      loadedDollarRef.current = null;
       if (canvasEl) {
         canvasEl.innerHTML = '';
       }
@@ -373,7 +397,12 @@ export function PrintDesigner({
   }, [hiprintFields]);
 
   const applyPaperDimensions = useCallback(
-    (nextType: PrintPaperType, nextOrientation: PrintOrientation, w: number, h: number) => {
+    (
+      nextType: PrintPaperType,
+      nextOrientation: PrintOrientation,
+      w: number,
+      h: number,
+    ) => {
       const instance = templateInstanceRef.current;
       if (!instance) {
         return;
@@ -392,7 +421,12 @@ export function PrintDesigner({
   );
 
   const handlePaperTypeChange = (nextType: PrintPaperType) => {
-    const nextSize = resolvePaperSize(nextType, orientation, paperWidth, paperHeight);
+    const nextSize = resolvePaperSize(
+      nextType,
+      orientation,
+      paperWidth,
+      paperHeight,
+    );
     setPaperType(nextType);
     setPaperWidth(nextSize.width);
     setPaperHeight(nextSize.height);
@@ -409,12 +443,17 @@ export function PrintDesigner({
     setOrientation(nextOrientation);
     setPaperWidth(nextSize.width);
     setPaperHeight(nextSize.height);
-    applyPaperDimensions(paperType, nextOrientation, nextSize.width, nextSize.height);
+    applyPaperDimensions(
+      paperType,
+      nextOrientation,
+      nextSize.width,
+      nextSize.height,
+    );
   };
 
-  const handleCustomSizeChange = (nextW: number | null, nextH: number | null) => {
-    const w = Math.max(20, Number(nextW ?? paperWidth));
-    const h = Math.max(20, Number(nextH ?? paperHeight));
+  const handleCustomSizeChange = (nextW: number, nextH: number) => {
+    const w = Math.min(1000, Math.max(20, Math.round(nextW)));
+    const h = Math.min(1000, Math.max(20, Math.round(nextH)));
     setPaperType('Custom');
     setPaperWidth(w);
     setPaperHeight(h);
@@ -494,7 +533,8 @@ export function PrintDesigner({
       title: col.text,
       field: col.field,
       width: col.dataType === 'int' || col.dataType === 'decimal' ? 80 : 120,
-      align: col.dataType === 'int' || col.dataType === 'decimal' ? 'right' : 'left',
+      align:
+        col.dataType === 'int' || col.dataType === 'decimal' ? 'right' : 'left',
     }));
 
     const totalWidth = Math.min(
@@ -568,7 +608,9 @@ export function PrintDesigner({
   const handleExportJson = () => {
     const payload = collectSavePayload();
     const formatted = JSON.stringify(JSON.parse(payload.templateJson), null, 2);
-    const blob = new Blob([formatted], { type: 'application/json;charset=utf-8' });
+    const blob = new Blob([formatted], {
+      type: 'application/json;charset=utf-8',
+    });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -577,14 +619,18 @@ export function PrintDesigner({
     anchor.click();
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
-    message.success('模板 JSON 已导出');
+    toast.success('模板 JSON 已导出');
   };
 
   const applyImportedJson = (rawText: string) => {
     try {
       const parsed = JSON.parse(rawText) as Partial<HiprintTemplateJson>;
-      if (!parsed || !Array.isArray(parsed.panels) || parsed.panels.length === 0) {
-        message.error('模板 JSON 格式无效：缺少 panels 数组');
+      if (
+        !parsed ||
+        !Array.isArray(parsed.panels) ||
+        parsed.panels.length === 0
+      ) {
+        toast.error('模板 JSON 格式无效：缺少 panels 数组');
         return;
       }
       const normalized = parseTemplateJson(parsed as HiprintTemplateJson);
@@ -600,34 +646,40 @@ export function PrintDesigner({
       }
       setImportModalOpen(false);
       setImportJsonText('');
-      message.success('模板 JSON 导入成功');
+      toast.success('模板 JSON 导入成功');
     } catch {
-      message.error('解析 JSON 失败，请检查内容格式');
+      toast.error('解析 JSON 失败，请检查内容格式');
     }
   };
 
   return (
     <div
       data-testid="print-designer"
-      style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 12 }}
+      className="flex h-full flex-col gap-3"
     >
-      {/* Toolbar */}
-      <Card size="small" styles={{ body: { padding: '8px 12px' } }}>
-        <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-          <Space wrap>
-            <span>纸张：</span>
-            <Select<PrintPaperType>
+      {/* Studio Toolbar */}
+      <Card>
+        <CardContent className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-xs font-medium text-muted-foreground">
+              纸张
+            </span>
+            <SimpleSelect
               aria-label="纸张规格"
+              className="h-8 w-24 text-xs"
               value={paperType}
-              style={{ width: 100 }}
-              onChange={handlePaperTypeChange}
+              onValueChange={(val) =>
+                handlePaperTypeChange(normalizePaperType(val))
+              }
               options={[
                 { label: 'A4', value: 'A4' },
                 { label: 'A5', value: 'A5' },
                 { label: '自定义', value: 'Custom' },
               ]}
             />
+
             <Segmented<PrintOrientation>
+              size="sm"
               value={orientation}
               onChange={handleOrientationChange}
               options={[
@@ -635,272 +687,328 @@ export function PrintDesigner({
                 { label: '横向', value: 'landscape' },
               ]}
             />
-            <Space size={4}>
-              <InputNumber
+
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Input
+                type="number"
                 aria-label="纸张宽度"
-                size="small"
                 min={20}
                 max={1000}
                 value={paperWidth}
                 disabled={paperType !== 'Custom'}
-                onChange={(val) => handleCustomSizeChange(val, paperHeight)}
-                style={{ width: 78 }}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (!Number.isNaN(val) && val > 0) {
+                    handleCustomSizeChange(val, paperHeight);
+                  }
+                }}
+                className="h-8 w-20 px-2 text-xs tabular-nums"
               />
               <span>×</span>
-              <InputNumber
+              <Input
+                type="number"
                 aria-label="纸张高度"
-                size="small"
                 min={20}
                 max={1000}
                 value={paperHeight}
                 disabled={paperType !== 'Custom'}
-                onChange={(val) => handleCustomSizeChange(paperWidth, val)}
-                style={{ width: 78 }}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (!Number.isNaN(val) && val > 0) {
+                    handleCustomSizeChange(paperWidth, val);
+                  }
+                }}
+                className="h-8 w-20 px-2 text-xs tabular-nums"
               />
               <span>mm</span>
-            </Space>
-            <Space size={4}>
-              <Button
-                size="small"
-                aria-label="缩小"
-                icon={<ZoomOutOutlined />}
-                onClick={() => handleZoomChange(zoom - 0.1)}
-              />
-              <Select<number>
-                aria-label="缩放比例"
-                size="small"
-                value={zoom}
-                style={{ width: 84 }}
-                onChange={handleZoomChange}
-                options={ZOOM_OPTIONS}
-              />
-              <Button
-                size="small"
-                aria-label="放大"
-                icon={<ZoomInOutlined />}
-                onClick={() => handleZoomChange(zoom + 0.1)}
-              />
-            </Space>
-          </Space>
+            </div>
 
-          <Space wrap>
+            <Separator orientation="vertical" className="hidden h-5 sm:block" />
+
+            <div className="flex items-center gap-1">
+              <Button
+                variant="outline"
+                size="icon-sm"
+                aria-label="缩小"
+                onClick={() => handleZoomChange(zoom - 0.1)}
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </Button>
+              <SimpleSelect
+                aria-label="缩放比例"
+                className="h-8 w-[84px] text-xs tabular-nums"
+                value={String(zoom)}
+                onValueChange={(val) => handleZoomChange(Number(val) || 1)}
+                options={zoomOptions}
+              />
+              <Button
+                variant="outline"
+                size="icon-sm"
+                aria-label="放大"
+                onClick={() => handleZoomChange(zoom + 0.1)}
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             <Button
-              icon={<UploadOutlined />}
+              variant="outline"
+              size="sm"
               onClick={() => setImportModalOpen(true)}
             >
+              <Upload className="h-3.5 w-3.5" />
               导入 JSON
             </Button>
-            <Button icon={<DownloadOutlined />} onClick={handleExportJson}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExportJson}
+            >
+              <Download className="h-3.5 w-3.5" />
               导出 JSON
             </Button>
-            <Button icon={<EyeOutlined />} onClick={handlePreview}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handlePreview}
+            >
+              <Eye className="h-3.5 w-3.5" />
               预览
             </Button>
             <Button
-              type="primary"
-              icon={<SaveOutlined />}
-              loading={saving}
+              size="sm"
+              disabled={saving}
               onClick={() => void handleSave()}
             >
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
               保存
             </Button>
-          </Space>
-        </Space>
+          </div>
+        </CardContent>
       </Card>
 
-      {loadError && (
-        <Alert type="error" showIcon message={loadError} />
-      )}
+      {loadError ? (
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>{loadError}</AlertDescription>
+        </Alert>
+      ) : null}
 
-      {/* Main 3-Column Designer Area */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: '240px 1fr 280px',
-          gap: 12,
-          flex: 1,
-          minHeight: 540,
-        }}
-      >
+      {/* Main 3-Column Studio Area */}
+      <div className="grid min-h-[540px] flex-1 grid-cols-1 gap-3 lg:grid-cols-[260px_minmax(0,1fr)_300px]">
         {/* Left Palette */}
-        <Card
-          size="small"
-          title="组件与字段"
-          style={{ overflow: 'auto', maxHeight: '72vh' }}
-          styles={{ body: { padding: 12 } }}
-        >
-          <div ref={paletteRef}>
-            <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
-              基础元素
-            </Typography.Text>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
-                gap: 8,
-              }}
-            >
-              {BASIC_PALETTE_ELEMENTS.map((item) => {
-                const tidAttr = { tid: item.tid } as Record<string, string>;
-                return (
-                  <Button
-                    key={item.tid}
-                    size="small"
-                    className="ep-draggable-item"
-                    {...tidAttr}
-                    onClick={() => handleAddBasicElement(item)}
-                  >
-                    {item.label}
-                  </Button>
-                );
-              })}
-            </div>
-
-            {fieldsConfig.mainFields.length > 0 && (
-              <>
-                <Divider style={{ margin: '12px 0' }} />
-                <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
-                  主表字段
-                </Typography.Text>
-                <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                  {fieldsConfig.mainFields.map((field) => (
-                    <Button
-                      key={field.field}
-                      size="small"
-                      block
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                      }}
-                      onClick={() => handleAddMainField(field)}
-                    >
-                      <span>{field.text}</span>
-                      <Tag style={{ marginInlineEnd: 0 }}>{field.field}</Tag>
-                    </Button>
-                  ))}
-                </Space>
-              </>
-            )}
-
-            {fieldsConfig.detailTables.length > 0 && (
-              <>
-                <Divider style={{ margin: '12px 0' }} />
-                <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
-                  明细子表
-                </Typography.Text>
-                <Space direction="vertical" size={8} style={{ width: '100%' }}>
-                  {fieldsConfig.detailTables.map((table) => (
-                    <Card
-                      key={table.code}
-                      size="small"
-                      styles={{ body: { padding: 8 } }}
-                    >
-                      <Space
-                        direction="vertical"
-                        size={4}
-                        style={{ width: '100%' }}
+        <Card className="flex max-h-[74vh] flex-col overflow-hidden">
+          <CardHeader className="border-b border-border px-4 py-3">
+            <CardTitle className="text-sm">组件与字段</CardTitle>
+          </CardHeader>
+          <CardContent className="flex-1 overflow-y-auto p-3.5">
+            <div ref={paletteRef} className="space-y-4">
+              <div>
+                <p className="mb-2 text-xs font-semibold text-muted-foreground">
+                  基础元素
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  {BASIC_PALETTE_ELEMENTS.map((item) => {
+                    const Icon = item.icon;
+                    const tidAttr = { tid: item.tid } as Record<string, string>;
+                    return (
+                      <Button
+                        key={item.tid}
+                        variant="outline"
+                        size="sm"
+                        className="ep-draggable-item justify-start gap-1.5 px-2.5 font-normal"
+                        {...tidAttr}
+                        onClick={() => handleAddBasicElement(item)}
                       >
-                        <Space style={{ justifyContent: 'space-between', width: '100%' }}>
-                          <Typography.Text strong>{table.name}</Typography.Text>
-                          <Tag color="blue">{table.code}</Tag>
-                        </Space>
+                        <Icon className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>{item.label}</span>
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {fieldsConfig.mainFields.length > 0 ? (
+                <>
+                  <Separator />
+                  <div>
+                    <p className="mb-2 text-xs font-semibold text-muted-foreground">
+                      主表字段
+                    </p>
+                    <div className="space-y-1.5">
+                      {fieldsConfig.mainFields.map((field) => (
                         <Button
-                          size="small"
-                          type="dashed"
-                          block
-                          onClick={() => handleAddDetailTable(table)}
+                          key={field.field}
+                          variant="outline"
+                          size="sm"
+                          className="w-full justify-between px-2.5 font-normal"
+                          onClick={() => handleAddMainField(field)}
                         >
-                          插入明细表格
+                          <span className="truncate">{field.text}</span>
+                          <Badge
+                            variant="secondary"
+                            className="ml-2 max-w-[100px] truncate font-mono text-[10px]"
+                          >
+                            {field.field}
+                          </Badge>
                         </Button>
-                      </Space>
-                    </Card>
-                  ))}
-                </Space>
-              </>
-            )}
-          </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              ) : null}
+
+              {fieldsConfig.detailTables.length > 0 ? (
+                <>
+                  <Separator />
+                  <div>
+                    <p className="mb-2 text-xs font-semibold text-muted-foreground">
+                      明细子表
+                    </p>
+                    <div className="space-y-2">
+                      {fieldsConfig.detailTables.map((table) => (
+                        <div
+                          key={table.code}
+                          className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-xs font-medium text-foreground">
+                              {table.name}
+                            </span>
+                            <Badge variant="info" className="font-mono text-[10px]">
+                              {table.code}
+                            </Badge>
+                          </div>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="w-full border-dashed text-xs"
+                            onClick={() => handleAddDetailTable(table)}
+                          >
+                            插入明细表格
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </CardContent>
         </Card>
 
         {/* Center Canvas */}
-        <Card
-          size="small"
-          title="画布设计区"
-          style={{ overflow: 'auto', maxHeight: '72vh', background: '#fafafa' }}
-          styles={{ body: { padding: 16, minHeight: 500 } }}
-        >
-          <Spin spinning={loading}>
+        <Card className="flex max-h-[74vh] flex-col overflow-hidden">
+          <CardHeader className="flex-row items-center justify-between border-b border-border px-4 py-3">
+            <CardTitle className="text-sm">画布设计区</CardTitle>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {paperType === 'Custom' ? '自定义' : paperType} · {paperWidth}×
+              {paperHeight}mm · {Math.round(zoom * 100)}%
+            </span>
+          </CardHeader>
+          <CardContent className="relative flex-1 overflow-auto bg-muted/40 p-5">
+            {loading ? (
+              <div className="absolute inset-0 z-10 flex items-center justify-center bg-background/60 backdrop-blur-[1px]">
+                <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2.5 text-sm text-muted-foreground shadow-sm">
+                  <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                  <span>正在加载打印设计器...</span>
+                </div>
+              </div>
+            ) : null}
             <div
               ref={canvasRef}
               data-testid="hiprint-designer-canvas"
-              style={{ minHeight: 460 }}
+              className="min-h-[480px]"
             />
-          </Spin>
+          </CardContent>
         </Card>
 
         {/* Right Property Panel */}
-        <Card
-          size="small"
-          title="元素属性"
-          style={{ overflow: 'auto', maxHeight: '72vh' }}
-          styles={{ body: { padding: 12 } }}
-        >
-          <div
-            ref={settingRef}
-            id={settingContainerId}
-            data-testid="hiprint-designer-settings"
-          />
+        <Card className="flex max-h-[74vh] flex-col overflow-hidden">
+          <CardHeader className="border-b border-border px-4 py-3">
+            <CardTitle className="text-sm">元素属性</CardTitle>
+          </CardHeader>
+          <CardContent className="flex-1 overflow-y-auto p-3.5">
+            <div
+              ref={settingRef}
+              id={settingContainerId}
+              data-testid="hiprint-designer-settings"
+              className="text-xs"
+            />
+          </CardContent>
         </Card>
       </div>
 
-      {/* Import JSON Modal */}
-      <Modal
-        title="导入模板 JSON"
-        open={importModalOpen}
-        onCancel={() => setImportModalOpen(false)}
-        onOk={() => applyImportedJson(importJsonText)}
-        okText="导入"
-        cancelText="取消"
-        destroyOnHidden
-      >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json,application/json"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) {
-                  return;
-                }
-                const reader = new FileReader();
-                reader.onload = () => {
-                  if (typeof reader.result === 'string') {
-                    setImportJsonText(reader.result);
-                  }
-                };
-                reader.readAsText(file);
-              }}
-            />
-            <Button
-              icon={<UploadOutlined />}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              选择本地 JSON 文件
-            </Button>
-          </div>
-          <Input.TextArea
-            rows={10}
-            value={importJsonText}
-            onChange={(e) => setImportJsonText(e.target.value)}
-            placeholder='粘贴 hiprint 模板 JSON，例如 {"panels":[...]}'
-          />
-        </Space>
-      </Modal>
+      {/* Import JSON Dialog */}
+      <Dialog open={importModalOpen} onOpenChange={setImportModalOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>导入模板 JSON</DialogTitle>
+            <DialogDescription>
+              选择本地 JSON 文件或直接粘贴 hiprint 模板 JSON 内容。
+            </DialogDescription>
+          </DialogHeader>
 
-      {/* Built-in Preview Modal (when onPreview prop is not provided) */}
+          <div className="space-y-3">
+            <div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) {
+                    return;
+                  }
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    if (typeof reader.result === 'string') {
+                      setImportJsonText(reader.result);
+                    }
+                  };
+                  reader.readAsText(file);
+                }}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                选择本地 JSON 文件
+              </Button>
+            </div>
+            <Textarea
+              rows={10}
+              value={importJsonText}
+              onChange={(e) => setImportJsonText(e.target.value)}
+              placeholder='粘贴 hiprint 模板 JSON，例如 {"panels":[...]}'
+              className="font-mono text-xs"
+            />
+          </div>
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setImportModalOpen(false)}
+            >
+              取消
+            </Button>
+            <Button onClick={() => applyImportedJson(importJsonText)}>
+              导入
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Built-in Preview Dialog (when onPreview prop is not provided) */}
       <PrintPreviewModal
         open={previewOpen}
         template={

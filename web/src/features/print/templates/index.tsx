@@ -1,33 +1,44 @@
-import { useRef, useState } from 'react';
-import {
-  BgColorsOutlined,
-  DeleteOutlined,
-  DownloadOutlined,
-  EditOutlined,
-  EyeOutlined,
-  PlusOutlined,
-  UploadOutlined,
-} from '@ant-design/icons';
-import {
-  ProTable,
-  type ActionType,
-  type ProColumns,
-} from '@ant-design/pro-components';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  App,
-  Button,
-  Drawer,
-  Form,
-  Input,
-  InputNumber,
-  Modal,
-  Popconfirm,
-  Select,
-  Space,
-  Tag,
-} from 'antd';
+  Copy,
+  Download,
+  Eye,
+  Loader2,
+  Paintbrush,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { Auth } from '@/components/Auth';
+import { DataTable, type ColumnDef } from '@/components/data-table/DataTable';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/ui/page-header';
+import { SimpleSelect } from '@/components/ui/select';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
+import { Textarea } from '@/components/ui/textarea';
 import { lowcodeFormsApi, type LowCodeFormDto } from '@/features/lowcode/forms/api';
 import { printTemplatesApi } from '../api';
 import {
@@ -57,12 +68,26 @@ interface TemplateFormValues {
   orientation: PrintOrientation;
   width: number;
   height: number;
-  lowCodeFormId?: string | null;
+  lowCodeFormId?: string;
   status: number;
-  fieldsJson?: string;
-  sampleDataJson?: string;
-  templateJson?: string;
+  fieldsJson: string;
+  sampleDataJson: string;
+  templateJson: string;
 }
+
+const DEFAULT_FORM_VALUES: TemplateFormValues = {
+  code: '',
+  name: '',
+  paperType: 'A4',
+  orientation: 'portrait',
+  width: PAPER_PRESETS.A4.width,
+  height: PAPER_PRESETS.A4.height,
+  lowCodeFormId: undefined,
+  status: 1,
+  fieldsJson: '',
+  sampleDataJson: '',
+  templateJson: '',
+};
 
 function parseSampleData(
   sampleDataJson: string | null | undefined,
@@ -101,13 +126,19 @@ function computeSize(
 }
 
 export default function PrintTemplatesPage() {
-  const { message } = App.useApp();
   const queryClient = useQueryClient();
-  const actionRef = useRef<ActionType | undefined>(undefined);
-  const [form] = Form.useForm<TemplateFormValues>();
+
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [draftKeyword, setDraftKeyword] = useState('');
+  const [draftStatus, setDraftStatus] = useState('');
+  const [appliedKeyword, setAppliedKeyword] = useState('');
+  const [appliedStatus, setAppliedStatus] = useState<number | undefined>(undefined);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<PrintTemplateDto | null>(null);
+  const [formValues, setFormValues] = useState<TemplateFormValues>(DEFAULT_FORM_VALUES);
+  const [formErrors, setFormErrors] = useState<Partial<Record<keyof TemplateFormValues, string>>>({});
   const [loadingFormFields, setLoadingFormFields] = useState(false);
 
   const [designerOpen, setDesignerOpen] = useState(false);
@@ -125,6 +156,19 @@ export default function PrintTemplatesPage() {
   const [importText, setImportText] = useState('');
   const [importName, setImportName] = useState('');
   const [importCode, setImportCode] = useState('');
+
+  const [deletingTemplate, setDeletingTemplate] = useState<PrintTemplateDto | null>(null);
+
+  const templatesQuery = useQuery({
+    queryKey: ['print-templates', page, pageSize, appliedKeyword, appliedStatus],
+    queryFn: () =>
+      printTemplatesApi.page({
+        page,
+        pageSize,
+        keyword: appliedKeyword || undefined,
+        status: appliedStatus,
+      }),
+  });
 
   const formsQuery = useQuery({
     queryKey: ['lowcode-forms', 'all'],
@@ -148,7 +192,7 @@ export default function PrintTemplatesPage() {
         height: values.height,
         orientation: values.orientation,
         templateJson:
-          values.templateJson?.trim() ||
+          values.templateJson.trim() ||
           editingTemplate?.templateJson ||
           JSON.stringify(
             createDefaultHiprintTemplate(
@@ -157,8 +201,8 @@ export default function PrintTemplatesPage() {
               values.height,
             ),
           ),
-        sampleDataJson: values.sampleDataJson?.trim() || null,
-        fieldsJson: values.fieldsJson?.trim() || null,
+        sampleDataJson: values.sampleDataJson.trim() || null,
+        fieldsJson: values.fieldsJson.trim() || null,
         lowCodeFormId: values.lowCodeFormId || null,
         status: values.status,
       };
@@ -169,12 +213,12 @@ export default function PrintTemplatesPage() {
       return printTemplatesApi.create(payload);
     },
     onSuccess: async () => {
-      message.success(editingTemplate ? '打印模板更新成功' : '打印模板创建成功');
+      toast.success(editingTemplate ? '打印模板更新成功' : '打印模板创建成功');
       setModalOpen(false);
       setEditingTemplate(null);
-      form.resetFields();
+      setFormValues(DEFAULT_FORM_VALUES);
+      setFormErrors({});
       await queryClient.invalidateQueries({ queryKey: ['print-templates'] });
-      actionRef.current?.reload();
     },
   });
 
@@ -201,35 +245,24 @@ export default function PrintTemplatesPage() {
       if (updated) {
         setDesigningTemplate(updated);
       }
-      message.success('模板设计保存成功');
+      toast.success('模板设计保存成功');
       await queryClient.invalidateQueries({ queryKey: ['print-templates'] });
-      actionRef.current?.reload();
     },
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => printTemplatesApi.remove(id),
     onSuccess: async () => {
-      message.success('打印模板删除成功');
+      toast.success('打印模板删除成功');
+      setDeletingTemplate(null);
       await queryClient.invalidateQueries({ queryKey: ['print-templates'] });
-      actionRef.current?.reload();
     },
   });
 
   const openCreateModal = () => {
     setEditingTemplate(null);
-    form.setFieldsValue({
-      code: '',
-      name: '',
-      paperType: 'A4',
-      orientation: 'portrait',
-      width: PAPER_PRESETS.A4.width,
-      height: PAPER_PRESETS.A4.height,
-      lowCodeFormId: undefined,
-      status: 1,
-      fieldsJson: '',
-      sampleDataJson: '',
-    });
+    setFormValues({ ...DEFAULT_FORM_VALUES });
+    setFormErrors({});
     setModalOpen(true);
   };
 
@@ -237,7 +270,7 @@ export default function PrintTemplatesPage() {
     try {
       const detail = await printTemplatesApi.get(record.id);
       setEditingTemplate(detail);
-      form.setFieldsValue({
+      setFormValues({
         code: detail.code,
         name: detail.name,
         paperType:
@@ -252,8 +285,9 @@ export default function PrintTemplatesPage() {
         status: detail.status,
         fieldsJson: detail.fieldsJson ?? '',
         sampleDataJson: detail.sampleDataJson ?? '',
-        templateJson: detail.templateJson,
+        templateJson: detail.templateJson ?? '',
       });
+      setFormErrors({});
       setModalOpen(true);
     } catch {
       // Handled by http interceptor
@@ -261,6 +295,7 @@ export default function PrintTemplatesPage() {
   };
 
   const handleFormSelectChange = async (formId?: string) => {
+    setFormValues((prev) => ({ ...prev, lowCodeFormId: formId || undefined }));
     if (!formId) {
       return;
     }
@@ -272,16 +307,44 @@ export default function PrintTemplatesPage() {
         detailTables: fields.detailTables,
       };
       const sampleData = buildSampleDataFromFields(fieldsConfig, fields);
-      form.setFieldsValue({
+      setFormValues((prev) => ({
+        ...prev,
+        lowCodeFormId: formId,
         fieldsJson: JSON.stringify(fieldsConfig, null, 2),
         sampleDataJson: JSON.stringify(sampleData, null, 2),
-      });
-      message.success(`已从表单「${fields.formName}」同步字段清单`);
+      }));
+      toast.success(`已从表单「${fields.formName}」同步字段清单`);
     } catch {
       // Handled by http interceptor
     } finally {
       setLoadingFormFields(false);
     }
+  };
+
+  const handleSubmitForm = async () => {
+    const errors: Partial<Record<keyof TemplateFormValues, string>> = {};
+    if (!formValues.name.trim()) {
+      errors.name = '请输入模板名称';
+    }
+    if (!formValues.code.trim()) {
+      errors.code = '请输入模板编码';
+    } else if (!/^[a-zA-Z][a-zA-Z0-9_-]{1,49}$/.test(formValues.code.trim())) {
+      errors.code = '编码以字母开头，仅含字母、数字、下划线或短横线';
+    }
+    if (!formValues.width || formValues.width < 20 || formValues.width > 1000) {
+      errors.width = '宽度需在 20~1000mm 之间';
+    }
+    if (!formValues.height || formValues.height < 20 || formValues.height > 1000) {
+      errors.height = '高度需在 20~1000mm 之间';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setFormErrors(errors);
+      return;
+    }
+
+    setFormErrors({});
+    await saveMutation.mutateAsync(formValues);
   };
 
   const openDesignerDrawer = async (record: PrintTemplateDto) => {
@@ -332,7 +395,9 @@ export default function PrintTemplatesPage() {
       record.height || 297,
     );
     const formatted = JSON.stringify(parsed, null, 2);
-    const blob = new Blob([formatted], { type: 'application/json;charset=utf-8' });
+    const blob = new Blob([formatted], {
+      type: 'application/json;charset=utf-8',
+    });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -341,14 +406,23 @@ export default function PrintTemplatesPage() {
     anchor.click();
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
-    message.success(`已导出模板 ${record.code}.json`);
+    toast.success(`已导出模板 ${record.code}.json`);
+  };
+
+  const handleCopyCode = async (code: string) => {
+    try {
+      await navigator.clipboard?.writeText(code);
+      toast.success(`已复制模板编码 ${code}`);
+    } catch {
+      toast.info(`模板编码：${code}`);
+    }
   };
 
   const handleCreateFromImport = async () => {
     const code = importCode.trim();
     const name = importName.trim();
     if (!code || !name) {
-      message.warning('请输入模板编码和名称');
+      toast.warning('请输入模板编码和名称');
       return;
     }
     try {
@@ -377,406 +451,622 @@ export default function PrintTemplatesPage() {
         status: 1,
       });
 
-      message.success('模板 JSON 导入并创建成功');
+      toast.success('模板 JSON 导入并创建成功');
       setImportModalOpen(false);
       setImportText('');
       setImportCode('');
       setImportName('');
       await queryClient.invalidateQueries({ queryKey: ['print-templates'] });
-      actionRef.current?.reload();
     } catch {
-      message.error('模板 JSON 格式无效');
+      toast.error('模板 JSON 格式无效');
     }
   };
 
-  const columns: ProColumns<PrintTemplateDto>[] = [
-    {
-      title: '模板名称',
-      dataIndex: 'name',
-      ellipsis: true,
-    },
-    {
-      title: '模板编码',
-      dataIndex: 'code',
-      copyable: true,
-      width: 170,
-    },
-    {
-      title: '纸张规格',
-      dataIndex: 'paperType',
-      search: false,
-      width: 190,
-      render: (_, record) => (
-        <Space size={4}>
-          <Tag>{record.paperType || 'A4'}</Tag>
-          <span>
-            {record.width}×{record.height}mm (
-            {record.orientation === 'landscape' ? '横向' : '纵向'})
-          </span>
-        </Space>
-      ),
-    },
-    {
-      title: '关联表单',
-      dataIndex: 'lowCodeFormName',
-      search: false,
-      width: 160,
-      render: (_, record) =>
-        record.lowCodeFormName ? (
-          <Tag color="blue">{record.lowCodeFormName}</Tag>
-        ) : (
-          '-'
+  const handleSearch = () => {
+    setPage(1);
+    setAppliedKeyword(draftKeyword.trim());
+    setAppliedStatus(draftStatus === '' ? undefined : Number(draftStatus));
+  };
+
+  const handleResetSearch = () => {
+    setDraftKeyword('');
+    setDraftStatus('');
+    setAppliedKeyword('');
+    setAppliedStatus(undefined);
+    setPage(1);
+  };
+
+  const columns = useMemo<ColumnDef<PrintTemplateDto>[]>(
+    () => [
+      {
+        accessorKey: 'name',
+        header: '模板名称',
+        cell: ({ row }) => (
+          <span className="font-medium text-foreground">{row.original.name}</span>
         ),
-    },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      width: 100,
-      valueType: 'select',
-      valueEnum: {
-        1: { text: '启用', status: 'Success' },
-        0: { text: '禁用', status: 'Default' },
       },
-      render: (_, record) =>
-        record.status === 1 ? (
-          <Tag color="success">启用</Tag>
-        ) : (
-          <Tag color="default">禁用</Tag>
+      {
+        accessorKey: 'code',
+        header: '模板编码',
+        size: 180,
+        cell: ({ row }) => (
+          <div className="inline-flex items-center gap-1.5">
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
+              {row.original.code}
+            </code>
+            <button
+              type="button"
+              aria-label={`复制编码 ${row.original.code}`}
+              onClick={() => void handleCopyCode(row.original.code)}
+              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+            >
+              <Copy className="h-3 w-3" />
+            </button>
+          </div>
         ),
-    },
-    {
-      title: '更新时间',
-      dataIndex: 'updatedAt',
-      search: false,
-      width: 180,
-      render: (_, record) => record.updatedAt || record.createdAt || '-',
-    },
-    {
-      title: '操作',
-      valueType: 'option',
-      width: 280,
-      render: (_, record) => (
-        <Space size={4}>
-          <Auth code="print:template:edit">
-            <Button
-              type="link"
-              size="small"
-              icon={<BgColorsOutlined />}
-              onClick={() => void openDesignerDrawer(record)}
-            >
-              设计
-            </Button>
-          </Auth>
-          <Button
-            type="link"
-            size="small"
-            icon={<EyeOutlined />}
-            onClick={() => void openPreview(record)}
-          >
-            预览
-          </Button>
-          <Auth code="print:template:edit">
-            <Button
-              type="link"
-              size="small"
-              icon={<EditOutlined />}
-              onClick={() => void openEditModal(record)}
-            >
-              编辑
-            </Button>
-          </Auth>
-          <Button
-            type="link"
-            size="small"
-            icon={<DownloadOutlined />}
-            onClick={() => handleExportRowJson(record)}
-          >
-            导出
-          </Button>
-          <Auth code="print:template:delete">
-            <Popconfirm
-              title={`确认删除打印模板“${record.name}”吗？`}
-              onConfirm={() => deleteMutation.mutateAsync(record.id)}
-              okText="确认"
-              cancelText="取消"
-            >
+      },
+      {
+        accessorKey: 'paperType',
+        header: '纸张规格',
+        size: 200,
+        cell: ({ row }) => {
+          const record = row.original;
+          return (
+            <div className="flex items-center gap-1.5 text-xs">
+              <Badge variant="outline">{record.paperType || 'A4'}</Badge>
+              <span className="text-muted-foreground tabular-nums">
+                {record.width}×{record.height}mm (
+                {record.orientation === 'landscape' ? '横向' : '纵向'})
+              </span>
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: 'lowCodeFormName',
+        header: '关联表单',
+        size: 160,
+        cell: ({ row }) =>
+          row.original.lowCodeFormName ? (
+            <Badge variant="info">{row.original.lowCodeFormName}</Badge>
+          ) : (
+            <span className="text-muted-foreground">-</span>
+          ),
+      },
+      {
+        accessorKey: 'status',
+        header: '状态',
+        size: 96,
+        cell: ({ row }) =>
+          row.original.status === 1 ? (
+            <Badge variant="success">启用</Badge>
+          ) : (
+            <Badge variant="secondary">禁用</Badge>
+          ),
+      },
+      {
+        accessorKey: 'updatedAt',
+        header: '更新时间',
+        size: 175,
+        cell: ({ row }) => (
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {row.original.updatedAt || row.original.createdAt || '-'}
+          </span>
+        ),
+      },
+      {
+        id: 'actions',
+        header: '操作',
+        size: 290,
+        enableHiding: false,
+        cell: ({ row }) => {
+          const record = row.original;
+          return (
+            <div className="flex items-center gap-1">
+              <Auth code="print:template:edit">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs text-primary hover:text-primary"
+                  onClick={() => void openDesignerDrawer(record)}
+                >
+                  <Paintbrush className="h-3.5 w-3.5" />
+                  设计
+                </Button>
+              </Auth>
               <Button
-                type="link"
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => void openPreview(record)}
               >
-                删除
+                <Eye className="h-3.5 w-3.5" />
+                预览
               </Button>
-            </Popconfirm>
-          </Auth>
-        </Space>
-      ),
-    },
-  ];
+              <Auth code="print:template:edit">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => void openEditModal(record)}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  编辑
+                </Button>
+              </Auth>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => handleExportRowJson(record)}
+              >
+                <Download className="h-3.5 w-3.5" />
+                导出
+              </Button>
+              <Auth code="print:template:delete">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  onClick={() => setDeletingTemplate(record)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  删除
+                </Button>
+              </Auth>
+            </div>
+          );
+        },
+      },
+    ],
+    [],
+  );
 
   return (
-    <>
-      <ProTable<PrintTemplateDto, { keyword?: string; status?: number }>
-        headerTitle="打印模板管理"
-        rowKey="id"
-        actionRef={actionRef}
-        columns={columns}
-        search={{ labelWidth: 'auto' }}
-        request={async (params) => {
-          const rawParams = params as Record<string, unknown>;
-          const keyword =
-            (rawParams.name as string | undefined) ??
-            (rawParams.code as string | undefined) ??
-            params.keyword;
-          const result = await printTemplatesApi.page({
-            page: params.current ?? 1,
-            pageSize: params.pageSize ?? 10,
-            keyword:
-              typeof keyword === 'string' && keyword.trim()
-                ? keyword.trim()
-                : undefined,
-            status:
-              params.status !== undefined ? Number(params.status) : undefined,
-          });
-          return {
-            data: result.items,
-            total: result.total,
-            success: true,
-          };
-        }}
-        toolBarRender={() => [
-          <Auth key="import" code="print:template:add">
-            <Button
-              icon={<UploadOutlined />}
-              onClick={() => setImportModalOpen(true)}
-            >
-              导入 JSON
-            </Button>
-          </Auth>,
-          <Auth key="add" code="print:template:add">
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={openCreateModal}
-            >
-              新增模板
-            </Button>
-          </Auth>,
-        ]}
+    <div className="space-y-4">
+      <PageHeader
+        title="打印模板管理"
+        subtitle="设计可视化套打模板，绑定低代码表单字段并支持批量预览与 PDF 导出"
+        actions={
+          <>
+            <Auth code="print:template:add">
+              <Button
+                variant="outline"
+                onClick={() => setImportModalOpen(true)}
+              >
+                <Upload className="h-4 w-4" />
+                导入 JSON
+              </Button>
+            </Auth>
+            <Auth code="print:template:add">
+              <Button onClick={openCreateModal}>
+                <Plus className="h-4 w-4" />
+                新增模板
+              </Button>
+            </Auth>
+          </>
+        }
       />
 
-      {/* Create / Edit Modal */}
-      <Modal
-        title={editingTemplate ? '编辑打印模板' : '新增打印模板'}
-        open={modalOpen}
-        width={680}
-        destroyOnHidden
-        confirmLoading={saveMutation.isPending}
-        onCancel={() => {
-          setModalOpen(false);
-          setEditingTemplate(null);
+      <DataTable<PrintTemplateDto>
+        data={templatesQuery.data?.items ?? []}
+        columns={columns}
+        loading={templatesQuery.isLoading || templatesQuery.isFetching}
+        page={page}
+        pageSize={pageSize}
+        total={templatesQuery.data?.total ?? 0}
+        onPageChange={(nextPage, nextPageSize) => {
+          setPage(nextPage);
+          setPageSize(nextPageSize);
         }}
-        onOk={() => {
-          void form.validateFields().then((values) => saveMutation.mutateAsync(values));
-        }}
-      >
-        <Form<TemplateFormValues>
-          form={form}
-          layout="vertical"
-          initialValues={{
-            paperType: 'A4',
-            orientation: 'portrait',
-            width: PAPER_PRESETS.A4.width,
-            height: PAPER_PRESETS.A4.height,
-            status: 1,
-          }}
-        >
-          <Space style={{ display: 'flex' }} align="start">
-            <Form.Item
-              name="name"
-              label="模板名称"
-              rules={[{ required: true, message: '请输入模板名称' }]}
-              style={{ flex: 1, minWidth: 280 }}
-            >
-              <Input placeholder="例如：采购订单打印模板" />
-            </Form.Item>
-            <Form.Item
-              name="code"
-              label="模板编码"
-              rules={[
-                { required: true, message: '请输入模板编码' },
-                {
-                  pattern: /^[a-zA-Z][a-zA-Z0-9_-]{1,49}$/,
-                  message: '编码以字母开头，仅含字母、数字、下划线或短横线',
-                },
-              ]}
-              style={{ flex: 1, minWidth: 280 }}
-            >
-              <Input
-                placeholder="例如：purchase_order_print"
-                disabled={Boolean(editingTemplate)}
-              />
-            </Form.Item>
-          </Space>
-
-          <Form.Item name="lowCodeFormId" label="关联低代码表单（自动同步字段）">
-            <Select
+        searchSlot={
+          <>
+            <Input
+              aria-label="模板关键字"
+              placeholder="搜索模板名称或编码..."
+              value={draftKeyword}
+              onChange={(e) => setDraftKeyword(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  handleSearch();
+                }
+              }}
+              className="h-8 w-56 text-xs"
+            />
+            <SimpleSelect
+              aria-label="模板状态筛选"
+              className="h-8 w-32 text-xs"
+              value={draftStatus}
+              onValueChange={setDraftStatus}
               allowClear
-              showSearch
-              loading={formsQuery.isLoading || loadingFormFields}
-              placeholder="可选：绑定已发布的低代码表单"
-              optionFilterProp="label"
-              onChange={(val) => void handleFormSelectChange(val)}
-              options={selectableForms.map((item) => ({
-                label: `${item.name} (${item.code})`,
-                value: item.id,
-              }))}
+              clearLabel="全部状态"
+              options={[
+                { label: '启用', value: '1' },
+                { label: '禁用', value: '0' },
+              ]}
             />
-          </Form.Item>
-
-          <Space wrap style={{ width: '100%' }}>
-            <Form.Item name="paperType" label="纸张类型">
-              <Select<PrintPaperType>
-                style={{ width: 120 }}
-                onChange={(nextPaper) => {
-                  const orientation = form.getFieldValue('orientation') || 'portrait';
-                  const size = computeSize(
-                    nextPaper,
-                    orientation,
-                    form.getFieldValue('width'),
-                    form.getFieldValue('height'),
-                  );
-                  form.setFieldsValue(size);
-                }}
-                options={[
-                  { label: 'A4', value: 'A4' },
-                  { label: 'A5', value: 'A5' },
-                  { label: '自定义', value: 'Custom' },
-                ]}
-              />
-            </Form.Item>
-            <Form.Item name="orientation" label="方向">
-              <Select<PrintOrientation>
-                style={{ width: 110 }}
-                onChange={(nextOrientation) => {
-                  const paper = form.getFieldValue('paperType') || 'A4';
-                  const size = computeSize(
-                    paper,
-                    nextOrientation,
-                    form.getFieldValue('width'),
-                    form.getFieldValue('height'),
-                  );
-                  form.setFieldsValue(size);
-                }}
-                options={[
-                  { label: '纵向', value: 'portrait' },
-                  { label: '横向', value: 'landscape' },
-                ]}
-              />
-            </Form.Item>
-            <Form.Item
-              name="width"
-              label="宽 (mm)"
-              rules={[{ required: true, message: '请输入宽度' }]}
-            >
-              <InputNumber min={20} max={1000} style={{ width: 110 }} />
-            </Form.Item>
-            <Form.Item
-              name="height"
-              label="高 (mm)"
-              rules={[{ required: true, message: '请输入高度' }]}
-            >
-              <InputNumber min={20} max={1000} style={{ width: 110 }} />
-            </Form.Item>
-            <Form.Item name="status" label="状态">
-              <Select
-                style={{ width: 100 }}
-                options={[
-                  { label: '启用', value: 1 },
-                  { label: '禁用', value: 0 },
-                ]}
-              />
-            </Form.Item>
-          </Space>
-
-          <Form.Item name="fieldsJson" label="可选字段清单 (FieldsJson)">
-            <Input.TextArea
-              rows={4}
-              placeholder='{"mainFields":[{"field":"order_no","text":"采购单号"}],"detailTables":[]}'
-            />
-          </Form.Item>
-
-          <Form.Item name="sampleDataJson" label="示例数据 (SampleDataJson)">
-            <Input.TextArea
-              rows={4}
-              placeholder='{"order_no":"PO-2026-001","items":[]}'
-            />
-          </Form.Item>
-        </Form>
-      </Modal>
-
-      {/* Import Template JSON Modal */}
-      <Modal
-        title="从 JSON 导入打印模板"
-        open={importModalOpen}
-        onCancel={() => setImportModalOpen(false)}
-        onOk={() => void handleCreateFromImport()}
-        okText="创建模板"
-        cancelText="取消"
-        destroyOnHidden
-      >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <Input
-            placeholder="模板名称"
-            value={importName}
-            onChange={(e) => setImportName(e.target.value)}
-          />
-          <Input
-            placeholder="模板编码（如 po_import_tpl）"
-            value={importCode}
-            onChange={(e) => setImportCode(e.target.value)}
-          />
-          <Input.TextArea
-            rows={8}
-            placeholder='粘贴模板 JSON，例如 {"panels":[...]}'
-            value={importText}
-            onChange={(e) => setImportText(e.target.value)}
-          />
-        </Space>
-      </Modal>
-
-      {/* Design Drawer */}
-      <Drawer
-        title={
-          designingTemplate
-            ? `设计打印模板：${designingTemplate.name} (${designingTemplate.code})`
-            : '打印模板设计'
+            <Button size="sm" variant="secondary" onClick={handleSearch}>
+              <Search className="h-3.5 w-3.5" />
+              查询
+            </Button>
+            <Button size="sm" variant="ghost" onClick={handleResetSearch}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              重置
+            </Button>
+          </>
         }
-        open={designerOpen}
-        width="100%"
-        destroyOnHidden
-        onClose={() => {
-          setDesignerOpen(false);
-          setDesigningTemplate(null);
-          setDesigningFormFields(null);
-        }}
-        styles={{ body: { padding: 16 } }}
-      >
-        {designingTemplate && (
-          <PrintDesigner
-            key={designingTemplate.id}
-            template={designingTemplate}
-            formFields={designingFormFields}
-            saving={designerSaveMutation.isPending}
-            onSave={async (payload) => {
-              await designerSaveMutation.mutateAsync(payload);
-            }}
-          />
-        )}
-      </Drawer>
+      />
 
-      {/* Preview Modal */}
+      {/* Create / Edit Dialog */}
+      <Dialog
+        open={modalOpen}
+        onOpenChange={(next) => {
+          setModalOpen(next);
+          if (!next) {
+            setEditingTemplate(null);
+            setFormErrors({});
+          }
+        }}
+      >
+        <DialogContent className="max-h-[90vh] w-[95vw] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              {editingTemplate ? '编辑打印模板' : '新增打印模板'}
+            </DialogTitle>
+            <DialogDescription>
+              配置纸张规格与关联低代码表单字段，保存后可进入可视化设计器排版。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="tpl-name">
+                  模板名称 <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  id="tpl-name"
+                  placeholder="例如：采购订单打印模板"
+                  value={formValues.name}
+                  onChange={(e) =>
+                    setFormValues((prev) => ({ ...prev, name: e.target.value }))
+                  }
+                />
+                {formErrors.name ? (
+                  <p className="text-xs text-destructive">{formErrors.name}</p>
+                ) : null}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="tpl-code">
+                  模板编码 <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  id="tpl-code"
+                  placeholder="例如：purchase_order_print"
+                  disabled={Boolean(editingTemplate)}
+                  value={formValues.code}
+                  onChange={(e) =>
+                    setFormValues((prev) => ({ ...prev, code: e.target.value }))
+                  }
+                />
+                {formErrors.code ? (
+                  <p className="text-xs text-destructive">{formErrors.code}</p>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="tpl-lowcode-form">
+                关联低代码表单（自动同步字段）
+              </Label>
+              <SimpleSelect
+                id="tpl-lowcode-form"
+                aria-label="关联低代码表单（自动同步字段）"
+                allowClear
+                clearLabel="不关联表单"
+                disabled={formsQuery.isLoading || loadingFormFields}
+                placeholder="可选：绑定已发布的低代码表单"
+                value={formValues.lowCodeFormId ?? ''}
+                onValueChange={(val) => void handleFormSelectChange(val)}
+                options={selectableForms.map((item) => ({
+                  label: `${item.name} (${item.code})`,
+                  value: item.id,
+                }))}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div className="space-y-1.5">
+                <Label htmlFor="tpl-paper">纸张类型</Label>
+                <SimpleSelect
+                  id="tpl-paper"
+                  aria-label="纸张类型"
+                  value={formValues.paperType}
+                  onValueChange={(nextPaper) => {
+                    const paper = (
+                      nextPaper === 'A5' || nextPaper === 'Custom'
+                        ? nextPaper
+                        : 'A4'
+                    ) as PrintPaperType;
+                    const size = computeSize(
+                      paper,
+                      formValues.orientation,
+                      formValues.width,
+                      formValues.height,
+                    );
+                    setFormValues((prev) => ({
+                      ...prev,
+                      paperType: paper,
+                      ...size,
+                    }));
+                  }}
+                  options={[
+                    { label: 'A4', value: 'A4' },
+                    { label: 'A5', value: 'A5' },
+                    { label: '自定义', value: 'Custom' },
+                  ]}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="tpl-orientation">方向</Label>
+                <SimpleSelect
+                  id="tpl-orientation"
+                  aria-label="方向"
+                  value={formValues.orientation}
+                  onValueChange={(nextOrientation) => {
+                    const orientation = (
+                      nextOrientation === 'landscape' ? 'landscape' : 'portrait'
+                    ) as PrintOrientation;
+                    const size = computeSize(
+                      formValues.paperType,
+                      orientation,
+                      formValues.width,
+                      formValues.height,
+                    );
+                    setFormValues((prev) => ({
+                      ...prev,
+                      orientation,
+                      ...size,
+                    }));
+                  }}
+                  options={[
+                    { label: '纵向', value: 'portrait' },
+                    { label: '横向', value: 'landscape' },
+                  ]}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="tpl-width">宽 (mm)</Label>
+                <Input
+                  id="tpl-width"
+                  type="number"
+                  min={20}
+                  max={1000}
+                  value={formValues.width}
+                  onChange={(e) =>
+                    setFormValues((prev) => ({
+                      ...prev,
+                      width: Number(e.target.value) || 0,
+                    }))
+                  }
+                />
+                {formErrors.width ? (
+                  <p className="text-xs text-destructive">{formErrors.width}</p>
+                ) : null}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="tpl-height">高 (mm)</Label>
+                <Input
+                  id="tpl-height"
+                  type="number"
+                  min={20}
+                  max={1000}
+                  value={formValues.height}
+                  onChange={(e) =>
+                    setFormValues((prev) => ({
+                      ...prev,
+                      height: Number(e.target.value) || 0,
+                    }))
+                  }
+                />
+                {formErrors.height ? (
+                  <p className="text-xs text-destructive">{formErrors.height}</p>
+                ) : null}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="tpl-status">状态</Label>
+                <SimpleSelect
+                  id="tpl-status"
+                  aria-label="模板状态"
+                  value={String(formValues.status)}
+                  onValueChange={(val) =>
+                    setFormValues((prev) => ({
+                      ...prev,
+                      status: Number(val),
+                    }))
+                  }
+                  options={[
+                    { label: '启用', value: '1' },
+                    { label: '禁用', value: '0' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="tpl-fields-json">可选字段清单 (FieldsJson)</Label>
+              <Textarea
+                id="tpl-fields-json"
+                rows={4}
+                value={formValues.fieldsJson}
+                onChange={(e) =>
+                  setFormValues((prev) => ({
+                    ...prev,
+                    fieldsJson: e.target.value,
+                  }))
+                }
+                placeholder='{"mainFields":[{"field":"order_no","text":"采购单号"}],"detailTables":[]}'
+                className="font-mono text-xs"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="tpl-sample-json">示例数据 (SampleDataJson)</Label>
+              <Textarea
+                id="tpl-sample-json"
+                rows={4}
+                value={formValues.sampleDataJson}
+                onChange={(e) =>
+                  setFormValues((prev) => ({
+                    ...prev,
+                    sampleDataJson: e.target.value,
+                  }))
+                }
+                placeholder='{"order_no":"PO-2026-001","items":[]}'
+                className="font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setModalOpen(false);
+                setEditingTemplate(null);
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              disabled={saveMutation.isPending}
+              onClick={() => void handleSubmitForm()}
+            >
+              {saveMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : null}
+              确定
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Import Template JSON Dialog */}
+      <Dialog open={importModalOpen} onOpenChange={setImportModalOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>从 JSON 导入打印模板</DialogTitle>
+            <DialogDescription>
+              填写模板基础信息并粘贴导出的 hiprint JSON，自动识别纸张规格。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3">
+            <Input
+              placeholder="模板名称"
+              value={importName}
+              onChange={(e) => setImportName(e.target.value)}
+            />
+            <Input
+              placeholder="模板编码（如 po_import_tpl）"
+              value={importCode}
+              onChange={(e) => setImportCode(e.target.value)}
+            />
+            <Textarea
+              rows={8}
+              placeholder='粘贴模板 JSON，例如 {"panels":[...]}'
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+              className="font-mono text-xs"
+            />
+          </div>
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setImportModalOpen(false)}
+            >
+              取消
+            </Button>
+            <Button onClick={() => void handleCreateFromImport()}>
+              创建模板
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Full-screen Design Sheet */}
+      <Sheet
+        open={designerOpen}
+        onOpenChange={(next) => {
+          setDesignerOpen(next);
+          if (!next) {
+            setDesigningTemplate(null);
+            setDesigningFormFields(null);
+          }
+        }}
+      >
+        <SheetContent
+          side="right"
+          className="flex h-screen w-screen max-w-none flex-col gap-0 p-0 sm:max-w-none"
+        >
+          <SheetHeader className="border-b border-border px-6 py-4">
+            <SheetTitle>
+              {designingTemplate
+                ? `设计打印模板：${designingTemplate.name} (${designingTemplate.code})`
+                : '打印模板设计'}
+            </SheetTitle>
+            <SheetDescription className="sr-only">
+              可视化拖拽设计打印模板与字段绑定
+            </SheetDescription>
+          </SheetHeader>
+          <div className="flex-1 overflow-auto p-4">
+            {designingTemplate ? (
+              <PrintDesigner
+                key={designingTemplate.id}
+                template={designingTemplate}
+                formFields={designingFormFields}
+                saving={designerSaveMutation.isPending}
+                onSave={async (payload) => {
+                  await designerSaveMutation.mutateAsync(payload);
+                }}
+              />
+            ) : null}
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      {/* Delete Confirmation */}
+      <ConfirmDialog
+        open={Boolean(deletingTemplate)}
+        onOpenChange={(next) => {
+          if (!next) {
+            setDeletingTemplate(null);
+          }
+        }}
+        title="确认删除打印模板"
+        description={
+          deletingTemplate
+            ? `确认删除打印模板“${deletingTemplate.name}”吗？`
+            : undefined
+        }
+        confirmText="确认删除"
+        cancelText="取消"
+        variant="destructive"
+        loading={deleteMutation.isPending}
+        onConfirm={async () => {
+          if (deletingTemplate) {
+            await deleteMutation.mutateAsync(deletingTemplate.id);
+          }
+        }}
+      />
+
+      {/* Preview Dialog */}
       <PrintPreviewModal
         open={previewOpen}
         template={previewTemplate}
@@ -786,6 +1076,6 @@ export default function PrintTemplatesPage() {
           setPreviewTemplate(null);
         }}
       />
-    </>
+    </div>
   );
 }

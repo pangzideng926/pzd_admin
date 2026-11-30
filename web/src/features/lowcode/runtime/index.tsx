@@ -1,35 +1,51 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import {
-  DeleteOutlined,
-  EditOutlined,
-  PlusOutlined,
-  PrinterOutlined,
-} from '@ant-design/icons';
-import {
-  ProTable,
-  type ActionType,
-  type ProColumns,
-} from '@ant-design/pro-components';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createForm, type Form as FormilyForm } from '@formily/core';
 import { FormProvider } from '@formily/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  Alert,
-  App,
-  Button,
-  Card,
-  Drawer,
-  Modal,
-  Radio,
-  Result,
-  Space,
-  Spin,
-  Tag,
-} from 'antd';
 import dayjs from 'dayjs';
+import {
+  AlertCircle,
+  FileWarning,
+  Loader2,
+  Pencil,
+  Plus,
+  Printer,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useLocation, useParams } from 'react-router-dom';
+import { toast } from 'sonner';
 import { dictApi } from '@/app/http';
 import { Auth } from '@/components/Auth';
+import { DataTable, type ColumnDef } from '@/components/data-table/DataTable';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Badge, type BadgeProps } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/ui/page-header';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { SimpleSelect } from '@/components/ui/select';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
 import { printTemplatesApi } from '@/features/print/api';
 import { PrintPreviewModal } from '@/features/print/preview/PrintPreviewModal';
 import { buildPrintData } from '@/features/print/printDataBuilder';
@@ -64,6 +80,22 @@ interface SubmitErrorState {
   message: string;
   errors?: ValidationErrorItem[];
 }
+
+const COLOR_TO_VARIANT: Record<string, BadgeProps['variant']> = {
+  green: 'success',
+  success: 'success',
+  cyan: 'info',
+  blue: 'info',
+  processing: 'info',
+  orange: 'warning',
+  gold: 'warning',
+  warning: 'warning',
+  red: 'destructive',
+  error: 'destructive',
+  purple: 'purple',
+  indigo: 'indigo',
+  default: 'secondary',
+};
 
 function resolveFormCode(
   paramCode: string | undefined,
@@ -114,7 +146,9 @@ function parseDesignJson(
           main: {
             code: parsed.main.code ?? fallbackCode,
             name: parsed.main.name ?? fallbackName,
-            fields: Array.isArray(parsed.main.fields) ? parsed.main.fields : [],
+            fields: Array.isArray(parsed.main.fields)
+              ? parsed.main.fields
+              : [],
           },
           details: Array.isArray(parsed.details) ? parsed.details : [],
           sections: Array.isArray(parsed.sections) ? parsed.sections : [],
@@ -172,7 +206,10 @@ function getDetailFieldPermission(
   return fieldPermissions[`${subTableCode}.${colCode}`];
 }
 
-function collectDictCodes(design: FormDesign, listConfig: ListConfig): string[] {
+function collectDictCodes(
+  design: FormDesign,
+  listConfig: ListConfig,
+): string[] {
   const codes = new Set<string>();
   for (const field of design.main.fields) {
     if (field.dictCode) {
@@ -204,7 +241,7 @@ function renderDictValue(
   options: DictOption[] | undefined,
 ): ReactNode {
   if (value === null || value === undefined || value === '') {
-    return '-';
+    return <span className="text-muted-foreground">-</span>;
   }
 
   const values = Array.isArray(value)
@@ -217,23 +254,29 @@ function renderDictValue(
       : [String(value)];
 
   if (values.length === 0) {
-    return '-';
+    return <span className="text-muted-foreground">-</span>;
   }
 
   return (
-    <Space size={4} wrap>
+    <div className="flex flex-wrap items-center gap-1">
       {values.map((val) => {
         const matched = options?.find((opt) => String(opt.value) === val);
         if (!matched) {
-          return <Tag key={val}>{val}</Tag>;
+          return (
+            <Badge key={val} variant="secondary">
+              {val}
+            </Badge>
+          );
         }
+        const colorKey = (matched.color || '').trim().toLowerCase();
+        const variant = COLOR_TO_VARIANT[colorKey] ?? 'secondary';
         return (
-          <Tag key={val} color={matched.color || undefined}>
+          <Badge key={val} variant={variant}>
             {matched.label}
-          </Tag>
+          </Badge>
         );
       })}
-    </Space>
+    </div>
   );
 }
 
@@ -243,7 +286,7 @@ function renderTableCell(
   dictOptionsMap: DictOptionsMap,
 ): ReactNode {
   if (value === null || value === undefined || value === '') {
-    return '-';
+    return <span className="text-muted-foreground">-</span>;
   }
 
   if (col.dataType === 'dict' && col.dictCode) {
@@ -256,110 +299,45 @@ function renderTableCell(
         ? value
         : value === 1 || value === '1' || value === 'true';
     return (
-      <Tag color={boolVal ? 'success' : 'default'}>
+      <Badge variant={boolVal ? 'success' : 'secondary'}>
         {boolVal ? '是' : '否'}
-      </Tag>
+      </Badge>
     );
   }
 
   if (col.dataType === 'date' || col.widget === 'date') {
     if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
-      return value;
+      return <span className="tabular-nums">{value}</span>;
     }
     const parsed = dayjs(String(value));
-    return parsed.isValid() ? parsed.format('YYYY-MM-DD') : String(value);
+    return (
+      <span className="tabular-nums">
+        {parsed.isValid() ? parsed.format('YYYY-MM-DD') : String(value)}
+      </span>
+    );
   }
 
   if (col.dataType === 'datetime' || col.widget === 'datetime') {
     const parsed = dayjs(String(value));
-    return parsed.isValid()
-      ? parsed.format('YYYY-MM-DD HH:mm:ss')
-      : String(value);
+    return (
+      <span className="tabular-nums">
+        {parsed.isValid()
+          ? parsed.format('YYYY-MM-DD HH:mm:ss')
+          : String(value)}
+      </span>
+    );
   }
 
-  return String(value);
-}
-
-function buildSearchFieldConfig(
-  field: Pick<ListSearchFieldConfig, 'label' | 'dataType' | 'widget' | 'dictCode'>,
-  dictOptionsMap: DictOptionsMap,
-): Partial<ProColumns<Record<string, unknown>>> {
-  if (
-    field.dataType === 'dict' ||
-    (field.dictCode &&
-      (field.widget === 'select' ||
-        field.widget === 'radio' ||
-        field.widget === 'checkbox'))
-  ) {
-    const options = field.dictCode ? (dictOptionsMap[field.dictCode] ?? []) : [];
-    return {
-      valueType: 'select',
-      fieldProps: {
-        placeholder: `请选择${field.label}`,
-        allowClear: true,
-        options: options.map((opt) => ({
-          label: opt.label,
-          value: opt.value,
-        })),
-      },
-    };
+  const text = String(value);
+  if (col.dataType === 'string' || col.dataType === 'text') {
+    return (
+      <span className="line-clamp-2" title={text}>
+        {text}
+      </span>
+    );
   }
 
-  if (field.dataType === 'bool' || field.widget === 'switch') {
-    return {
-      valueType: 'select',
-      fieldProps: {
-        placeholder: `请选择${field.label}`,
-        allowClear: true,
-        options: [
-          { label: '是', value: true },
-          { label: '否', value: false },
-        ],
-      },
-    };
-  }
-
-  if (field.dataType === 'date' || field.widget === 'date') {
-    return {
-      valueType: 'date',
-      fieldProps: {
-        placeholder: `请选择${field.label}`,
-        allowClear: true,
-      },
-    };
-  }
-
-  if (field.dataType === 'datetime' || field.widget === 'datetime') {
-    return {
-      valueType: 'dateTime',
-      fieldProps: {
-        placeholder: `请选择${field.label}`,
-        allowClear: true,
-      },
-    };
-  }
-
-  if (
-    field.dataType === 'int' ||
-    field.dataType === 'decimal' ||
-    field.widget === 'number'
-  ) {
-    return {
-      valueType: 'digit',
-      fieldProps: {
-        placeholder: `请输入${field.label}`,
-        style: { width: '100%' },
-      },
-    };
-  }
-
-  return {
-    valueType: 'text',
-    fieldProps: {
-      placeholder: `请输入${field.label}`,
-      allowClear: true,
-    },
-  };
+  return text;
 }
 
 function normalizeFieldInputValue(field: FieldNode, value: unknown): unknown {
@@ -541,13 +519,13 @@ function extractSubmitError(error: unknown): SubmitErrorState {
     const errors = Array.isArray(rec.errors)
       ? (rec.errors as ValidationErrorItem[])
       : undefined;
-    const message =
+    const msg =
       typeof rec.message === 'string' && rec.message.trim()
         ? rec.message
         : errors && errors.length > 0
           ? errors.map((item) => item.message).join('; ')
           : '提交失败';
-    return { message, errors };
+    return { message: msg, errors };
   }
   return { message: '提交失败' };
 }
@@ -570,6 +548,51 @@ function applyServerErrorsToForm(
   }
 }
 
+function convertFilterValues(
+  draftFilters: Record<string, string>,
+  visibleSearchFields: ListSearchFieldConfig[],
+): Record<string, unknown> {
+  const searchFieldByCode = new Map(
+    visibleSearchFields.map((sf) => [sf.code, sf]),
+  );
+  const filters: Record<string, unknown> = {};
+
+  for (const [key, rawVal] of Object.entries(draftFilters)) {
+    const sf = searchFieldByCode.get(key);
+    if (!sf || rawVal === undefined || rawVal === '') {
+      continue;
+    }
+    if (sf.dataType === 'bool' || sf.widget === 'switch') {
+      filters[key] = rawVal === 'true';
+      continue;
+    }
+    if (
+      sf.dataType === 'int' ||
+      sf.dataType === 'decimal' ||
+      sf.widget === 'number'
+    ) {
+      const num = Number(rawVal);
+      if (!Number.isNaN(num)) {
+        filters[key] = num;
+      }
+      continue;
+    }
+    if (sf.dataType === 'datetime' || sf.widget === 'datetime') {
+      const parsed = dayjs(rawVal);
+      filters[key] = parsed.isValid()
+        ? parsed.format('YYYY-MM-DD HH:mm:ss')
+        : rawVal;
+      continue;
+    }
+    const trimmed = rawVal.trim();
+    if (trimmed) {
+      filters[key] = trimmed;
+    }
+  }
+
+  return filters;
+}
+
 export default function LowCodeRuntimePage({
   onPrint,
 }: LowCodeRuntimePageProps) {
@@ -582,11 +605,17 @@ export default function LowCodeRuntimePage({
 
   if (!code) {
     return (
-      <Result
-        status="warning"
-        title="未指定低代码表单编码"
-        subTitle="请从左侧菜单或 /lowcode/runtime/:code 访问低代码表单页面。"
-      />
+      <Card>
+        <CardContent className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+          <FileWarning className="h-10 w-10 text-amber-500" />
+          <h2 className="text-base font-semibold text-foreground">
+            未指定低代码表单编码
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            请从左侧菜单或 /lowcode/runtime/:code 访问低代码表单页面。
+          </p>
+        </CardContent>
+      </Card>
     );
   }
 
@@ -600,19 +629,29 @@ function LowCodeRuntimeView({
   code: string;
   onPrint?: (context: { code: string; ids: string[] }) => void;
 }) {
-  const { message, modal } = App.useApp();
   const queryClient = useQueryClient();
-  const actionRef = useRef<ActionType | undefined>(undefined);
+
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [sortBy, setSortBy] = useState<string | undefined>(undefined);
+  const [sortDesc, setSortDesc] = useState<boolean>(false);
+  const [draftKeyword, setDraftKeyword] = useState('');
+  const [draftFilters, setDraftFilters] = useState<Record<string, string>>({});
+  const [appliedKeyword, setAppliedKeyword] = useState('');
+  const [appliedFilters, setAppliedFilters] = useState<Record<string, unknown>>({});
 
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [drawerSession, setDrawerSession] = useState(0);
   const [submitError, setSubmitError] = useState<SubmitErrorState | null>(null);
+  const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
 
   const [printingLoading, setPrintingLoading] = useState(false);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
-  const [availableTemplates, setAvailableTemplates] = useState<PrintTemplateDto[]>([]);
+  const [availableTemplates, setAvailableTemplates] = useState<
+    PrintTemplateDto[]
+  >([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
   const [pendingPrintIds, setPendingPrintIds] = useState<string[]>([]);
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
@@ -672,6 +711,31 @@ function LowCodeRuntimeView({
     [dictQuery.data],
   );
 
+  const pageQuery = useQuery({
+    queryKey: [
+      'lowcode-runtime',
+      'page',
+      code,
+      page,
+      pageSize,
+      appliedKeyword,
+      appliedFilters,
+      sortBy,
+      sortDesc,
+    ],
+    enabled: Boolean(meta),
+    queryFn: () =>
+      lowcodeRuntimeApi.page(code, {
+        page,
+        pageSize,
+        ...(appliedKeyword ? { keyword: appliedKeyword } : {}),
+        ...(Object.keys(appliedFilters).length > 0
+          ? { filters: appliedFilters }
+          : {}),
+        ...(sortBy ? { sortBy, sortDesc } : {}),
+      }),
+  });
+
   const schema = useMemo(
     () => compileSchema(design, meta?.fieldPermissions, dictOptionsMap),
     [design, meta?.fieldPermissions, dictOptionsMap],
@@ -706,14 +770,16 @@ function LowCodeRuntimeView({
       await lowcodeRuntimeApi.createRecord(code, payload);
     },
     onSuccess: async () => {
-      message.success(editingId ? '更新成功' : '新增成功');
+      toast.success(editingId ? '更新成功' : '新增成功');
       setDrawerOpen(false);
       setEditingId(null);
       setSubmitError(null);
       await queryClient.invalidateQueries({
         queryKey: ['lowcode-runtime', 'record', code],
       });
-      actionRef.current?.reload();
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'page', code],
+      });
     },
     onError: (error) => {
       const parsed = extractSubmitError(error);
@@ -725,15 +791,18 @@ function LowCodeRuntimeView({
   const deleteMutation = useMutation({
     mutationFn: (ids: string[]) => lowcodeRuntimeApi.deleteRecords(code, ids),
     onSuccess: async (_data, ids) => {
-      message.success('删除成功');
+      toast.success('删除成功');
       const deletedSet = new Set(ids);
       setSelectedRowKeys((prev) =>
         prev.filter((key) => !deletedSet.has(String(key))),
       );
+      setDeleteIds(null);
       await queryClient.invalidateQueries({
         queryKey: ['lowcode-runtime', 'record', code],
       });
-      actionRef.current?.reload();
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'page', code],
+      });
     },
   });
 
@@ -754,7 +823,8 @@ function LowCodeRuntimeView({
   };
 
   const openEditDrawer = (record: Record<string, unknown>) => {
-    const id = record.id !== undefined && record.id !== null ? String(record.id) : '';
+    const id =
+      record.id !== undefined && record.id !== null ? String(record.id) : '';
     if (!id) {
       return;
     }
@@ -774,19 +844,7 @@ function LowCodeRuntimeView({
     if (ids.length === 0) {
       return;
     }
-    const isBatch = ids.length > 1;
-    modal.confirm({
-      title: isBatch ? '确认批量删除' : '确认删除',
-      content: isBatch
-        ? `确认删除选中的 ${ids.length} 条记录吗？删除后主从数据将一并软删除。`
-        : '确认删除该记录吗？删除后主从数据将一并软删除。',
-      okText: '确认删除',
-      okButtonProps: { danger: true },
-      cancelText: '取消',
-      onOk: async () => {
-        await deleteMutation.mutateAsync(ids);
-      },
-    });
+    setDeleteIds(ids);
   };
 
   const fieldDictCodes = useMemo(() => {
@@ -835,12 +893,12 @@ function LowCodeRuntimeView({
     }
 
     if (ids.length === 0) {
-      message.warning('请先选择至少一条要打印的记录');
+      toast.warning('请先选择至少一条要打印的记录');
       return;
     }
 
     if (!meta?.formId) {
-      message.warning('当前表单元数据缺失，无法加载打印模板');
+      toast.warning('当前表单元数据缺失，无法加载打印模板');
       return;
     }
 
@@ -852,11 +910,9 @@ function LowCodeRuntimeView({
         activeTemplates.length > 0 ? activeTemplates : allTemplates;
 
       if (templates.length === 0) {
-        modal.info({
-          title: '打印提示',
-          content: `表单「${meta?.name || code}」暂未绑定打印模板，请在打印模板管理中绑定该表单后再执行打印预览。`,
-          okText: '知道了',
-        });
+        toast.info(
+          `表单「${meta?.name || code}」暂未绑定打印模板，请在打印模板管理中绑定该表单后再执行打印预览。`,
+        );
         return;
       }
 
@@ -893,23 +949,22 @@ function LowCodeRuntimeView({
     }
   };
 
-  const columns = useMemo<ProColumns<Record<string, unknown>>[]>(() => {
-    const searchFieldByCode = new Map(
-      visibleSearchFields.map((sf) => [sf.code, sf]),
-    );
-    const renderedColumnCodes = new Set<string>();
+  const handleSearch = () => {
+    setPage(1);
+    setAppliedKeyword(draftKeyword.trim());
+    setAppliedFilters(convertFilterValues(draftFilters, visibleSearchFields));
+  };
 
-    const result: ProColumns<Record<string, unknown>>[] = [
-      {
-        title: '关键字',
-        dataIndex: 'keyword',
-        hideInTable: true,
-        fieldProps: {
-          placeholder: '请输入关键字',
-          allowClear: true,
-        },
-      },
-    ];
+  const handleResetFilters = () => {
+    setDraftKeyword('');
+    setDraftFilters({});
+    setAppliedKeyword('');
+    setAppliedFilters({});
+    setPage(1);
+  };
+
+  const columns = useMemo<ColumnDef<Record<string, unknown>>[]>(() => {
+    const result: ColumnDef<Record<string, unknown>>[] = [];
 
     for (const col of listConfig.columns) {
       if (
@@ -917,85 +972,71 @@ function LowCodeRuntimeView({
       ) {
         continue;
       }
-      renderedColumnCodes.add(col.code);
-      const isSearchable = searchFieldByCode.has(col.code);
-      const searchProps = isSearchable
-        ? buildSearchFieldConfig(col, dictOptionsMap)
-        : { search: false as const };
 
       result.push({
-        title: col.label,
-        dataIndex: col.code,
-        width: col.width,
-        sorter: col.sortable,
-        ellipsis: col.dataType === 'string' || col.dataType === 'text',
-        ...searchProps,
-        render: (_, record) =>
-          renderTableCell(col, record[col.code], dictOptionsMap),
-      });
-    }
-
-    for (const sf of visibleSearchFields) {
-      if (renderedColumnCodes.has(sf.code)) {
-        continue;
-      }
-      result.push({
-        title: sf.label,
-        dataIndex: sf.code,
-        hideInTable: true,
-        ...buildSearchFieldConfig(sf, dictOptionsMap),
+        id: col.code,
+        accessorKey: col.code,
+        header: col.label,
+        size: col.width,
+        enableSorting: Boolean(col.sortable),
+        cell: ({ row }) =>
+          renderTableCell(col, row.original[col.code], dictOptionsMap),
       });
     }
 
     result.push({
-      title: '操作',
-      valueType: 'option',
-      fixed: 'right',
-      width: 210,
-      render: (_, record) => {
+      id: '__actions__',
+      header: '操作',
+      size: 210,
+      enableHiding: false,
+      enableSorting: false,
+      cell: ({ row }) => {
+        const record = row.original;
         const rowId =
           record.id !== undefined && record.id !== null
             ? String(record.id)
             : '';
         return (
-          <Space size={4}>
+          <div className="flex items-center gap-1">
             <Auth code={`lc:${code}:edit`}>
               <Button
-                type="link"
-                size="small"
-                icon={<EditOutlined />}
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs text-primary hover:text-primary"
                 onClick={() => openEditDrawer(record)}
               >
+                <Pencil className="h-3.5 w-3.5" />
                 编辑
               </Button>
             </Auth>
             <Auth code={`lc:${code}:print`}>
               <Button
-                type="link"
-                size="small"
-                icon={<PrinterOutlined />}
-                loading={printingLoading}
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                disabled={printingLoading}
                 onClick={() => void handlePrint(rowId ? [rowId] : [])}
               >
+                <Printer className="h-3.5 w-3.5" />
                 打印
               </Button>
             </Auth>
             <Auth code={`lc:${code}:delete`}>
               <Button
-                type="link"
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
                 onClick={() => {
                   if (rowId) {
                     confirmDelete([rowId]);
                   }
                 }}
               >
+                <Trash2 className="h-3.5 w-3.5" />
                 删除
               </Button>
             </Auth>
-          </Space>
+          </div>
         );
       },
     });
@@ -1007,21 +1048,18 @@ function LowCodeRuntimeView({
     dictOptionsMap,
     listConfig.columns,
     meta?.fieldPermissions,
-    visibleSearchFields,
+    printingLoading,
   ]);
 
   if (metaQuery.isLoading) {
     return (
       <Card>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'center',
-            padding: 48,
-          }}
-        >
-          <Spin size="large" />
-        </div>
+        <CardContent className="flex items-center justify-center py-16">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-5 w-5 animate-spin text-primary" />
+            <span>正在加载表单配置...</span>
+          </div>
+        </CardContent>
       </Card>
     );
   }
@@ -1032,244 +1070,438 @@ function LowCodeRuntimeView({
         ? metaQuery.error.message
         : '加载表单元数据失败';
     return (
-      <Result
-        status="error"
-        title="表单加载失败"
-        subTitle={errMsg}
-        extra={
-          <Button type="primary" onClick={() => void metaQuery.refetch()}>
-            重试
-          </Button>
-        }
-      />
+      <Card>
+        <CardContent className="flex flex-col items-center justify-center gap-3 py-14 text-center">
+          <AlertCircle className="h-10 w-10 text-destructive" />
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-foreground">
+              表单加载失败
+            </h2>
+            <p className="text-sm text-muted-foreground">{errMsg}</p>
+          </div>
+          <Button onClick={() => void metaQuery.refetch()}>重试</Button>
+        </CardContent>
+      </Card>
     );
   }
 
+  const isBatchDelete = (deleteIds?.length ?? 0) > 1;
+
   return (
-    <>
-      <ProTable<Record<string, unknown>>
-        key={code}
-        headerTitle={meta.name || code}
-        rowKey="id"
-        actionRef={actionRef}
-        columns={columns}
-        search={{ labelWidth: 'auto' }}
-        pagination={{ defaultPageSize: 10, showSizeChanger: true }}
-        scroll={{ x: 'max-content' }}
-        rowSelection={{
-          selectedRowKeys,
-          onChange: (keys) => setSelectedRowKeys(keys.map(String)),
-        }}
-        request={async (params, sort) => {
-          try {
-            const searchFieldByCode = new Map(
-              visibleSearchFields.map((sf) => [sf.code, sf]),
-            );
-            const filters: Record<string, unknown> = {};
-
-            for (const [key, rawVal] of Object.entries(params)) {
-              const sf = searchFieldByCode.get(key);
-              if (!sf) {
-                continue;
-              }
-              if (rawVal === undefined || rawVal === null || rawVal === '') {
-                continue;
-              }
-              if (typeof rawVal === 'string') {
-                const trimmed = rawVal.trim();
-                if (trimmed) {
-                  filters[key] = trimmed;
-                }
-              } else if (dayjs.isDayjs(rawVal)) {
-                filters[key] = rawVal.format(
-                  sf.dataType === 'datetime'
-                    ? 'YYYY-MM-DD HH:mm:ss'
-                    : 'YYYY-MM-DD',
-                );
-              } else {
-                filters[key] = rawVal;
-              }
-            }
-
-            let sortBy: string | undefined;
-            let sortDesc: boolean | undefined;
-            if (sort) {
-              for (const [field, order] of Object.entries(sort)) {
-                if (order === 'ascend' || order === 'descend') {
-                  sortBy = field;
-                  sortDesc = order === 'descend';
-                  break;
-                }
-              }
-            }
-
-            const keyword =
-              typeof params.keyword === 'string' && params.keyword.trim()
-                ? params.keyword.trim()
-                : undefined;
-
-            const result = await lowcodeRuntimeApi.page(code, {
-              page: params.current ?? 1,
-              pageSize: params.pageSize ?? 10,
-              ...(keyword ? { keyword } : {}),
-              ...(Object.keys(filters).length > 0 ? { filters } : {}),
-              ...(sortBy ? { sortBy, sortDesc } : {}),
-            });
-
-            return {
-              data: result.items,
-              total: result.total,
-              success: true,
-            };
-          } catch {
-            return {
-              data: [],
-              total: 0,
-              success: false,
-            };
-          }
-        }}
-        toolBarRender={() => [
-          <Auth key="add" code={`lc:${code}:add`}>
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={openCreateDrawer}
-            >
-              新增
-            </Button>
-          </Auth>,
-          <Auth key="batchDelete" code={`lc:${code}:delete`}>
-            <Button
-              danger
-              icon={<DeleteOutlined />}
-              disabled={selectedRowKeys.length === 0}
-              onClick={() => confirmDelete(selectedRowKeys)}
-            >
-              批量删除
-              {selectedRowKeys.length > 0 ? ` (${selectedRowKeys.length})` : ''}
-            </Button>
-          </Auth>,
-          <Auth key="print" code={`lc:${code}:print`}>
-            <Button
-              icon={<PrinterOutlined />}
-              loading={printingLoading}
-              onClick={() => void handlePrint(selectedRowKeys)}
-            >
-              打印
-              {selectedRowKeys.length > 0 ? ` (${selectedRowKeys.length})` : ''}
-            </Button>
-          </Auth>,
-        ]}
+    <div className="space-y-4">
+      <PageHeader
+        title={meta.name || code}
+        subtitle={`表单编码：${meta.code} · 版本 v${meta.version}`}
+        actions={
+          <>
+            <Auth code={`lc:${code}:add`}>
+              <Button onClick={openCreateDrawer}>
+                <Plus className="h-4 w-4" />
+                新增
+              </Button>
+            </Auth>
+            <Auth code={`lc:${code}:delete`}>
+              <Button
+                variant="destructive"
+                disabled={selectedRowKeys.length === 0}
+                onClick={() => confirmDelete(selectedRowKeys)}
+              >
+                <Trash2 className="h-4 w-4" />
+                批量删除
+                {selectedRowKeys.length > 0
+                  ? ` (${selectedRowKeys.length})`
+                  : ''}
+              </Button>
+            </Auth>
+            <Auth code={`lc:${code}:print`}>
+              <Button
+                variant="outline"
+                disabled={printingLoading}
+                onClick={() => void handlePrint(selectedRowKeys)}
+              >
+                {printingLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Printer className="h-4 w-4" />
+                )}
+                打印
+                {selectedRowKeys.length > 0
+                  ? ` (${selectedRowKeys.length})`
+                  : ''}
+              </Button>
+            </Auth>
+          </>
+        }
       />
 
-      <Drawer
-        title={
-          editingId
-            ? `编辑${meta.name || code}`
-            : `新增${meta.name || code}`
+      <DataTable<Record<string, unknown>>
+        data={pageQuery.data?.items ?? []}
+        columns={columns}
+        getRowId={(row, idx) =>
+          row.id !== undefined && row.id !== null ? String(row.id) : String(idx)
         }
+        loading={pageQuery.isLoading || pageQuery.isFetching}
+        page={page}
+        pageSize={pageSize}
+        total={pageQuery.data?.total ?? 0}
+        onPageChange={(nextPage, nextPageSize) => {
+          setPage(nextPage);
+          setPageSize(nextPageSize);
+        }}
+        onSortChange={(nextSortBy, nextSortDesc) => {
+          setSortBy(nextSortBy);
+          setSortDesc(nextSortDesc);
+          setPage(1);
+        }}
+        enableRowSelection
+        selectedRowKeys={selectedRowKeys}
+        onSelectionChange={(keys) => setSelectedRowKeys(keys)}
+        searchSlot={
+          <>
+            <Input
+              aria-label="关键字"
+              placeholder="请输入关键字"
+              value={draftKeyword}
+              onChange={(e) => setDraftKeyword(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  handleSearch();
+                }
+              }}
+              className="h-8 w-44 text-xs"
+            />
+            {visibleSearchFields.map((sf) => {
+              const val = draftFilters[sf.code] ?? '';
+              const setVal = (next: string) =>
+                setDraftFilters((prev) => ({ ...prev, [sf.code]: next }));
+
+              if (
+                sf.dataType === 'dict' ||
+                (sf.dictCode &&
+                  (sf.widget === 'select' ||
+                    sf.widget === 'radio' ||
+                    sf.widget === 'checkbox'))
+              ) {
+                const options = sf.dictCode
+                  ? (dictOptionsMap[sf.dictCode] ?? [])
+                  : [];
+                return (
+                  <SimpleSelect
+                    key={sf.code}
+                    aria-label={sf.label}
+                    placeholder={`请选择${sf.label}`}
+                    allowClear
+                    clearLabel={`全部${sf.label}`}
+                    value={val}
+                    onValueChange={setVal}
+                    className="h-8 w-36 text-xs"
+                    options={options.map((opt) => ({
+                      label: opt.label,
+                      value: String(opt.value),
+                    }))}
+                  />
+                );
+              }
+
+              if (sf.dataType === 'bool' || sf.widget === 'switch') {
+                return (
+                  <SimpleSelect
+                    key={sf.code}
+                    aria-label={sf.label}
+                    placeholder={`请选择${sf.label}`}
+                    allowClear
+                    clearLabel={`全部${sf.label}`}
+                    value={val}
+                    onValueChange={setVal}
+                    className="h-8 w-32 text-xs"
+                    options={[
+                      { label: '是', value: 'true' },
+                      { label: '否', value: 'false' },
+                    ]}
+                  />
+                );
+              }
+
+              if (sf.dataType === 'date' || sf.widget === 'date') {
+                return (
+                  <Input
+                    key={sf.code}
+                    type="date"
+                    aria-label={sf.label}
+                    placeholder={`请选择${sf.label}`}
+                    value={val}
+                    onChange={(e) => setVal(e.target.value)}
+                    className="h-8 w-36 text-xs"
+                  />
+                );
+              }
+
+              if (sf.dataType === 'datetime' || sf.widget === 'datetime') {
+                return (
+                  <Input
+                    key={sf.code}
+                    type="datetime-local"
+                    aria-label={sf.label}
+                    placeholder={`请选择${sf.label}`}
+                    value={val}
+                    onChange={(e) => setVal(e.target.value)}
+                    className="h-8 w-44 text-xs"
+                  />
+                );
+              }
+
+              if (
+                sf.dataType === 'int' ||
+                sf.dataType === 'decimal' ||
+                sf.widget === 'number'
+              ) {
+                return (
+                  <Input
+                    key={sf.code}
+                    type="number"
+                    aria-label={sf.label}
+                    placeholder={`请输入${sf.label}`}
+                    value={val}
+                    onChange={(e) => setVal(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        handleSearch();
+                      }
+                    }}
+                    className="h-8 w-36 text-xs"
+                  />
+                );
+              }
+
+              return (
+                <Input
+                  key={sf.code}
+                  aria-label={sf.label}
+                  placeholder={`请输入${sf.label}`}
+                  value={val}
+                  onChange={(e) => setVal(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      handleSearch();
+                    }
+                  }}
+                  className="h-8 w-40 text-xs"
+                />
+              );
+            })}
+            <Button size="sm" variant="secondary" onClick={handleSearch}>
+              <Search className="h-3.5 w-3.5" />
+              查询
+            </Button>
+            <Button size="sm" variant="ghost" onClick={handleResetFilters}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              重置
+            </Button>
+          </>
+        }
+      />
+
+      {/* Master-Detail Formily Sheet */}
+      <Sheet
         open={drawerOpen}
-        width={900}
-        destroyOnHidden
-        onClose={closeDrawer}
-        extra={
-          <Space>
-            <Button onClick={closeDrawer}>取消</Button>
+        onOpenChange={(next) => {
+          if (!next) {
+            closeDrawer();
+          }
+        }}
+      >
+        <SheetContent
+          side="right"
+          className="flex h-full w-full flex-col gap-0 p-0 sm:max-w-4xl"
+        >
+          <SheetHeader className="border-b border-border px-6 py-4">
+            <SheetTitle>
+              {editingId
+                ? `编辑${meta.name || code}`
+                : `新增${meta.name || code}`}
+            </SheetTitle>
+            <SheetDescription className="sr-only">
+              填写主表与明细子表字段并保存业务数据
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-4">
+            {submitError ? (
+              <Alert variant="destructive" className="relative pr-9">
+                <AlertCircle className="h-4 w-4" />
+                <AlertTitle>{submitError.message}</AlertTitle>
+                {submitError.errors && submitError.errors.length > 0 ? (
+                  <AlertDescription>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                      {submitError.errors.map((item, idx) => (
+                        <li key={`${item.field}-${idx}`}>
+                          {item.field ? `${item.field}: ` : ''}
+                          {item.message}
+                        </li>
+                      ))}
+                    </ul>
+                  </AlertDescription>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label="关闭错误提示"
+                  onClick={() => setSubmitError(null)}
+                  className="absolute top-3 right-3 rounded p-0.5 text-destructive/80 hover:bg-destructive/15 hover:text-destructive cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </Alert>
+            ) : null}
+
+            {Boolean(editingId) && recordQuery.isError ? (
+              <Alert variant="destructive">
+                <AlertCircle className="h-4 w-4" />
+                <AlertTitle>加载记录详情失败</AlertTitle>
+                <AlertDescription>
+                  {recordQuery.error instanceof Error
+                    ? recordQuery.error.message
+                    : '请关闭后重试'}
+                </AlertDescription>
+              </Alert>
+            ) : (
+              <div className="relative">
+                {Boolean(editingId) && recordQuery.isFetching ? (
+                  <div className="mb-3 flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                    <span>正在加载记录详情...</span>
+                  </div>
+                ) : null}
+                <FormProvider form={form}>
+                  <LowCodeSchemaField schema={schema} />
+                </FormProvider>
+              </div>
+            )}
+          </div>
+
+          <SheetFooter className="border-t border-border bg-muted/20 px-6 py-3.5">
+            <Button variant="outline" onClick={closeDrawer}>
+              取消
+            </Button>
             <Button
-              type="primary"
-              loading={saveMutation.isPending}
-              disabled={Boolean(editingId) && recordQuery.isFetching}
+              disabled={
+                saveMutation.isPending ||
+                (Boolean(editingId) && recordQuery.isFetching)
+              }
               onClick={() => void handleDrawerSubmit()}
             >
+              {saveMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : null}
               保存
             </Button>
-          </Space>
-        }
-      >
-        {submitError && (
-          <Alert
-            type="error"
-            showIcon
-            closable
-            onClose={() => setSubmitError(null)}
-            style={{ marginBottom: 16 }}
-            message={submitError.message}
-            description={
-              submitError.errors && submitError.errors.length > 0 ? (
-                <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-                  {submitError.errors.map((item, idx) => (
-                    <li key={`${item.field}-${idx}`}>
-                      {item.field ? `${item.field}: ` : ''}
-                      {item.message}
-                    </li>
-                  ))}
-                </ul>
-              ) : undefined
-            }
-          />
-        )}
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
-        {Boolean(editingId) && recordQuery.isError ? (
-          <Alert
-            type="error"
-            showIcon
-            message="加载记录详情失败"
-            description={
-              recordQuery.error instanceof Error
-                ? recordQuery.error.message
-                : '请关闭后重试'
-            }
-          />
-        ) : (
-          <Spin spinning={Boolean(editingId) && recordQuery.isFetching}>
-            <FormProvider form={form}>
-              <LowCodeSchemaField schema={schema} />
-            </FormProvider>
-          </Spin>
-        )}
-      </Drawer>
-
-      <Modal
-        title="选择打印模板"
-        open={templatePickerOpen}
-        destroyOnHidden
-        confirmLoading={printingLoading}
-        okText="确认预览"
-        cancelText="取消"
-        onCancel={() => {
-          setTemplatePickerOpen(false);
-          setPendingPrintIds([]);
-        }}
-        onOk={() => {
-          const picked =
-            availableTemplates.find((item) => item.id === selectedTemplateId) ??
-            availableTemplates[0];
-          if (!picked) {
-            return;
+      {/* Delete / Batch Delete Confirmation */}
+      <ConfirmDialog
+        open={Boolean(deleteIds && deleteIds.length > 0)}
+        onOpenChange={(next) => {
+          if (!next) {
+            setDeleteIds(null);
           }
-          setTemplatePickerOpen(false);
-          void openPrintPreviewWithTemplate(picked, pendingPrintIds);
+        }}
+        title={isBatchDelete ? '确认批量删除' : '确认删除'}
+        description={
+          isBatchDelete
+            ? `确认删除选中的 ${deleteIds?.length ?? 0} 条记录吗？删除后主从数据将一并软删除。`
+            : '确认删除该记录吗？删除后主从数据将一并软删除。'
+        }
+        confirmText="确认删除"
+        cancelText="取消"
+        variant="destructive"
+        loading={deleteMutation.isPending}
+        onConfirm={async () => {
+          if (deleteIds && deleteIds.length > 0) {
+            await deleteMutation.mutateAsync(deleteIds);
+          }
+        }}
+      />
+
+      {/* Print Template Picker Dialog */}
+      <Dialog
+        open={templatePickerOpen}
+        onOpenChange={(next) => {
+          setTemplatePickerOpen(next);
+          if (!next) {
+            setPendingPrintIds([]);
+          }
         }}
       >
-        <Radio.Group
-          value={selectedTemplateId}
-          onChange={(e) => setSelectedTemplateId(String(e.target.value))}
-          style={{ width: '100%' }}
-        >
-          <Space direction="vertical" style={{ width: '100%' }}>
-            {availableTemplates.map((tpl) => (
-              <Radio key={tpl.id} value={tpl.id}>
-                <Space>
-                  <span>{tpl.name}</span>
-                  <Tag>{tpl.paperType || 'A4'}</Tag>
-                </Space>
-              </Radio>
-            ))}
-          </Space>
-        </Radio.Group>
-      </Modal>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>选择打印模板</DialogTitle>
+            <DialogDescription>
+              该表单绑定了多个打印模板，请选择一个模板用于本次打印预览。
+            </DialogDescription>
+          </DialogHeader>
 
+          <RadioGroup
+            value={selectedTemplateId}
+            onValueChange={setSelectedTemplateId}
+            className="gap-2.5 py-1"
+          >
+            {availableTemplates.map((tpl) => {
+              const radioId = `print-tpl-${tpl.id}`;
+              return (
+                <div
+                  key={tpl.id}
+                  className="flex items-center gap-3 rounded-lg border border-border px-3.5 py-2.5 hover:bg-muted/40"
+                >
+                  <RadioGroupItem id={radioId} value={tpl.id} />
+                  <Label
+                    htmlFor={radioId}
+                    className="flex flex-1 cursor-pointer items-center justify-between gap-2 font-normal"
+                  >
+                    <span className="font-medium text-foreground">
+                      {tpl.name}
+                    </span>
+                    <Badge variant="outline">{tpl.paperType || 'A4'}</Badge>
+                  </Label>
+                </div>
+              );
+            })}
+          </RadioGroup>
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setTemplatePickerOpen(false);
+                setPendingPrintIds([]);
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              disabled={printingLoading}
+              onClick={() => {
+                const picked =
+                  availableTemplates.find(
+                    (item) => item.id === selectedTemplateId,
+                  ) ?? availableTemplates[0];
+                if (!picked) {
+                  return;
+                }
+                setTemplatePickerOpen(false);
+                void openPrintPreviewWithTemplate(picked, pendingPrintIds);
+              }}
+            >
+              {printingLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : null}
+              确认预览
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Print Preview Modal */}
       <PrintPreviewModal
         open={printPreviewOpen}
         template={activePrintTemplate}
@@ -1280,6 +1512,6 @@ function LowCodeRuntimeView({
           setPrintRecords([]);
         }}
       />
-    </>
+    </div>
   );
 }

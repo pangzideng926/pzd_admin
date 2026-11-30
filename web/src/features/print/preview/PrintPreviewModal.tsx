@@ -1,6 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FilePdfOutlined, PrinterOutlined } from '@ant-design/icons';
-import { Alert, App, Button, Empty, Modal, Space, Spin, Tag } from 'antd';
+import { AlertCircle, FileDown, FileX2, Loader2, Printer } from 'lucide-react';
+import { toast } from 'sonner';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   cleanupHiprintGlobalDom,
   getPrintLockStyleTag,
@@ -68,13 +79,13 @@ export function PrintPreviewModal({
   buildOptions,
   onClose,
 }: PrintPreviewModalProps) {
-  const { message } = App.useApp();
   const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
   const templateInstanceRef = useRef<HiprintTemplateInstance | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [pageCount, setPageCount] = useState(0);
 
   const normalizedData = useMemo(
     () => buildPrintData(data, dictMaps, buildOptions),
@@ -107,6 +118,7 @@ export function PrintPreviewModal({
     const renderPreview = async () => {
       setLoading(true);
       setRenderError(null);
+      setPageCount(0);
       try {
         const { hiprint } = await loadHiprint();
         if (cancelled) {
@@ -123,6 +135,7 @@ export function PrintPreviewModal({
           return;
         }
         appendHiprintHtmlToContainer(containerEl, htmlOutput);
+        setPageCount(containerEl.querySelectorAll('.hiprint-printPaper').length);
       } catch (error) {
         if (!cancelled) {
           setRenderError(
@@ -147,6 +160,7 @@ export function PrintPreviewModal({
       }
       templateInstanceRef.current = null;
       containerEl.innerHTML = '';
+      setPageCount(0);
       cleanupHiprintGlobalDom();
     };
   }, [open, template, containerEl, parsedTemplate, normalizedData]);
@@ -186,88 +200,132 @@ export function PrintPreviewModal({
       if (deferred && typeof (deferred as Promise<unknown>).then === 'function') {
         await (deferred as Promise<unknown>);
       }
-      message.success('已触发 PDF 导出');
+      toast.success('已触发 PDF 导出');
     } catch {
-      message.info('已打开浏览器打印，可选择“另存为 PDF”');
+      toast.info('已打开浏览器打印，可选择“另存为 PDF”');
       window.print();
     } finally {
       setExportingPdf(false);
     }
   };
 
-  return (
-    <Modal
-      open={open}
-      onCancel={onClose}
-      width={980}
-      destroyOnHidden
-      title={
-        <Space>
-          <span>{title || `打印预览${template?.name ? ` - ${template.name}` : ''}`}</span>
-          <Tag color="blue">
-            共 {normalizedData.length > 0 ? normalizedData.length : 1} 份
-          </Tag>
-          {template && (
-            <Tag>
-              {template.paperType || 'A4'} ({template.width}×{template.height}mm)
-            </Tag>
-          )}
-        </Space>
-      }
-      footer={[
-        <Button key="close" onClick={onClose}>
-          关闭
-        </Button>,
-        <Button
-          key="pdf"
-          icon={<FilePdfOutlined />}
-          loading={exportingPdf}
-          disabled={!template || loading}
-          onClick={() => void handleExportPdf()}
-        >
-          导出 PDF
-        </Button>,
-        <Button
-          key="print"
-          type="primary"
-          icon={<PrinterOutlined />}
-          disabled={!template || loading}
-          onClick={handlePrint}
-        >
-          打印
-        </Button>,
-      ]}
-    >
-      {renderError && (
-        <Alert
-          type="error"
-          showIcon
-          message={renderError}
-          style={{ marginBottom: 12 }}
-        />
-      )}
+  const docCount = normalizedData.length > 0 ? normalizedData.length : 1;
 
-      {!template ? (
-        <Empty description="未选择打印模板" />
-      ) : (
-        <Spin spinning={loading}>
-          <div
-            data-testid="print-preview-canvas"
-            style={{
-              maxHeight: '70vh',
-              overflow: 'auto',
-              background: '#f5f5f5',
-              padding: 16,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 16,
-            }}
-          >
-            <div ref={setContainerEl} className="print-preview-hiprint-root" />
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="w-[95vw] max-w-5xl gap-0 p-0 overflow-hidden">
+        <DialogHeader className="border-b border-border px-6 py-4 pr-12">
+          <div className="flex flex-wrap items-center gap-2">
+            <DialogTitle>
+              {title || `打印预览${template?.name ? ` - ${template.name}` : ''}`}
+            </DialogTitle>
+            <Badge variant="info">共 {docCount} 份</Badge>
+            {pageCount > 0 ? (
+              <Badge variant="secondary" className="tabular-nums">
+                {pageCount} 页
+              </Badge>
+            ) : null}
+            {template ? (
+              <Badge variant="outline" className="tabular-nums">
+                {template.paperType || 'A4'} ({template.width}×{template.height}mm ·{' '}
+                {template.orientation === 'landscape' ? '横向' : '纵向'})
+              </Badge>
+            ) : null}
           </div>
-        </Spin>
-      )}
-    </Modal>
+          <DialogDescription className="sr-only">
+            打印模板分页与排版预览弹窗，支持直接打印或导出 PDF。
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="p-5 space-y-3">
+          {renderError ? (
+            <Alert variant="destructive">
+              <AlertCircle className="h-4 w-4" />
+              <AlertDescription>{renderError}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          {!template ? (
+            <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-muted/30 py-16 text-muted-foreground">
+              <FileX2 className="h-10 w-10 opacity-45" />
+              <p className="text-sm">未选择打印模板</p>
+            </div>
+          ) : (
+            <div
+              data-testid="print-preview-canvas"
+              className="relative max-h-[68vh] min-h-[260px] overflow-auto rounded-lg border border-border bg-muted/60 p-6"
+            >
+              <style>{`
+                .print-preview-hiprint-root {
+                  display: flex;
+                  flex-direction: column;
+                  align-items: center;
+                  gap: 20px;
+                }
+                .print-preview-hiprint-root .hiprint-printPaper {
+                  background: #ffffff;
+                  color: #0f172a;
+                  border: 1px solid rgb(226 232 240);
+                  border-radius: 6px;
+                  box-shadow: 0 10px 25px -5px rgb(15 23 42 / 0.1), 0 4px 10px -6px rgb(15 23 42 / 0.08);
+                  position: relative;
+                  overflow: hidden;
+                }
+                .print-preview-hiprint-root .hiprint-printElement-table thead {
+                  display: table-header-group;
+                  background: #f1f5f9;
+                  font-weight: 600;
+                }
+                .print-preview-hiprint-root .hiprint-printElement-tableTarget {
+                  width: 100%;
+                  border-collapse: collapse;
+                }
+                .print-preview-hiprint-root .hiprint-printElement-tableTarget th,
+                .print-preview-hiprint-root .hiprint-printElement-tableTarget td {
+                  border: 1px solid #cbd5e1;
+                  padding: 4px 6px;
+                }
+              `}</style>
+
+              {loading ? (
+                <div className="absolute inset-0 z-10 flex items-center justify-center bg-background/60 backdrop-blur-[1px]">
+                  <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2.5 text-sm text-muted-foreground shadow-sm">
+                    <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                    <span>正在生成打印预览...</span>
+                  </div>
+                </div>
+              ) : null}
+
+              <div ref={setContainerEl} className="print-preview-hiprint-root" />
+            </div>
+          )}
+        </div>
+
+        <DialogFooter className="border-t border-border bg-muted/20 px-6 py-3.5">
+          <Button variant="outline" onClick={onClose}>
+            关闭预览
+          </Button>
+          <Button
+            variant="outline"
+            disabled={!template || loading || exportingPdf}
+            onClick={() => void handleExportPdf()}
+          >
+            {exportingPdf ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <FileDown className="h-4 w-4" />
+            )}
+            导出 PDF
+          </Button>
+          <Button
+            disabled={!template || loading}
+            onClick={handlePrint}
+          >
+            <Printer className="h-4 w-4" />
+            打印
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
