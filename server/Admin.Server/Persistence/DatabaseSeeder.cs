@@ -16,7 +16,7 @@ public static class DatabaseSeeder
         using (db.WithoutTenantFilter())
         using (db.WithoutDataScopeFilter())
         {
-            var menus = await SeedMenusAsync(db, cancellationToken);
+            var (menus, newlySeededMenuIds) = await SeedMenusAsync(db, cancellationToken);
 
             var defaultTenant = await EnsureTenantWithAdminAsync(
                 db,
@@ -26,6 +26,7 @@ public static class DatabaseSeeder
                 adminAccount: "admin",
                 adminName: "默认租户管理员",
                 menus: menus,
+                newlySeededMenuIds: newlySeededMenuIds,
                 cancellationToken: cancellationToken);
 
             await EnsureUserAsync(
@@ -47,6 +48,7 @@ public static class DatabaseSeeder
                 adminAccount: "demo_admin",
                 adminName: "演示租户管理员",
                 menus: menus,
+                newlySeededMenuIds: newlySeededMenuIds,
                 cancellationToken: cancellationToken);
 
             await SeedDefaultDictsAsync(db, defaultTenant.Tenant.Id, cancellationToken);
@@ -54,11 +56,12 @@ public static class DatabaseSeeder
         }
     }
 
-    private static async Task<List<SysMenu>> SeedMenusAsync(ISqlSugarClient db, CancellationToken ct)
+    private static async Task<(List<SysMenu> AllMenus, HashSet<long> NewlySeededIds)> SeedMenusAsync(ISqlSugarClient db, CancellationToken ct)
     {
         var allMenus = await db.Queryable<SysMenu>()
             .Where(m => !m.IsDeleted)
             .ToListAsync(ct);
+        var newlySeededIds = new HashSet<long>();
 
         async Task<SysMenu> EnsureMenu(
             long parentId,
@@ -99,6 +102,7 @@ public static class DatabaseSeeder
             };
             await db.Insertable(entity).ExecuteCommandAsync(ct);
             allMenus.Add(entity);
+            newlySeededIds.Add(entity.Id);
             return entity;
         }
 
@@ -180,11 +184,15 @@ public static class DatabaseSeeder
             ("删除表单", "lowcode:form:delete", 3),
             ("发布表单", "lowcode:form:publish", 4));
 
-        // Print Placeholder
+        // Print
         var printDir = await EnsureMenu(0, MenuType.Directory, "打印管理", "/print", null, "PrinterOutlined", null, 30);
-        await EnsureMenu(printDir.Id, MenuType.Menu, "打印模板", "/print/templates", "print/templates", "FileDoneOutlined", "print:template:view", 1);
+        var printTemplatesMenu = await EnsureMenu(printDir.Id, MenuType.Menu, "打印模板", "/print/templates", "print/templates", "FileDoneOutlined", "print:template:view", 1);
+        await EnsureButtons(printTemplatesMenu.Id,
+            ("新增模板", "print:template:add", 1),
+            ("编辑模板", "print:template:edit", 2),
+            ("删除模板", "print:template:delete", 3));
 
-        return allMenus;
+        return (allMenus, newlySeededIds);
     }
 
     private static async Task<(SysTenant Tenant, SysOrg RootOrg)> EnsureTenantWithAdminAsync(
@@ -195,6 +203,7 @@ public static class DatabaseSeeder
         string adminAccount,
         string adminName,
         IReadOnlyList<SysMenu> menus,
+        IReadOnlySet<long> newlySeededMenuIds,
         CancellationToken cancellationToken)
     {
         var now = DateTime.UtcNow;
@@ -267,11 +276,14 @@ public static class DatabaseSeeder
                 .ToListAsync(cancellationToken))
             .ToHashSet();
 
-        if (existingMenuIds.Count == 0)
+        if (existingMenuIds.Count == 0 || newlySeededMenuIds.Count > 0)
         {
             var excludedIds = TenantService.CollectExcludedPlatformMenuIds(menus);
-            var grants = menus
-                .Where(m => !excludedIds.Contains(m.Id))
+            var targetMenus = existingMenuIds.Count == 0
+                ? menus.Where(m => !excludedIds.Contains(m.Id))
+                : menus.Where(m => newlySeededMenuIds.Contains(m.Id) && !excludedIds.Contains(m.Id) && !existingMenuIds.Contains(m.Id));
+
+            var grants = targetMenus
                 .Select(m => new SysTenantMenu
                 {
                     Id = SnowFlakeSingle.Instance.NextId(),

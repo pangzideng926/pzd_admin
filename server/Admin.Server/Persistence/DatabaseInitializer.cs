@@ -1,4 +1,5 @@
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.Print.Entities;
 using Admin.Server.Features.System.Auth.Entities;
 using Admin.Server.Features.System.Config.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
@@ -41,6 +42,7 @@ public static class DatabaseInitializer
             typeof(LcForm),
             typeof(LcTable),
             typeof(LcColumn),
-            typeof(LcFormVersion));
+            typeof(LcFormVersion),
+            typeof(PrintTemplate));
     }
 }
