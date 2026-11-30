@@ -67,6 +67,12 @@ public sealed class UserColumnsDto
     public string PageCode { get; init; } = string.Empty;
     public List<UserColumnItemDto> Columns { get; init; } = [];
     public bool ShowSystemFields { get; init; }
+
+    /// <summary>是否显示列表“本页合计”（null 表示跟随页面配置默认值）。</summary>
+    public bool? ShowPageSummary { get; init; }
+
+    /// <summary>是否显示列表“全部合计”（null 表示跟随页面配置默认值）。</summary>
+    public bool? ShowTotalSummary { get; init; }
 }
 
 /// <summary>
@@ -82,6 +88,12 @@ public sealed class SaveUserColumnsRequest
 
     /// <summary>是否显示系统字段。</summary>
     public bool ShowSystemFields { get; set; }
+
+    /// <summary>是否显示列表“本页合计”（null 表示跟随页面配置默认值）。</summary>
+    public bool? ShowPageSummary { get; set; }
+
+    /// <summary>是否显示列表“全部合计”（null 表示跟随页面配置默认值）。</summary>
+    public bool? ShowTotalSummary { get; set; }
 }
 
 /// <summary>

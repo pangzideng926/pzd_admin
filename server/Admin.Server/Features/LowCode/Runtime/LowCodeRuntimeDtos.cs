@@ -64,6 +64,9 @@ public sealed class RuntimePageQueryRequest
 
     /// <summary>是否降序排序。</summary>
     public bool? SortDesc { get; set; }
+
+    /// <summary>是否计算并返回后端全量汇总（null 时采用页面配置 basic.showTotalSummary，默认为 true）。</summary>
+    public bool? IncludeSummary { get; set; }
 }
 
 /// <summary>

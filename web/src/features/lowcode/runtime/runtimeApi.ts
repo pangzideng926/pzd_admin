@@ -63,6 +63,8 @@ export interface UserColumnsDto {
   pageCode: string;
   columns: UserColumnItemDto[];
   showSystemFields: boolean;
+  showPageSummary?: boolean | null;
+  showTotalSummary?: boolean | null;
 }
 
 /** 保存用户列展示偏好请求 */
@@ -70,6 +72,13 @@ export interface SaveUserColumnsRequest {
   columns?: UserColumnItemDto[];
   columnsJson?: string;
   showSystemFields: boolean;
+  showPageSummary?: boolean | null;
+  showTotalSummary?: boolean | null;
+}
+
+/** 运行时带汇总分页请求参数 */
+export interface RuntimePageWithSummaryRequest extends RuntimePageRequest {
+  includeSummary?: boolean;
 }
 
 /** 支持动态 SQL 参数的数据源选项查询请求 */
@@ -138,7 +147,7 @@ export const columnsApi = {
 export const runtimeStep2Api = {
   pageWithSummary(
     code: string,
-    body: RuntimePageRequest,
+    body: RuntimePageWithSummaryRequest,
   ): Promise<RuntimePageWithSummaryResult> {
     return http.post<RuntimePageWithSummaryResult>(
       `/lc/${encodeURIComponent(code)}/page`,

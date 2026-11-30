@@ -28,4 +28,12 @@ public class LcUserColumns : EntityBase
     /// <summary>是否显示系统字段（createdAt / updatedAt 等）。</summary>
     [SugarColumn(ColumnName = "show_system_fields")]
     public bool ShowSystemFields { get; set; }
+
+    /// <summary>是否显示列表“本页合计”（null 表示跟随页面配置默认值）。</summary>
+    [SugarColumn(ColumnName = "show_page_summary", IsNullable = true)]
+    public bool? ShowPageSummary { get; set; }
+
+    /// <summary>是否显示列表“全部合计”（null 表示跟随页面配置默认值）。</summary>
+    [SugarColumn(ColumnName = "show_total_summary", IsNullable = true)]
+    public bool? ShowTotalSummary { get; set; }
 }

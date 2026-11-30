@@ -381,6 +381,12 @@ function LowCodeRuntimeView({
   const [showSystemFieldsDraft, setShowSystemFieldsDraft] = useState<
     boolean | null
   >(null);
+  const [showPageSummaryDraft, setShowPageSummaryDraft] = useState<
+    boolean | null
+  >(null);
+  const [showTotalSummaryDraft, setShowTotalSummaryDraft] = useState<
+    boolean | null
+  >(null);
   const [columnSizingDraft, setColumnSizingDraft] = useState<ColumnSizingState>(
     {},
   );
@@ -472,6 +478,17 @@ function LowCodeRuntimeView({
     [draftFilterRows, effectiveSearch.conditions],
   );
 
+  const defaultShowPageSummary = config?.basic.showPageSummary !== false;
+  const defaultShowTotalSummary = config?.basic.showTotalSummary !== false;
+  const effectiveShowPageSummary =
+    showPageSummaryDraft ??
+    columnsQuery.data?.showPageSummary ??
+    defaultShowPageSummary;
+  const effectiveShowTotalSummary =
+    showTotalSummaryDraft ??
+    columnsQuery.data?.showTotalSummary ??
+    defaultShowTotalSummary;
+
   const pageQuery = useQuery({
     queryKey: [
       'lowcode-runtime',
@@ -483,12 +500,14 @@ function LowCodeRuntimeView({
       appliedConditions,
       sortBy,
       sortDesc,
+      effectiveShowTotalSummary,
     ],
     enabled: Boolean(meta) && !isTabRouteActive,
     queryFn: () =>
       runtimeStep2Api.pageWithSummary(code, {
         page,
         pageSize,
+        includeSummary: effectiveShowTotalSummary,
         ...(appliedKeyword ? { keyword: appliedKeyword } : {}),
         ...(appliedConditions.length > 0
           ? { conditions: appliedConditions }
@@ -685,11 +704,15 @@ function LowCodeRuntimeView({
     mutationFn: (req: {
       columns: UserColumnItemDto[];
       showSystemFields: boolean;
+      showPageSummary?: boolean | null;
+      showTotalSummary?: boolean | null;
     }) => columnsApi.save(code, req),
     onSuccess: (updated) => {
       queryClient.setQueryData(['lowcode-runtime', 'columns', code], updated);
       setColumnDraft(null);
       setShowSystemFieldsDraft(null);
+      setShowPageSummaryDraft(null);
+      setShowTotalSummaryDraft(null);
     },
   });
 
@@ -1512,6 +1535,14 @@ function LowCodeRuntimeView({
                   void saveColumnsMutation.mutateAsync({
                     columns: effectiveColumnSettings,
                     showSystemFields: nextShow,
+                    showPageSummary:
+                      showPageSummaryDraft ??
+                      columnsQuery.data?.showPageSummary ??
+                      null,
+                    showTotalSummary:
+                      showTotalSummaryDraft ??
+                      columnsQuery.data?.showTotalSummary ??
+                      null,
                   });
                 }}
               />
@@ -1521,8 +1552,17 @@ function LowCodeRuntimeView({
             <ColumnSettingsPopover
               columns={columnSettingMetas}
               items={effectiveColumnSettings}
+              hasSummaryColumns={hasAnySummaryCol}
+              showPageSummary={effectiveShowPageSummary}
+              showTotalSummary={effectiveShowTotalSummary}
               saving={saveColumnsMutation.isPending}
               onChange={(nextItems) => setColumnDraft(nextItems)}
+              onShowPageSummaryChange={(nextShow) =>
+                setShowPageSummaryDraft(nextShow)
+              }
+              onShowTotalSummaryChange={(nextShow) =>
+                setShowTotalSummaryDraft(nextShow)
+              }
               onSave={async (nextItems) => {
                 const withWidths = nextItems.map((item) => ({
                   ...item,
@@ -1531,6 +1571,8 @@ function LowCodeRuntimeView({
                 await saveColumnsMutation.mutateAsync({
                   columns: withWidths,
                   showSystemFields: effectiveShowSystemFields,
+                  showPageSummary: effectiveShowPageSummary,
+                  showTotalSummary: effectiveShowTotalSummary,
                 });
                 toast.success('列设置已保存');
               }}
@@ -1541,9 +1583,13 @@ function LowCodeRuntimeView({
                 );
                 setColumnSizingDraft({});
                 setColumnDraft(resetItems);
+                setShowPageSummaryDraft(null);
+                setShowTotalSummaryDraft(null);
                 await saveColumnsMutation.mutateAsync({
                   columns: resetItems,
                   showSystemFields: false,
+                  showPageSummary: null,
+                  showTotalSummary: null,
                 });
                 toast.success('已恢复默认列设置');
               }}
@@ -1551,64 +1597,70 @@ function LowCodeRuntimeView({
           </div>
         }
         footerSlot={
-          hasAnySummaryCol && rowsList.length > 0
+          hasAnySummaryCol &&
+          rowsList.length > 0 &&
+          (effectiveShowPageSummary || effectiveShowTotalSummary)
             ? (table) => {
                 const leafCols = table.getVisibleLeafColumns();
                 return (
                   <TableFooter>
-                    <TableRow className="bg-muted/30 hover:bg-muted/30">
-                      {leafCols.map((col) => {
-                        if (col.id === '__index__') {
+                    {effectiveShowPageSummary ? (
+                      <TableRow className="bg-muted/30 hover:bg-muted/30">
+                        {leafCols.map((col) => {
+                          if (col.id === '__index__') {
+                            return (
+                              <TableCell
+                                key={col.id}
+                                className="text-xs font-semibold text-foreground whitespace-nowrap"
+                              >
+                                本页合计
+                              </TableCell>
+                            );
+                          }
+                          const field = businessFieldMap.get(col.id);
                           return (
                             <TableCell
                               key={col.id}
-                              className="text-xs font-semibold text-foreground whitespace-nowrap"
+                              className="text-xs font-semibold tabular-nums"
                             >
-                              本页合计
+                              {field?.list?.summary
+                                ? computeDetailSummary(rowsList, field)
+                                : ''}
                             </TableCell>
                           );
-                        }
-                        const field = businessFieldMap.get(col.id);
-                        return (
-                          <TableCell
-                            key={col.id}
-                            className="text-xs font-semibold tabular-nums"
-                          >
-                            {field?.list?.summary
-                              ? computeDetailSummary(rowsList, field)
-                              : ''}
-                          </TableCell>
-                        );
-                      })}
-                    </TableRow>
-                    <TableRow className="bg-muted/50 hover:bg-muted/50">
-                      {leafCols.map((col) => {
-                        if (col.id === '__index__') {
+                        })}
+                      </TableRow>
+                    ) : null}
+                    {effectiveShowTotalSummary ? (
+                      <TableRow className="bg-muted/50 hover:bg-muted/50">
+                        {leafCols.map((col) => {
+                          if (col.id === '__index__') {
+                            return (
+                              <TableCell
+                                key={col.id}
+                                className="text-xs font-semibold text-primary whitespace-nowrap"
+                              >
+                                全部合计
+                              </TableCell>
+                            );
+                          }
+                          const field = businessFieldMap.get(col.id);
                           return (
                             <TableCell
                               key={col.id}
-                              className="text-xs font-semibold text-primary whitespace-nowrap"
+                              className="text-xs font-semibold text-primary tabular-nums"
                             >
-                              全部合计
+                              {field?.list?.summary
+                                ? formatSummaryValue(
+                                    pageSummaryMap[field.code],
+                                    field,
+                                  )
+                                : ''}
                             </TableCell>
                           );
-                        }
-                        const field = businessFieldMap.get(col.id);
-                        return (
-                          <TableCell
-                            key={col.id}
-                            className="text-xs font-semibold text-primary tabular-nums"
-                          >
-                            {field?.list?.summary
-                              ? formatSummaryValue(
-                                  pageSummaryMap[field.code],
-                                  field,
-                                )
-                              : ''}
-                          </TableCell>
-                        );
-                      })}
-                    </TableRow>
+                        })}
+                      </TableRow>
+                    ) : null}
                   </TableFooter>
                 );
               }

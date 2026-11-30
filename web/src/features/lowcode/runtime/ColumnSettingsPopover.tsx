@@ -15,6 +15,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import type { UserColumnItemDto } from './runtimeApi';
 import type { ColumnSettingMeta } from './runtimeUtils';
@@ -24,18 +25,28 @@ export type { ColumnSettingMeta };
 export interface ColumnSettingsPopoverProps {
   columns: ColumnSettingMeta[];
   items: UserColumnItemDto[];
+  hasSummaryColumns?: boolean;
+  showPageSummary?: boolean;
+  showTotalSummary?: boolean;
   saving?: boolean;
   onChange: (nextItems: UserColumnItemDto[]) => void;
+  onShowPageSummaryChange?: (checked: boolean) => void;
+  onShowTotalSummaryChange?: (checked: boolean) => void;
   onSave: (nextItems: UserColumnItemDto[]) => Promise<void>;
   onReset: () => Promise<void>;
 }
 
-/** 列设置弹出面板：支持列显隐切换、上下排序、左右固定、重置与服务端持久化 */
+/** 列设置弹出面板：支持列显隐切换、上下排序、左右固定、合计行开关、重置与服务端持久化 */
 export function ColumnSettingsPopover({
   columns,
   items,
+  hasSummaryColumns = false,
+  showPageSummary = true,
+  showTotalSummary = true,
   saving = false,
   onChange,
+  onShowPageSummaryChange,
+  onShowTotalSummaryChange,
   onSave,
   onReset,
 }: ColumnSettingsPopoverProps) {
@@ -178,6 +189,43 @@ export function ColumnSettingsPopover({
                 </div>
               );
             })}
+          </div>
+
+          <div className="space-y-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-foreground">
+                合计行显示
+              </span>
+              {!hasSummaryColumns ? (
+                <span className="text-[10px] text-muted-foreground">
+                  需先在字段中配置汇总方式
+                </span>
+              ) : null}
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                <Switch
+                  aria-label="显示本页合计"
+                  checked={showPageSummary}
+                  disabled={!hasSummaryColumns}
+                  onCheckedChange={(checked) =>
+                    onShowPageSummaryChange?.(checked === true)
+                  }
+                />
+                <span>本页合计</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                <Switch
+                  aria-label="显示全部合计"
+                  checked={showTotalSummary}
+                  disabled={!hasSummaryColumns}
+                  onCheckedChange={(checked) =>
+                    onShowTotalSummaryChange?.(checked === true)
+                  }
+                />
+                <span>全部合计</span>
+              </label>
+            </div>
           </div>
 
           <div className="flex items-center justify-end gap-2 border-t border-border pt-2">

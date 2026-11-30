@@ -37,6 +37,12 @@ public sealed class PageBasicConfig
 
     public DrawerConfig? Drawer { get; set; }
     public string? Description { get; set; }
+
+    /// <summary>是否默认显示列表“本页合计”（null 视为 true）。</summary>
+    public bool? ShowPageSummary { get; set; }
+
+    /// <summary>是否默认显示列表“全部合计”（null 视为 true）。</summary>
+    public bool? ShowTotalSummary { get; set; }
 }
 
 /// <summary>

@@ -86,6 +86,10 @@ export interface PageBasicConfig {
   openMode: OpenMode;
   drawer?: DrawerConfig;
   description?: string;
+  /** 是否默认显示列表“本页合计”（未设置视为 true） */
+  showPageSummary?: boolean;
+  /** 是否默认显示列表“全部合计”（未设置视为 true） */
+  showTotalSummary?: boolean;
 }
 
 /** 单头分组配置 */

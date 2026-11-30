@@ -242,9 +242,10 @@ public sealed class LowCodeRuntimeService(
             .Where(f => !LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"header.{f.Code}"))
             .ToList();
 
-        // 在追加分页参数前计算可见列全量汇总
+        // 在追加分页参数前计算可见列全量汇总（关闭全部合计时跳过后端聚合 SQL）
         var summary = new Dictionary<string, decimal?>(StringComparer.Ordinal);
-        if (summaryService is not null)
+        var includeSummary = request.IncludeSummary ?? (config.Basic?.ShowTotalSummary ?? true);
+        if (includeSummary && summaryService is not null)
         {
             var visibleSummaryFields = visibleFields
                 .Where(f => !string.IsNullOrWhiteSpace(f.List?.Summary))

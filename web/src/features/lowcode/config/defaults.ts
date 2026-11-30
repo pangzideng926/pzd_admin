@@ -137,6 +137,8 @@ export function createDefaultPageConfig(): PageConfig {
         size: 60,
       },
       description: '',
+      showPageSummary: true,
+      showTotalSummary: true,
     },
     header: {
       columns: 2,
@@ -205,6 +207,8 @@ export function normalizePageConfig(
           }
         : { placement: 'right', size: 60 },
       description: rawConfig.basic?.description ?? '',
+      showPageSummary: rawConfig.basic?.showPageSummary ?? true,
+      showTotalSummary: rawConfig.basic?.showTotalSummary ?? true,
     },
     header: {
       columns:

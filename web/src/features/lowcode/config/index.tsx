@@ -767,6 +767,53 @@ export default function LowCodeConfigPage() {
                       </div>
                     ) : null}
 
+                    <div className="rounded-lg border border-border bg-muted/20 p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-semibold text-foreground">
+                            列表合计行默认设置
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            设定该页面在列表底部是否默认显示“本页合计 / 全部合计”（用户在运行时列表的列设置中可按个人需要覆盖）
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-6 pt-0.5">
+                        <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">
+                          <Switch
+                            aria-label="默认显示本页合计"
+                            checked={config.basic.showPageSummary !== false}
+                            onCheckedChange={(checked) =>
+                              updateConfigState((prev) => ({
+                                ...prev,
+                                basic: {
+                                  ...prev.basic,
+                                  showPageSummary: checked === true,
+                                },
+                              }))
+                            }
+                          />
+                          <span>显示本页合计</span>
+                        </label>
+                        <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">
+                          <Switch
+                            aria-label="默认显示全部合计"
+                            checked={config.basic.showTotalSummary !== false}
+                            onCheckedChange={(checked) =>
+                              updateConfigState((prev) => ({
+                                ...prev,
+                                basic: {
+                                  ...prev.basic,
+                                  showTotalSummary: checked === true,
+                                },
+                              }))
+                            }
+                          />
+                          <span>显示全部合计（关闭后默认跳过后端全表聚合 SQL）</span>
+                        </label>
+                      </div>
+                    </div>
+
                     <div className="space-y-1.5">
                       <Label htmlFor="basic-description">页面描述</Label>
                       <Textarea

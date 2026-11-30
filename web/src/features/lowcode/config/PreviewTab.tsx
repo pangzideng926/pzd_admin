@@ -23,6 +23,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableFooter,
   TableHead,
   TableHeader,
   TableRow,
@@ -763,6 +764,47 @@ export function PreviewTab({
                     ) : null}
                   </TableRow>
                 </TableBody>
+                {visibleListColumns.some((col) => Boolean(col.list?.summary)) &&
+                (config.basic.showPageSummary !== false ||
+                  config.basic.showTotalSummary !== false) ? (
+                  <TableFooter>
+                    {config.basic.showPageSummary !== false ? (
+                      <TableRow className="bg-muted/30">
+                        <TableCell />
+                        <TableCell className="text-xs font-semibold whitespace-nowrap">
+                          本页合计
+                        </TableCell>
+                        {visibleListColumns.map((col) => (
+                          <TableCell key={col.code} className="text-xs font-semibold tabular-nums">
+                            {col.list?.summary
+                              ? String(computedSample.header[col.code] ?? 0)
+                              : ''}
+                          </TableCell>
+                        ))}
+                        {config.basic.audit === 'confirmAudit' ? <TableCell /> : null}
+                      </TableRow>
+                    ) : null}
+                    {config.basic.showTotalSummary !== false ? (
+                      <TableRow className="bg-muted/50">
+                        <TableCell />
+                        <TableCell className="text-xs font-semibold text-primary whitespace-nowrap">
+                          全部合计
+                        </TableCell>
+                        {visibleListColumns.map((col) => (
+                          <TableCell
+                            key={col.code}
+                            className="text-xs font-semibold text-primary tabular-nums"
+                          >
+                            {col.list?.summary
+                              ? String(computedSample.header[col.code] ?? 0)
+                              : ''}
+                          </TableCell>
+                        ))}
+                        {config.basic.audit === 'confirmAudit' ? <TableCell /> : null}
+                      </TableRow>
+                    ) : null}
+                  </TableFooter>
+                ) : null}
               </Table>
             </div>
           )}

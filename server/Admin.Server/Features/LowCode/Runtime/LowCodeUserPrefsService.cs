@@ -158,7 +158,9 @@ public sealed class LowCodeUserPrefsService(
                 PageId = page.Id,
                 PageCode = page.Code,
                 Columns = [],
-                ShowSystemFields = false
+                ShowSystemFields = false,
+                ShowPageSummary = null,
+                ShowTotalSummary = null
             };
         }
 
@@ -190,7 +192,9 @@ public sealed class LowCodeUserPrefsService(
                 PageCode = page.Code,
                 UserId = userId,
                 ColumnsJson = columnsJson,
-                ShowSystemFields = request.ShowSystemFields
+                ShowSystemFields = request.ShowSystemFields,
+                ShowPageSummary = request.ShowPageSummary,
+                ShowTotalSummary = request.ShowTotalSummary
             };
             await db.Insertable(existing).EnableDiffLogEvent().ExecuteCommandAsync(ct);
         }
@@ -198,11 +202,15 @@ public sealed class LowCodeUserPrefsService(
         {
             existing.ColumnsJson = columnsJson;
             existing.ShowSystemFields = request.ShowSystemFields;
+            existing.ShowPageSummary = request.ShowPageSummary;
+            existing.ShowTotalSummary = request.ShowTotalSummary;
             await db.Updateable(existing)
                 .UpdateColumns(c => new
                 {
                     c.ColumnsJson,
                     c.ShowSystemFields,
+                    c.ShowPageSummary,
+                    c.ShowTotalSummary,
                     c.UpdatedAt,
                     c.UpdatedBy
                 })
@@ -368,7 +376,9 @@ public sealed class LowCodeUserPrefsService(
             PageId = entity.PageId,
             PageCode = entity.PageCode,
             Columns = columns,
-            ShowSystemFields = entity.ShowSystemFields
+            ShowSystemFields = entity.ShowSystemFields,
+            ShowPageSummary = entity.ShowPageSummary,
+            ShowTotalSummary = entity.ShowTotalSummary
         };
     }
 }

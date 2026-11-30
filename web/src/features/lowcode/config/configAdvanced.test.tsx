@@ -562,4 +562,36 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
     expect(within(listPreviewTable).queryByText('总金额')).not.toBeInTheDocument();
     expect(within(listPreviewTable).getByText('订单号')).toBeInTheDocument();
   });
+
+  it('支持 Tab 1 配置默认“本页合计 / 全部合计”开关并在保存草稿时携带', async () => {
+    const user = userEvent.setup();
+    renderConfig(<LowCodeConfigPage />);
+
+    await user.click(await screen.findByText('采购订单'));
+
+    const pageSummarySwitch = screen.getByRole('switch', { name: '默认显示本页合计' });
+    const totalSummarySwitch = screen.getByRole('switch', { name: '默认显示全部合计' });
+    expect(pageSummarySwitch).toBeChecked();
+    expect(totalSummarySwitch).toBeChecked();
+
+    await user.click(totalSummarySwitch);
+    await user.click(pageSummarySwitch);
+    expect(pageSummarySwitch).not.toBeChecked();
+    expect(totalSummarySwitch).not.toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: /保存草稿/ }));
+    await waitFor(() => {
+      expect(mocks.update).toHaveBeenCalledWith(
+        'p-po',
+        expect.objectContaining({
+          config: expect.objectContaining({
+            basic: expect.objectContaining({
+              showPageSummary: false,
+              showTotalSummary: false,
+            }),
+          }),
+        }),
+      );
+    });
+  });
 });

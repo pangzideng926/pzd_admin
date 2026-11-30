@@ -280,14 +280,18 @@ public sealed class LowCodeFieldPermAndExportTests
         (await client.SendAsync(Authorized(HttpMethod.Delete, $"/api/v1/lc/sales_order/schemes/{s2Id}", adminToken)))
             .StatusCode.Should().Be(HttpStatusCode.OK);
 
-        // 5. 列配置 GET / PUT（按用户隔离 + ShowSystemFields）
+        // 5. 列配置 GET / PUT（按用户隔离 + ShowSystemFields + 本页/全部合计个人覆盖）
         var initCols = (await (await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/lc/sales_order/columns", adminToken)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
         initCols.GetProperty("showSystemFields").GetBoolean().Should().BeFalse();
+        initCols.GetProperty("showPageSummary").ValueKind.Should().Be(JsonValueKind.Null);
+        initCols.GetProperty("showTotalSummary").ValueKind.Should().Be(JsonValueKind.Null);
 
         var putColsRes = await client.SendAsync(Authorized(HttpMethod.Put, "/api/v1/lc/sales_order/columns", adminToken, new
         {
             showSystemFields = true,
+            showPageSummary = false,
+            showTotalSummary = false,
             columns = new object[]
             {
                 new { code = "order_no", visible = true, width = 200, pin = (string?)"left" },
@@ -300,11 +304,28 @@ public sealed class LowCodeFieldPermAndExportTests
         var adminCols = (await (await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/lc/sales_order/columns", adminToken)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
         adminCols.GetProperty("showSystemFields").GetBoolean().Should().BeTrue();
+        adminCols.GetProperty("showPageSummary").GetBoolean().Should().BeFalse();
+        adminCols.GetProperty("showTotalSummary").GetBoolean().Should().BeFalse();
         adminCols.GetProperty("columns").GetArrayLength().Should().Be(3);
+
+        // 重置为 null 表示跟随页面配置默认
+        var resetColsRes = await client.SendAsync(Authorized(HttpMethod.Put, "/api/v1/lc/sales_order/columns", adminToken, new
+        {
+            showSystemFields = false,
+            showPageSummary = (bool?)null,
+            showTotalSummary = (bool?)null,
+            columns = Array.Empty<object>()
+        }));
+        resetColsRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var adminColsReset = (await resetColsRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        adminColsReset.GetProperty("showPageSummary").ValueKind.Should().Be(JsonValueKind.Null);
+        adminColsReset.GetProperty("showTotalSummary").ValueKind.Should().Be(JsonValueKind.Null);
 
         var user2Cols = (await (await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/lc/sales_order/columns", user2Token)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
         user2Cols.GetProperty("showSystemFields").GetBoolean().Should().BeFalse();
+        user2Cols.GetProperty("showPageSummary").ValueKind.Should().Be(JsonValueKind.Null);
+        user2Cols.GetProperty("showTotalSummary").ValueKind.Should().Be(JsonValueKind.Null);
         user2Cols.GetProperty("columns").GetArrayLength().Should().Be(0);
     }
 
@@ -507,5 +528,53 @@ public sealed class LowCodeFieldPermAndExportTests
             .GetProperty("data").GetProperty("summary");
         clerkPageSummary.GetProperty("total_amount").GetDecimal().Should().Be(1500m);
         clerkPageSummary.TryGetProperty("cost_amount", out _).Should().BeFalse();
+
+        // 8. 传入 includeSummary: false 时跳过后端聚合计算，直接返回空 summary
+        var skipSummaryPageRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/sales_order/page", adminToken, new
+        {
+            page = 1,
+            pageSize = 15,
+            includeSummary = false
+        }));
+        skipSummaryPageRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var skippedSummary = (await skipSummaryPageRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("summary");
+        skippedSummary.EnumerateObject().Should().BeEmpty();
+
+        // 9. 页面配置 basic.showTotalSummary = false 时默认不计算 summary，显式传 includeSummary: true 可覆盖计算
+        var noTotalSummaryCfg = BuildSalesOrderConfig();
+        noTotalSummaryCfg.Basic.Code = "sales_order_nosum";
+        noTotalSummaryCfg.Basic.Name = "无默认总计订单";
+        noTotalSummaryCfg.Basic.ShowPageSummary = false;
+        noTotalSummaryCfg.Basic.ShowTotalSummary = false;
+        noTotalSummaryCfg.Header.Fields[0].Unique = false;
+        await CreateAndPublishAsync(client, adminToken, noTotalSummaryCfg);
+
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/sales_order_nosum", adminToken, new
+        {
+            order_no = "NS-001",
+            customer = "客户A",
+            total_amount = 88.80m,
+            lines = new[] { new { sku = "SKU-1", qty = 1, unit_cost = 10m } }
+        }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var defaultNoSumRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/sales_order_nosum/page", adminToken, new
+        {
+            page = 1,
+            pageSize = 15
+        }));
+        defaultNoSumRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await defaultNoSumRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("summary").EnumerateObject().Should().BeEmpty();
+
+        var overrideIncludeSumRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/sales_order_nosum/page", adminToken, new
+        {
+            page = 1,
+            pageSize = 15,
+            includeSummary = true
+        }));
+        overrideIncludeSumRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await overrideIncludeSumRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("summary").GetProperty("total_amount").GetDecimal().Should().Be(88.80m);
     }
 }

@@ -913,4 +913,85 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
       );
     });
   });
+
+  it('respects PageConfig summary defaults and lets user toggle page/total summary in ColumnSettingsPopover', async () => {
+    const user = userEvent.setup();
+
+    // 1. 页面配置默认关闭“全部合计”，保留“本页合计”
+    const noTotalMeta: RuntimeMetaDto = {
+      pageId: 'page-sales-nosum',
+      code: 'sales_order',
+      name: '销售订单',
+      version: 2,
+      config: buildAdvancedConfig({
+        basic: {
+          code: 'sales_order',
+          name: '销售订单',
+          layout: 'masterDetail',
+          audit: 'confirmAudit',
+          openMode: 'drawer',
+          drawer: { placement: 'right', size: 65 },
+          showPageSummary: true,
+          showTotalSummary: false,
+        },
+      }),
+      fieldPermissions: {
+        'header.margin_rate': 'Hidden',
+        'details.items.cost': 'ReadOnly',
+      },
+      permissions: ['lc:sales_order:view'],
+    };
+    mocks.getMeta.mockResolvedValueOnce(noTotalMeta);
+
+    renderAdvancedRuntime('/lc/sales_order');
+    expect(await screen.findByText('SO-001')).toBeInTheDocument();
+
+    expect(mocks.pageWithSummary).toHaveBeenCalledWith(
+      'sales_order',
+      expect.objectContaining({ includeSummary: false }),
+    );
+    expect(screen.getByText('本页合计')).toBeInTheDocument();
+    expect(screen.queryByText('全部合计')).not.toBeInTheDocument();
+
+    // 2. 用户在列设置中开启“全部合计”、关闭“本页合计”并保存
+    await user.click(screen.getByRole('button', { name: '列设置' }));
+    await user.click(screen.getByRole('switch', { name: '显示全部合计' }));
+    await user.click(screen.getByRole('switch', { name: '显示本页合计' }));
+    await user.click(screen.getByRole('button', { name: /保存列设置/ }));
+
+    await waitFor(() => {
+      expect(mocks.columnsSave).toHaveBeenLastCalledWith(
+        'sales_order',
+        expect.objectContaining({
+          showPageSummary: false,
+          showTotalSummary: true,
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(mocks.pageWithSummary).toHaveBeenLastCalledWith(
+        'sales_order',
+        expect.objectContaining({ includeSummary: true }),
+      );
+    });
+    expect(screen.queryByText('本页合计')).not.toBeInTheDocument();
+    expect(screen.getByText('全部合计')).toBeInTheDocument();
+
+    // 3. 重置恢复页面配置默认（null 覆盖）
+    await user.click(screen.getByRole('button', { name: '列设置' }));
+    await user.click(screen.getByRole('button', { name: '重置' }));
+    await waitFor(() => {
+      expect(mocks.columnsSave).toHaveBeenLastCalledWith(
+        'sales_order',
+        expect.objectContaining({
+          showPageSummary: null,
+          showTotalSummary: null,
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByText('本页合计')).toBeInTheDocument();
+      expect(screen.queryByText('全部合计')).not.toBeInTheDocument();
+    });
+  }, 15000);
 });
