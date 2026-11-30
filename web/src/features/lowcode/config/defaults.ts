@@ -554,11 +554,13 @@ export function applySystemSourceToConfig(
     ? (source.category as PageCategory)
     : (prev.basic.category ?? 'business');
   const nextAudit: AuditMode =
-    source.auditMode === 'confirmAudit' || source.auditMode === 'none'
-      ? source.auditMode
-      : prev.basic.audit === 'confirmAudit'
-        ? 'confirmAudit'
-        : 'none';
+    source.auditMode === 'confirmAudit'
+      ? 'confirmAudit'
+      : source.auditMode === 'none'
+        ? 'none'
+        : prev.basic.audit === 'confirmAudit'
+          ? 'confirmAudit'
+          : 'none';
 
   const sysHeaderMap = new Map(
     (source.headerFields ?? []).map((f) => [f.code.toLowerCase(), f]),
