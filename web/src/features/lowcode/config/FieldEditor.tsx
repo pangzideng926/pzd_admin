@@ -11,8 +11,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { lowcodeDatasourcesApi } from '../api';
 import {
+  CONTROL_DATATYPE_COMPATIBILITY,
   SELECTION_CONTROLS,
   suggestFieldCode,
+  toPhysicalColumnName,
   type DataSourceRef,
   type Field,
   type FieldControlType,
@@ -22,11 +24,13 @@ import {
   type FillMap,
   type HeaderGroup,
   type JsonLogic,
+  type SystemFieldDescriptor,
 } from '@/shared/lowcode';
 import {
   FIELD_CONTROL_OPTIONS,
   FIELD_DATATYPE_OPTIONS,
   FIELD_DEFAULT_TYPE_OPTIONS,
+  FIELD_SLOT_OPTIONS,
   isControlCompatible,
 } from './defaults';
 
@@ -34,6 +38,8 @@ export interface FieldEditorProps {
   field: Field;
   scope: 'header' | 'detail';
   groups?: readonly HeaderGroup[];
+  isSystemStorage?: boolean;
+  systemField?: SystemFieldDescriptor | null;
   onChange: (nextField: Field) => void;
 }
 
@@ -206,10 +212,20 @@ export function FieldEditor({
   field,
   scope,
   groups = [],
+  isSystemStorage = false,
+  systemField = null,
   onChange,
 }: FieldEditorProps) {
   const [dsSearch, setDsSearch] = useState('');
   const [manualSqlInput, setManualSqlInput] = useState(false);
+
+  const isSystemField = Boolean(isSystemStorage && systemField);
+  const isExtensionField = Boolean(isSystemStorage && !systemField);
+  const isRequiredLocked = Boolean(isSystemField && systemField?.required);
+  const physicalColumnName = useMemo(
+    () => (isExtensionField ? toPhysicalColumnName(field.code, true) : field.code),
+    [isExtensionField, field.code],
+  );
 
   const datasourcesQuery = useQuery({
     queryKey: ['lowcode-datasources', 'all'],
@@ -249,7 +265,8 @@ export function FieldEditor({
   const handleLabelChange = (nextLabel: string) => {
     const prevSuggested = suggestFieldCode(field.label);
     const shouldAutoUpdateCode =
-      !field.code || field.code === prevSuggested || field.code === 'field';
+      !isSystemField &&
+      (!field.code || field.code === prevSuggested || field.code === 'field');
     const nextCode = shouldAutoUpdateCode
       ? suggestFieldCode(nextLabel)
       : field.code;
@@ -263,9 +280,10 @@ export function FieldEditor({
 
   const handleControlChange = (nextControl: FieldControlType) => {
     const controlMeta = FIELD_CONTROL_OPTIONS.find((o) => o.value === nextControl);
-    const nextDataType = isControlCompatible(field.dataType, nextControl)
-      ? field.dataType
-      : (controlMeta?.defaultDataType ?? field.dataType);
+    const nextDataType =
+      isSystemField || isControlCompatible(field.dataType, nextControl)
+        ? field.dataType
+        : (controlMeta?.defaultDataType ?? field.dataType);
 
     let nextSource = nextControl === 'attachment' ? undefined : field.source;
     if (SELECTION_CONTROLS.has(nextControl) && !nextSource) {
@@ -298,6 +316,40 @@ export function FieldEditor({
 
   return (
     <Tabs defaultValue="data" className="w-full">
+      {isSystemStorage ? (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs">
+          <div className="flex items-center gap-2">
+            {isSystemField ? (
+              <>
+                <Badge variant="info">系统字段</Badge>
+                <span className="text-muted-foreground">
+                  类型、长度、精度与系统必填约束已锁定
+                </span>
+              </>
+            ) : (
+              <>
+                <Badge variant="purple">扩展列 (ext_)</Badge>
+                <span className="text-muted-foreground">
+                  扩展字段将自动映射为 <code className="font-mono">ext_</code> 物理列
+                </span>
+              </>
+            )}
+          </div>
+          {isExtensionField ? (
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] text-muted-foreground">物理列名：</span>
+              <Input
+                aria-label="物理列名"
+                readOnly
+                disabled
+                value={physicalColumnName}
+                className="h-6 w-36 font-mono text-[11px]"
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       <TabsList className="grid w-full grid-cols-3">
         <TabsTrigger value="data">数据</TabsTrigger>
         <TabsTrigger value="form">表单</TabsTrigger>
@@ -325,24 +377,28 @@ export function FieldEditor({
               <Label htmlFor="field-prop-code" className="text-xs">
                 字段编码 <span className="text-destructive">*</span>
               </Label>
-              <button
-                type="button"
-                onClick={() =>
-                  onChange({
-                    ...field,
-                    code: suggestFieldCode(field.label),
-                  })
-                }
-                className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-primary hover:underline"
-              >
-                <Sparkles className="h-3 w-3" />
-                生成编码
-              </button>
+              {!isSystemField ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange({
+                      ...field,
+                      code: suggestFieldCode(field.label),
+                    })
+                  }
+                  className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-primary hover:underline"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  生成编码
+                </button>
+              ) : null}
             </div>
             <Input
               id="field-prop-code"
               aria-label="字段编码"
               value={field.code}
+              readOnly={isSystemField}
+              disabled={isSystemField}
               placeholder="小写字母+数字+下划线"
               onChange={(e) => onChange({ ...field, code: e.target.value })}
             />
@@ -364,6 +420,9 @@ export function FieldEditor({
               options={FIELD_CONTROL_OPTIONS.map((opt) => ({
                 label: opt.label,
                 value: opt.value,
+                disabled:
+                  isSystemField &&
+                  !CONTROL_DATATYPE_COMPATIBILITY[field.dataType]?.has(opt.value),
               }))}
             />
           </div>
@@ -382,6 +441,7 @@ export function FieldEditor({
             <SimpleSelect
               id="field-prop-datatype"
               aria-label="数据类型"
+              disabled={isSystemField}
               value={field.dataType}
               onValueChange={(val) =>
                 onChange({ ...field, dataType: val as FieldDataType })
@@ -401,9 +461,11 @@ export function FieldEditor({
             </Label>
             <Input
               id="field-prop-length"
+              aria-label="最大长度"
               type="number"
               min={1}
               max={4000}
+              disabled={isSystemField}
               value={field.length ?? ''}
               onChange={(e) =>
                 onChange({
@@ -423,9 +485,11 @@ export function FieldEditor({
               </Label>
               <Input
                 id="field-prop-precision"
+                aria-label="总精度"
                 type="number"
                 min={1}
                 max={38}
+                disabled={isSystemField}
                 value={field.precision ?? 18}
                 onChange={(e) =>
                   onChange({
@@ -441,9 +505,11 @@ export function FieldEditor({
               </Label>
               <Input
                 id="field-prop-scale"
+                aria-label="小数位数"
                 type="number"
                 min={0}
                 max={38}
+                disabled={isSystemField}
                 value={field.scale ?? 2}
                 onChange={(e) =>
                   onChange({
@@ -459,15 +525,23 @@ export function FieldEditor({
         <div className="flex flex-wrap items-center gap-6 rounded-lg border border-border bg-muted/20 px-3 py-2">
           <label className="flex items-center gap-2 text-xs font-medium">
             <Switch
+              aria-label="必填"
+              disabled={isRequiredLocked}
               checked={Boolean(field.required)}
               onCheckedChange={(checked) =>
                 onChange({ ...field, required: checked })
               }
             />
-            <span>必填</span>
+            <span>
+              必填
+              {isRequiredLocked ? (
+                <span className="ml-1 text-[11px] text-muted-foreground">（系统必选）</span>
+              ) : null}
+            </span>
           </label>
           <label className="flex items-center gap-2 text-xs font-medium">
             <Switch
+              aria-label="租户内唯一"
               checked={Boolean(field.unique)}
               onCheckedChange={(checked) =>
                 onChange({ ...field, unique: checked })
@@ -475,6 +549,55 @@ export function FieldEditor({
             />
             <span>租户内唯一</span>
           </label>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="field-prop-slot" className="text-xs">
+              数量槽标识 (slot)
+            </Label>
+            {field.slot ? (
+              <button
+                type="button"
+                className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground"
+                onClick={() => onChange({ ...field, slot: undefined })}
+              >
+                清除
+              </button>
+            ) : null}
+          </div>
+          <Input
+            id="field-prop-slot"
+            aria-label="数量槽"
+            value={field.slot ?? ''}
+            placeholder="选填，如：plan / done / ok / ng / scrap / returned"
+            className="font-mono text-xs"
+            onChange={(e) =>
+              onChange({
+                ...field,
+                slot: e.target.value.trim() || undefined,
+              })
+            }
+          />
+          <div className="flex flex-wrap gap-1">
+            {FIELD_SLOT_OPTIONS.map((opt) => (
+              <Button
+                key={opt.value}
+                type="button"
+                size="sm"
+                variant={field.slot === opt.value ? 'default' : 'outline'}
+                className="h-6 px-2 font-mono text-[10px]"
+                onClick={() =>
+                  onChange({
+                    ...field,
+                    slot: field.slot === opt.value ? undefined : opt.value,
+                  })
+                }
+              >
+                {opt.value}
+              </Button>
+            ))}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -975,6 +1098,28 @@ export function FieldEditor({
               />
             </div>
           ) : null}
+        </div>
+
+        <div className="flex items-center justify-between rounded-lg border border-border bg-muted/20 px-3 py-2">
+          <div className="space-y-0.5">
+            <span className="text-xs font-medium text-foreground">
+              配置只读 (form.readonly)
+            </span>
+            <p className="text-[11px] text-muted-foreground">
+              开启后该字段在新增/编辑表单中始终为只读展示
+            </p>
+          </div>
+          <Switch
+            id="field-form-readonly"
+            aria-label="配置只读"
+            checked={Boolean(field.form?.readonly)}
+            onCheckedChange={(readonly) =>
+              onChange({
+                ...field,
+                form: { ...field.form, readonly },
+              })
+            }
+          />
         </div>
 
         <JsonLogicInput

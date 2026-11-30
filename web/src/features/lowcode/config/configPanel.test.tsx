@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   publish: vi.fn(),
   menuTree: vi.fn(),
   authMe: vi.fn(),
+  systemSourcesList: vi.fn(),
 }));
 
 vi.mock('../api', () => ({
@@ -35,6 +36,9 @@ vi.mock('../api', () => ({
   },
   lowcodeExtensibilityApi: {
     list: vi.fn().mockResolvedValue({ handlers: [], actions: [] }),
+  },
+  lowcodeSystemSourcesApi: {
+    list: mocks.systemSourcesList,
   },
   lowcodeFieldPermMatrixApi: {
     get: vi.fn().mockResolvedValue({
@@ -174,18 +178,65 @@ function makeSampleConfig(overrides?: Partial<PageConfig>): PageConfig {
         ],
       },
     ],
-    actions: {
-      builtin: {
-        add: true,
-        edit: true,
-        delete: true,
-        export: true,
-        print: true,
-        confirm: true,
-        audit: true,
+    actions: [
+      {
+        code: 'new',
+        label: '新增',
+        sort: 1,
+        scope: 'toolbar',
+        handler: 'builtin.new',
+        permission: 'create',
+        enabled: true,
       },
-      custom: [],
-    },
+      {
+        code: 'edit',
+        label: '编辑',
+        sort: 2,
+        scope: 'row',
+        handler: 'builtin.edit',
+        permission: 'update',
+        enabled: true,
+      },
+      {
+        code: 'view',
+        label: '查看',
+        sort: 3,
+        scope: 'row',
+        handler: 'builtin.view',
+        permission: 'select',
+        enabled: true,
+      },
+      {
+        code: 'delete',
+        label: '删除',
+        sort: 4,
+        scope: 'batch',
+        handler: 'builtin.delete',
+        permission: 'delete',
+        enabled: true,
+        blockedWhenHeld: true,
+      },
+      {
+        code: 'confirm',
+        label: '确认',
+        sort: 5,
+        scope: 'batch',
+        handler: 'builtin.flow.confirm',
+        permission: 'audit',
+        enabled: true,
+        blockedWhenHeld: true,
+      },
+      {
+        code: 'audit',
+        label: '审核',
+        sort: 6,
+        scope: 'batch',
+        handler: 'builtin.flow.audit',
+        permission: 'audit',
+        enabled: true,
+        blockedWhenHeld: true,
+      },
+    ],
     prints: [],
     rules: [],
     menu: {
@@ -270,6 +321,116 @@ describe('LowCodeConfigPage', () => {
       },
     ]);
 
+    mocks.systemSourcesList.mockResolvedValue([
+      {
+        code: 'demo_order',
+        name: '示例销售订单',
+        category: 'business',
+        auditMode: 'confirmAudit',
+        headerTable: 'sys_demo_order',
+        detailTables: [
+          {
+            code: 'lines',
+            title: '订单明细',
+            physicalTable: 'sys_demo_order_line',
+            fields: [
+              {
+                code: 'item_name',
+                label: '品名',
+                dataType: 'string',
+                length: 120,
+                control: 'input',
+                editable: true,
+                required: true,
+                unique: false,
+                filterable: false,
+                sortable: false,
+              },
+              {
+                code: 'qty',
+                label: '数量',
+                dataType: 'decimal',
+                precision: 18,
+                scale: 4,
+                control: 'decimal',
+                editable: true,
+                required: true,
+                unique: false,
+                filterable: false,
+                sortable: false,
+              },
+            ],
+          },
+        ],
+        headerFields: [
+          {
+            code: 'order_no',
+            label: '订单号',
+            dataType: 'string',
+            length: 64,
+            control: 'serial',
+            editable: true,
+            required: true,
+            unique: true,
+            filterable: true,
+            sortable: true,
+          },
+          {
+            code: 'customer_name',
+            label: '客户名称',
+            dataType: 'string',
+            length: 120,
+            control: 'input',
+            editable: true,
+            required: true,
+            unique: false,
+            filterable: true,
+            sortable: true,
+          },
+        ],
+        detailFieldsByTable: {
+          lines: [
+            {
+              code: 'item_name',
+              label: '品名',
+              dataType: 'string',
+              length: 120,
+              control: 'input',
+              editable: true,
+              required: true,
+              unique: false,
+              filterable: false,
+              sortable: false,
+            },
+            {
+              code: 'qty',
+              label: '数量',
+              dataType: 'decimal',
+              precision: 18,
+              scale: 4,
+              control: 'decimal',
+              editable: true,
+              required: true,
+              unique: false,
+              filterable: false,
+              sortable: false,
+            },
+          ],
+        },
+        allowedActions: [
+          'builtin.new',
+          'builtin.edit',
+          'builtin.view',
+          'builtin.delete',
+          'builtin.flow.confirm',
+          'builtin.flow.audit',
+        ],
+        statusFields: ['doc_status'],
+        filterableFields: ['order_no', 'customer_name'],
+        sortableFields: ['order_no'],
+      },
+    ]);
+
     mocks.create.mockImplementation(async ({ config }: { config: PageConfig }) => ({
       id: 'p-new',
       code: config.basic.code,
@@ -313,17 +474,30 @@ describe('LowCodeConfigPage', () => {
     await user.type(nameInput, '销售出库');
     expect(screen.getByLabelText('页面编码')).toHaveValue('xsck');
 
-    // 切换到单头 Tab，输入字段名称添加字段并验证 suggestFieldCode 自动建议编码
+    // 校验 WP3 基本信息新字段：autoAudit 绑定参数 + 添加自定义业务状态
+    await user.click(screen.getByLabelText('保存即审核'));
+    await user.click(await screen.findByText('绑定系统参数 ({ param })'));
+    await user.type(screen.getByLabelText('自动审核参数键'), 'so.auto_audit');
+
+    await user.click(screen.getByRole('button', { name: /添加业务状态/ }));
+    expect(screen.getByLabelText('状态名称')).toHaveValue('业务状态1');
+    expect(screen.getByLabelText('状态编码')).toHaveValue('biz_status');
+
+    // 切换到单头 Tab，输入字段名称添加字段并验证 suggestFieldCode 自动建议编码、数量槽与只读配置
     await user.click(screen.getByRole('tab', { name: /单头 \(1\)/ }));
     await user.type(screen.getByLabelText('新增单头字段名称'), '物料名称');
     await user.click(screen.getByRole('button', { name: /添加字段/ }));
 
     expect(screen.getByRole('tab', { name: /单头 \(2\)/ })).toBeInTheDocument();
     expect(screen.getByLabelText('字段编码')).toHaveValue('wlmc');
+    await user.type(screen.getByLabelText('数量槽'), 'plan');
 
     // 编辑属性面板的 表单 与 列表 分组
     await user.click(screen.getByRole('tab', { name: '表单' }));
     expect(screen.getByLabelText('栅格列跨度')).toBeInTheDocument();
+    const readonlySwitch = screen.getByRole('switch', { name: '配置只读' });
+    await user.click(readonlySwitch);
+    expect(readonlySwitch).toBeChecked();
     await user.click(screen.getByRole('tab', { name: '列表' }));
     expect(screen.getByLabelText('汇总方式')).toBeInTheDocument();
 
@@ -340,12 +514,12 @@ describe('LowCodeConfigPage', () => {
     expect(screen.getByText('lc:xsck:other')).toBeInTheDocument();
 
     // 校验已实现的操作与规则 Tab
-    await user.click(screen.getByRole('tab', { name: /操作 \(0\)/ }));
-    expect(screen.getByText('内置标准操作')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /操作 \(9\)/ }));
+    expect(screen.getByText('统一页面操作 (9)')).toBeInTheDocument();
     await user.click(screen.getByRole('tab', { name: /校验规则 \(0\)/ }));
     expect(screen.getByText('规则列表 (0)')).toBeInTheDocument();
 
-    // 保存草稿
+    // 保存草稿，验证携带 WP3 category / storage / autoAudit / statusFields 与 PageAction[]
     await user.click(screen.getByRole('button', { name: /保存草稿/ }));
     await waitFor(() => {
       expect(mocks.create).toHaveBeenCalledWith(
@@ -354,7 +528,17 @@ describe('LowCodeConfigPage', () => {
             basic: expect.objectContaining({
               code: 'xsck',
               name: '销售出库',
+              category: 'business',
+              storage: 'auto',
+              autoAudit: { param: 'so.auto_audit' },
             }),
+            statusFields: expect.arrayContaining([
+              expect.objectContaining({ code: 'biz_status' }),
+            ]),
+            actions: expect.arrayContaining([
+              expect.objectContaining({ code: 'new', handler: 'builtin.new' }),
+              expect.objectContaining({ code: 'hold', handler: 'builtin.hold' }),
+            ]),
           }),
         }),
       );
@@ -368,9 +552,10 @@ describe('LowCodeConfigPage', () => {
     expect(await screen.findByText('采购订单')).toBeInTheDocument();
     await user.click(screen.getByText('采购订单'));
 
-    // 已发布页面编码只读且展示明细数量 Tab
+    // 已发布页面编码与存储方式只读且展示明细数量 Tab
     const codeInput = screen.getByLabelText('页面编码');
     expect(codeInput).toBeDisabled();
+    expect(screen.getByLabelText('存储方式')).toBeDisabled();
     expect(screen.getByRole('tab', { name: /单头 \(2\)/ })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /单身 \(1\)/ })).toBeInTheDocument();
 
@@ -443,5 +628,74 @@ describe('LowCodeConfigPage', () => {
       expect(mocks.authMe).toHaveBeenCalledTimes(1);
     });
     expect(useAuthStore.getState().permissions).toContain('lc:purchase_order:select');
+  });
+
+  it('supports system source binding, locks system fields, marks ext_ columns, and configures detail kind/blankRow', async () => {
+    const user = userEvent.setup();
+    renderConfigPage(<LowCodeConfigPage />);
+
+    expect(await screen.findByText('采购订单')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /新建页面/ }));
+    await user.type(screen.getByLabelText('页面名称'), '系统销售订单');
+
+    // 切换存储方式为 system 并选择 demo_order
+    await user.click(screen.getByLabelText('存储方式'));
+    await user.click(await screen.findByText('绑定系统表 (system)'));
+
+    const sysSourceTrigger = await screen.findByLabelText('系统数据源');
+    await user.click(sysSourceTrigger);
+    await user.click(
+      await screen.findByText('示例销售订单 (demo_order · sys_demo_order)'),
+    );
+
+    // 验证自动带出单头与单身字段及主从布局
+    expect(screen.getByRole('tab', { name: /单头 \(2\)/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /单身 \(1\)/ })).toBeInTheDocument();
+
+    // 进入单头 Tab 验证系统字段锁定与扩展列 ext_ 标识
+    await user.click(screen.getByRole('tab', { name: /单头 \(2\)/ }));
+    expect(screen.getAllByText('系统字段').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByLabelText('字段编码')).toBeDisabled();
+    expect(screen.getByLabelText('数据类型')).toBeDisabled();
+    expect(screen.getByLabelText('最大长度')).toBeDisabled();
+    expect(screen.getByRole('switch', { name: '必填' })).toBeDisabled();
+
+    // 新增扩展字段
+    await user.type(screen.getByLabelText('新增单头字段名称'), '紧急程度');
+    await user.click(screen.getByRole('button', { name: /添加字段/ }));
+    expect(screen.getAllByText('扩展列 (ext_)').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByLabelText('物理列名')).toHaveValue('ext_jjcd');
+
+    // 进入单身 Tab 配置明细表类型与默认空行开关
+    await user.click(screen.getByRole('tab', { name: /单身 \(1\)/ }));
+    const blankRowSwitch = screen.getByRole('switch', { name: '默认保留空行' });
+    expect(blankRowSwitch).toBeChecked();
+    await user.click(blankRowSwitch);
+    expect(blankRowSwitch).not.toBeChecked();
+
+    await user.click(screen.getByLabelText('明细表类型'));
+    await user.click(await screen.findByText('执行记录表 (record)'));
+
+    // 保存草稿并校验提交结果
+    await user.click(screen.getByRole('button', { name: /保存草稿/ }));
+    await waitFor(() => {
+      expect(mocks.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          config: expect.objectContaining({
+            basic: expect.objectContaining({
+              storage: 'system',
+              systemSource: 'demo_order',
+            }),
+            details: expect.arrayContaining([
+              expect.objectContaining({
+                code: 'lines',
+                kind: 'record',
+                blankRow: false,
+              }),
+            ]),
+          }),
+        }),
+      );
+    });
   });
 });
