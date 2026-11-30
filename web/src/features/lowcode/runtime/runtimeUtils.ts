@@ -1,13 +1,22 @@
+import type { CSSProperties } from 'react';
 import dayjs from 'dayjs';
 import { ApiClientError } from '@/shared/api/client';
 import type { ValidationErrorItem } from '@/shared/api/types';
 import {
   applyComputeRules,
+  buildEvalData,
+  evaluateCondition,
+  type BatchActionResult,
   type CustomAction,
   type DataSourceRef,
+  type DetailTable,
   type Field,
   type FieldPermissionMode,
+  type PageAction,
   type PageConfig,
+  type RuleWarningAckItem,
+  type StandardPermissionAction,
+  type StatusField,
 } from '@/shared/lowcode';
 import type {
   RuntimeCondition,
@@ -15,6 +24,11 @@ import type {
   RuntimeOptionItem,
   RuntimeRecord,
 } from '../api';
+import type {
+  RuntimeActionExecuteRequest,
+  SourceLineLinkInput,
+  SourceLinkInput,
+} from './runtimeApi';
 
 export interface ResolvedRuntimeRoute {
   code: string;
@@ -201,10 +215,108 @@ export function buildDefaultFieldValue(field: Field): unknown {
   }
 }
 
-/** 初始化表单的单头与单身状态 */
+/** 收集明细表中作为 compute 规则目标的字段集合 */
+export function getDetailComputeTargetFields(
+  config: PageConfig,
+): Map<string, Set<string>> {
+  const result = new Map<string, Set<string>>();
+  for (const rule of config.rules ?? []) {
+    if (
+      rule.type === 'compute' &&
+      rule.target &&
+      rule.scope &&
+      typeof rule.scope === 'object' &&
+      typeof rule.scope.detail === 'string'
+    ) {
+      const set = result.get(rule.scope.detail) ?? new Set<string>();
+      set.add(rule.target);
+      result.set(rule.scope.detail, set);
+    }
+  }
+  return result;
+}
+
+function isEmptyCellValue(value: unknown): boolean {
+  if (value === undefined || value === null) {
+    return true;
+  }
+  if (typeof value === 'string') {
+    return value.trim().length === 0;
+  }
+  if (Array.isArray(value)) {
+    return value.length === 0;
+  }
+  return false;
+}
+
+/** 判断明细行是否为空白行（无已有 id 且所有非计算业务字段均为空） */
+export function isBlankDetailRow(
+  row: RuntimeRecord,
+  detail: DetailTable,
+  computeTargets?: ReadonlySet<string>,
+): boolean {
+  if (row.id !== undefined && row.id !== null && String(row.id).trim() !== '') {
+    return false;
+  }
+  const fieldsToCheck =
+    computeTargets && computeTargets.size > 0
+      ? detail.fields.filter((f) => !computeTargets.has(f.code))
+      : detail.fields;
+  const effectiveFields = fieldsToCheck.length > 0 ? fieldsToCheck : detail.fields;
+
+  for (const field of effectiveFields) {
+    if (!isEmptyCellValue(row[field.code])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 剔除明细中的全空行（提交与保存校验前调用） */
+export function stripBlankDetailRows(
+  config: PageConfig,
+  detailsMap: Record<string, RuntimeRecord[]>,
+): Record<string, RuntimeRecord[]> {
+  const computeTargetsMap = getDetailComputeTargetFields(config);
+  const next: Record<string, RuntimeRecord[]> = {};
+  for (const detail of config.details) {
+    const rows = detailsMap[detail.code] ?? [];
+    if (detail.kind === 'record') {
+      next[detail.code] = rows;
+      continue;
+    }
+    const computeTargets = computeTargetsMap.get(detail.code);
+    next[detail.code] = rows.filter(
+      (row) => !isBlankDetailRow(row, detail, computeTargets),
+    );
+  }
+  return next;
+}
+
+/** 读取单据乐观锁版本号（兼容 version 与旧版 rowVersion） */
+export function getRecordVersion(record?: RuntimeRecord | null): number {
+  if (!record) {
+    return 0;
+  }
+  const raw = record.version ?? record.rowVersion;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : 0;
+}
+
+/** 读取单据审核状态（兼容 docStatus 与 doc_status） */
+export function getRecordDocStatus(record?: RuntimeRecord | null): number {
+  if (!record) {
+    return 0;
+  }
+  const num = Number(record.docStatus ?? record.doc_status ?? 0);
+  return Number.isFinite(num) ? num : 0;
+}
+
+/** 初始化表单的单头与单身状态（支持 blankRow 自动补 1 空行、record 只读保护与版本兼容） */
 export function prepareRecordState(
   config: PageConfig,
   record?: RuntimeRecord | null,
+  options?: { readOnly?: boolean },
 ): {
   header: Record<string, unknown>;
   details: Record<string, RuntimeRecord[]>;
@@ -224,11 +336,13 @@ export function prepareRecordState(
     }
   }
 
+  const readOnly = Boolean(options?.readOnly);
+
   for (const detail of config.details) {
     const rawRows = record && Array.isArray(record[detail.code])
       ? (record[detail.code] as unknown[])
       : [];
-    details[detail.code] = rawRows.map((raw) => {
+    const mappedRows = rawRows.map((raw) => {
       const rowObj = (
         raw && typeof raw === 'object' ? raw : {}
       ) as Record<string, unknown>;
@@ -243,26 +357,57 @@ export function prepareRecordState(
       }
       return nextRow;
     });
+
+    if (
+      mappedRows.length === 0 &&
+      detail.kind !== 'record' &&
+      detail.blankRow !== false &&
+      !readOnly
+    ) {
+      mappedRows.push({});
+    }
+
+    details[detail.code] = mappedRows;
   }
 
-  const rowVersion =
-    record && typeof record.rowVersion === 'number' ? record.rowVersion : 0;
+  const rowVersion = getRecordVersion(record);
 
   return { header, details, rowVersion };
 }
 
-/** 构造提交到后端的请求体 */
-export function buildSubmitPayload(
+export interface BuildSubmitPayloadOptions {
+  acknowledgedWarnings?: string[];
+  sourceLink?: SourceLinkInput | null;
+}
+
+/** 构造提交到后端的请求体，并返回非空明细行到 UI 行索引的映射（供 400 错误精准定位） */
+export function buildSubmitPayloadWithMeta(
   config: PageConfig,
   headerValues: Record<string, unknown>,
   detailsMap: Record<string, RuntimeRecord[]>,
   fieldPermissions: Record<string, FieldPermissionMode> | undefined,
   isNew: boolean,
   rowVersion?: number,
-): Record<string, unknown> {
+  options?: BuildSubmitPayloadOptions,
+): {
+  payload: Record<string, unknown>;
+  detailRowIndexMap: Record<string, number[]>;
+} {
   const payload: Record<string, unknown> = {};
+  const detailRowIndexMap: Record<string, number[]> = {};
+  const computeTargetsMap = getDetailComputeTargetFields(config);
+
   if (!isNew && rowVersion !== undefined) {
+    payload.version = rowVersion;
     payload.rowVersion = rowVersion;
+  }
+
+  if (options?.acknowledgedWarnings && options.acknowledgedWarnings.length > 0) {
+    payload.acknowledgedWarnings = options.acknowledgedWarnings;
+  }
+
+  if (isNew && options?.sourceLink) {
+    payload.sourceLink = options.sourceLink;
   }
 
   for (const field of config.header.fields) {
@@ -282,8 +427,19 @@ export function buildSubmitPayload(
   }
 
   for (const detail of config.details) {
+    if (detail.kind === 'record') {
+      // record 执行记录表不允许手工提交修改，由业务操作追加
+      continue;
+    }
     const rows = detailsMap[detail.code] ?? [];
-    payload[detail.code] = rows.map((row) => {
+    const computeTargets = computeTargetsMap.get(detail.code);
+    const submittedRows: Record<string, unknown>[] = [];
+    const indexMap: number[] = [];
+
+    rows.forEach((row, uiIdx) => {
+      if (isBlankDetailRow(row, detail, computeTargets)) {
+        return;
+      }
       const nextRow: Record<string, unknown> = {};
       if (row.id !== undefined && row.id !== null && row.id !== '') {
         nextRow.id = String(row.id);
@@ -304,11 +460,36 @@ export function buildSubmitPayload(
           nextRow[col.code] = normalizeFieldOutputValue(col, row[col.code]);
         }
       }
-      return nextRow;
+      indexMap.push(uiIdx);
+      submittedRows.push(nextRow);
     });
+
+    payload[detail.code] = submittedRows;
+    detailRowIndexMap[detail.code] = indexMap;
   }
 
-  return payload;
+  return { payload, detailRowIndexMap };
+}
+
+/** 构造提交到后端的请求体（兼容旧版调用签名） */
+export function buildSubmitPayload(
+  config: PageConfig,
+  headerValues: Record<string, unknown>,
+  detailsMap: Record<string, RuntimeRecord[]>,
+  fieldPermissions: Record<string, FieldPermissionMode> | undefined,
+  isNew: boolean,
+  rowVersion?: number,
+  options?: BuildSubmitPayloadOptions,
+): Record<string, unknown> {
+  return buildSubmitPayloadWithMeta(
+    config,
+    headerValues,
+    detailsMap,
+    fieldPermissions,
+    isNew,
+    rowVersion,
+    options,
+  ).payload;
 }
 
 /** 应用数据源 source.fill 自动带出映射 */
@@ -390,7 +571,13 @@ export function computeDetailSummary(
     return String(rows.length);
   }
   const numbers = rows
-    .map((r) => Number(r[field.code]))
+    .map((r) => {
+      const raw = r[field.code];
+      if (raw === undefined || raw === null || raw === '') {
+        return Number.NaN;
+      }
+      return Number(raw);
+    })
     .filter((n) => Number.isFinite(n));
   if (numbers.length === 0) {
     return '0';
@@ -401,29 +588,239 @@ export function computeDetailSummary(
   return scale > 0 ? result.toFixed(scale) : String(Math.round(result * 100) / 100);
 }
 
-/** 提取接口提交错误详情 */
-export function extractSubmitError(error: unknown): {
+export interface ExtractedSubmitError {
   message: string;
+  httpStatus?: number;
   errors?: ValidationErrorItem[];
-} {
+  requireWarningAck?: boolean;
+  warnings?: RuleWarningAckItem[];
+}
+
+function readNestedErrors(raw: unknown): ValidationErrorItem[] | undefined {
+  if (!raw || typeof raw !== 'object') {
+    return undefined;
+  }
+  const rec = raw as Record<string, unknown>;
+  if (Array.isArray(rec.errors)) {
+    return rec.errors as ValidationErrorItem[];
+  }
+  if (rec.data && typeof rec.data === 'object') {
+    const dataRec = rec.data as Record<string, unknown>;
+    if (Array.isArray(dataRec.errors)) {
+      return dataRec.errors as ValidationErrorItem[];
+    }
+  }
+  return undefined;
+}
+
+function readWarningAckPayload(raw: unknown): {
+  requireWarningAck: boolean;
+  warnings: RuleWarningAckItem[];
+} | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const rec = raw as Record<string, unknown>;
+  const candidates = [
+    rec.data && typeof rec.data === 'object'
+      ? (rec.data as Record<string, unknown>)
+      : null,
+    rec,
+  ].filter((c): c is Record<string, unknown> => Boolean(c));
+
+  for (const cand of candidates) {
+    if (cand.requireWarningAck === true) {
+      const warnings = Array.isArray(cand.warnings)
+        ? (cand.warnings as RuleWarningAckItem[])
+        : [];
+      return { requireWarningAck: true, warnings };
+    }
+  }
+  return null;
+}
+
+/** 提取接口提交错误详情（兼容 400 errors[] 与 422 requireWarningAck） */
+export function extractSubmitError(error: unknown): ExtractedSubmitError {
   if (error instanceof ApiClientError) {
+    const errors = error.errors ?? readNestedErrors(error.raw);
+    const warningAck =
+      error.httpStatus === 422 || error.code === 422
+        ? readWarningAckPayload(error.raw)
+        : null;
     return {
       message: error.message || '保存失败',
-      errors: error.errors,
+      httpStatus: error.httpStatus ?? error.code,
+      errors,
+      ...(warningAck
+        ? {
+            requireWarningAck: warningAck.requireWarningAck,
+            warnings: warningAck.warnings,
+          }
+        : {}),
     };
   }
   if (error && typeof error === 'object') {
     const rec = error as Record<string, unknown>;
-    const errors = Array.isArray(rec.errors)
-      ? (rec.errors as ValidationErrorItem[])
-      : undefined;
+    const errors = readNestedErrors(rec);
+    const httpStatus =
+      typeof rec.httpStatus === 'number'
+        ? rec.httpStatus
+        : typeof rec.status === 'number'
+          ? rec.status
+          : typeof rec.code === 'number'
+            ? rec.code
+            : undefined;
+    const warningAck = readWarningAckPayload(rec);
     const message =
       typeof rec.message === 'string' && rec.message.trim()
         ? rec.message
         : '保存失败';
-    return { message, errors };
+    return {
+      message,
+      httpStatus,
+      errors,
+      ...(warningAck
+        ? {
+            requireWarningAck: warningAck.requireWarningAck,
+            warnings: warningAck.warnings,
+          }
+        : {}),
+    };
   }
   return { message: '保存失败' };
+}
+
+export interface MappedValidationErrors {
+  headerErrors: Record<string, string>;
+  detailCellErrors: Record<string, Record<string, string>>;
+  unmappedErrors: ValidationErrorItem[];
+  totalCount: number;
+}
+
+function findHeaderFieldCode(
+  rawCode: string,
+  config: PageConfig,
+): string | null {
+  const exact = config.header.fields.find((f) => f.code === rawCode);
+  if (exact) {
+    return exact.code;
+  }
+  const lower = rawCode.toLowerCase();
+  const ci = config.header.fields.find((f) => f.code.toLowerCase() === lower);
+  return ci ? ci.code : null;
+}
+
+function findDetailAndFieldCode(
+  rawDetailCode: string,
+  rawFieldCode: string,
+  config: PageConfig,
+): { detailCode: string; fieldCode: string } | null {
+  const detail =
+    config.details.find((d) => d.code === rawDetailCode) ??
+    config.details.find(
+      (d) => d.code.toLowerCase() === rawDetailCode.toLowerCase(),
+    );
+  if (!detail) {
+    return null;
+  }
+  const field =
+    detail.fields.find((f) => f.code === rawFieldCode) ??
+    detail.fields.find(
+      (f) => f.code.toLowerCase() === rawFieldCode.toLowerCase(),
+    );
+  if (!field) {
+    return null;
+  }
+  return { detailCode: detail.code, fieldCode: field.code };
+}
+
+/** 按 Spec §7.10 错误契约精准映射 400 errors[] 到单头控件、明细单元格与顶部未定位汇总 */
+export function mapValidationErrors(
+  errors: readonly ValidationErrorItem[] | undefined,
+  config: PageConfig,
+  detailRowIndexMap?: Record<string, number[]>,
+): MappedValidationErrors {
+  const headerErrors: Record<string, string> = {};
+  const detailCellErrors: Record<string, Record<string, string>> = {};
+  const unmappedErrors: ValidationErrorItem[] = [];
+
+  for (const item of errors ?? []) {
+    const path = (item.field ?? '').trim();
+    const message = item.message || '校验未通过';
+
+    if (!path) {
+      unmappedErrors.push({ field: '', message });
+      continue;
+    }
+
+    // 1. head.{field} 或 header.{field}
+    const headMatch = path.match(/^(?:head|header)\.([^.[\]]+)$/i);
+    if (headMatch) {
+      const matched = findHeaderFieldCode(headMatch[1], config);
+      if (matched) {
+        if (!headerErrors[matched]) {
+          headerErrors[matched] = message;
+        }
+        continue;
+      }
+    }
+
+    // 2. details.{detailCode}[{rowIndex}].{field} 或 {detailCode}[{rowIndex}].{field}
+    const detailMatch = path.match(
+      /^(?:details\.)?([^.[\]]+)\[(\d+)\]\.([^.[\]]+)$/i,
+    );
+    if (detailMatch) {
+      const rawDetailCode = detailMatch[1];
+      const submittedIdx = Number.parseInt(detailMatch[2], 10);
+      const rawFieldCode = detailMatch[3];
+      const matched = findDetailAndFieldCode(
+        rawDetailCode,
+        rawFieldCode,
+        config,
+      );
+      if (matched && Number.isFinite(submittedIdx) && submittedIdx >= 0) {
+        const mappedRowIdx =
+          detailRowIndexMap?.[matched.detailCode]?.[submittedIdx] ??
+          submittedIdx;
+        if (!detailCellErrors[matched.detailCode]) {
+          detailCellErrors[matched.detailCode] = {};
+        }
+        const cellKey = `${mappedRowIdx}.${matched.fieldCode}`;
+        if (!detailCellErrors[matched.detailCode][cellKey]) {
+          detailCellErrors[matched.detailCode][cellKey] = message;
+        }
+        continue;
+      }
+    }
+
+    // 3. 旧版 {field} 裸字段名
+    if (!path.includes('.') && !path.includes('[')) {
+      const matched = findHeaderFieldCode(path, config);
+      if (matched) {
+        if (!headerErrors[matched]) {
+          headerErrors[matched] = message;
+        }
+        continue;
+      }
+    }
+
+    // 4. 无法定位到具体控件的错误收归顶部汇总条
+    unmappedErrors.push({ field: path, message });
+  }
+
+  const detailCount = Object.values(detailCellErrors).reduce(
+    (sum, map) => sum + Object.keys(map).length,
+    0,
+  );
+  const totalCount =
+    Object.keys(headerErrors).length + detailCount + unmappedErrors.length;
+
+  return {
+    headerErrors,
+    detailCellErrors,
+    unmappedErrors,
+    totalCount,
+  };
 }
 
 /** 运行时系统字段元数据 */
@@ -443,7 +840,7 @@ export const SYSTEM_LIST_COLUMNS: readonly SystemFieldColumnDef[] = [
   { code: 'rowVersion', label: '版本号', sortable: false, width: 90 },
 ];
 
-/** 解析单据状态展示标签与样式变体 */
+/** 解析单据状态展示标签与样式变体（0 待确认 / 1 已确认 / 2 已审核 / 3 已关闭） */
 export function getDocStatusMeta(status: unknown): {
   value: number;
   label: string;
@@ -455,22 +852,456 @@ export function getDocStatusMeta(status: unknown): {
       return { value: 1, label: '已确认', variant: 'info' };
     case 2:
       return { value: 2, label: '已审核', variant: 'success' };
+    case 3:
+      return { value: 3, label: '已关闭', variant: 'secondary' };
     case 0:
     default:
       return { value: 0, label: '待确认', variant: 'warning' };
   }
 }
 
-/** 判断记录是否处于审核锁定状态（仅 confirmAudit 且 docStatus >= 1 时锁定） */
+/** 解析单据执行进度展示标签与样式变体（0 未执行 / 1 部分执行 / 2 已执行） */
+export function getProgressMeta(progress: unknown): {
+  value: number;
+  label: string;
+  variant: 'secondary' | 'warning' | 'success';
+} {
+  const num = Number(progress ?? 0);
+  switch (num) {
+    case 1:
+      return { value: 1, label: '部分执行', variant: 'warning' };
+    case 2:
+      return { value: 2, label: '已执行', variant: 'success' };
+    case 0:
+    default:
+      return { value: 0, label: '未执行', variant: 'secondary' };
+  }
+}
+
+export type BadgeVariantType =
+  | 'default'
+  | 'secondary'
+  | 'destructive'
+  | 'outline'
+  | 'success'
+  | 'warning'
+  | 'info'
+  | 'indigo'
+  | 'purple';
+
+const NAMED_COLOR_TO_VARIANT: Record<string, BadgeVariantType> = {
+  default: 'default',
+  primary: 'default',
+  secondary: 'secondary',
+  gray: 'secondary',
+  slate: 'secondary',
+  destructive: 'destructive',
+  danger: 'destructive',
+  red: 'destructive',
+  error: 'destructive',
+  outline: 'outline',
+  success: 'success',
+  green: 'success',
+  emerald: 'success',
+  warning: 'warning',
+  amber: 'warning',
+  yellow: 'warning',
+  orange: 'warning',
+  info: 'info',
+  blue: 'info',
+  sky: 'info',
+  indigo: 'indigo',
+  purple: 'purple',
+};
+
+/** 解析自定义业务状态字段的展示标签与颜色 */
+export function getStatusFieldBadgeProps(
+  statusField: StatusField,
+  rawValue: unknown,
+): {
+  label: string;
+  variant: BadgeVariantType;
+  style?: CSSProperties;
+} {
+  const code =
+    rawValue !== undefined && rawValue !== null && String(rawValue) !== ''
+      ? String(rawValue)
+      : statusField.initial;
+  const matched = statusField.values.find((v) => v.code === code);
+  const label = matched?.label ?? (code || '-');
+  const rawColor = matched?.color?.trim();
+  if (!rawColor) {
+    return { label, variant: 'secondary' };
+  }
+  const namedVariant = NAMED_COLOR_TO_VARIANT[rawColor.toLowerCase()];
+  if (namedVariant) {
+    return { label, variant: namedVariant };
+  }
+  return {
+    label,
+    variant: 'outline',
+    style: {
+      borderColor: rawColor,
+      color: rawColor,
+      backgroundColor: `${rawColor}18`,
+    },
+  };
+}
+
+/** 判断记录是否处于审核或关闭锁定状态 */
 export function isRecordAuditLocked(
   config: PageConfig,
   docStatus: unknown,
 ): boolean {
+  const num = Number(docStatus ?? 0);
+  if (!Number.isFinite(num)) {
+    return false;
+  }
+  if (num === 3) {
+    return true;
+  }
   if (config.basic.audit !== 'confirmAudit') {
     return false;
   }
-  const num = Number(docStatus ?? 0);
-  return Number.isFinite(num) && num >= 1;
+  return num >= 1;
+}
+
+/** 解析 PageAction 映射的 9 标准权限动作 */
+export function resolveActionPermission(
+  action: PageAction,
+): StandardPermissionAction {
+  if (action.permission) {
+    return action.permission;
+  }
+  switch (action.handler) {
+    case 'builtin.view':
+    case 'builtin.trace':
+      return 'select';
+    case 'builtin.new':
+    case 'openPage':
+    case 'convert':
+      return 'create';
+    case 'builtin.edit':
+      return 'update';
+    case 'builtin.delete':
+      return 'delete';
+    case 'builtin.import':
+      return 'import';
+    case 'builtin.export':
+      return 'export';
+    case 'builtin.flow.confirm':
+    case 'builtin.flow.audit':
+    case 'builtin.flow.reject':
+    case 'builtin.flow.close':
+    case 'builtin.flow.reopen':
+      return 'audit';
+    case 'builtin.flow.unconfirm':
+    case 'builtin.flow.unaudit':
+    case 'builtin.revokeLine':
+      return 'unaudit';
+    default:
+      return 'other';
+  }
+}
+
+/** 校验 PageAction 权限（包含标准权限码与 standalone 独立权限码） */
+export function hasPageActionPermission(
+  pageCode: string,
+  action: PageAction,
+  canPerm: (perm: string) => boolean,
+): boolean {
+  const permAction = resolveActionPermission(action);
+  const hasBasePerm =
+    action.handler === 'builtin.import'
+      ? canPerm(`lc:${pageCode}:import`) || canPerm(`lc:${pageCode}:create`)
+      : canPerm(`lc:${pageCode}:${permAction}`);
+  if (!hasBasePerm) {
+    return false;
+  }
+  if (action.standalone) {
+    return canPerm(`lc:${pageCode}:action:${action.code}`);
+  }
+  return true;
+}
+
+export interface ActionGateResult {
+  visible: boolean;
+  enabled: boolean;
+  disabledReason?: string;
+}
+
+const READONLY_OR_HOLD_EXEMPT_HANDLERS: ReadonlySet<string> = new Set([
+  'builtin.view',
+  'builtin.trace',
+  'builtin.new',
+  'builtin.import',
+  'builtin.export',
+  'builtin.hold',
+  'builtin.release',
+]);
+
+/** 三道判断求值：1 权限（不显示）-> 2 enabled & visibleWhen（不显示）-> 3 enabledWhen & 挂起拦截（置灰 + disabledReason） */
+export function evaluateActionGate(
+  pageCode: string,
+  action: PageAction,
+  canPerm: (perm: string) => boolean,
+  records: readonly RuntimeRecord[],
+  config?: PageConfig,
+): ActionGateResult {
+  // 第一道判断：权限校验
+  if (!hasPageActionPermission(pageCode, action, canPerm)) {
+    return { visible: false, enabled: false };
+  }
+
+  // 第二道判断：enabled 开关与 visibleWhen 条件
+  if (action.enabled === false) {
+    return { visible: false, enabled: false };
+  }
+  if (action.visibleWhen) {
+    const visible =
+      records.length === 0
+        ? evaluateCondition(action.visibleWhen, buildEvalData({}))
+        : records.every((rec) =>
+            evaluateCondition(action.visibleWhen, buildEvalData(rec)),
+          );
+    if (!visible) {
+      return { visible: false, enabled: false };
+    }
+  }
+
+  // 第三道判断：挂起拦截与 enabledWhen 条件
+  if (records.length > 0) {
+    const blockedByHoldConfig =
+      action.blockedWhenHeld === true ||
+      (action.blockedWhenHeld !== false &&
+        !READONLY_OR_HOLD_EXEMPT_HANDLERS.has(action.handler));
+    if (blockedByHoldConfig) {
+      const heldRecord = records.find((rec) => Boolean(rec.isHeld));
+      if (heldRecord) {
+        const holdReason =
+          typeof heldRecord.holdReason === 'string' &&
+          heldRecord.holdReason.trim()
+            ? `单据已挂起：${heldRecord.holdReason.trim()}`
+            : '单据已挂起';
+        return {
+          visible: true,
+          enabled: false,
+          disabledReason: holdReason,
+        };
+      }
+    }
+  }
+
+  if (action.enabledWhen) {
+    const enabled =
+      records.length === 0
+        ? evaluateCondition(action.enabledWhen, buildEvalData({}))
+        : records.every((rec) =>
+            evaluateCondition(action.enabledWhen, buildEvalData(rec)),
+          );
+    if (!enabled) {
+      return {
+        visible: true,
+        enabled: false,
+        disabledReason: action.disabledReason || '当前状态不允许执行该操作',
+      };
+    }
+  }
+
+  if (config && records.length > 0) {
+    if (action.handler === 'builtin.edit' || action.handler === 'builtin.delete') {
+      const locked = records.some((rec) =>
+        isRecordAuditLocked(config, getRecordDocStatus(rec)),
+      );
+      if (locked) {
+        return {
+          visible: true,
+          enabled: false,
+          disabledReason:
+            action.handler === 'builtin.delete'
+              ? '已确认或已审核单据禁止删除'
+              : '已确认或已审核单据禁止编辑',
+        };
+      }
+    }
+  }
+
+  return { visible: true, enabled: true };
+}
+
+/** 判断响应数据是否为批量操作结果 BatchActionResult */
+export function isBatchActionResult(data: unknown): data is BatchActionResult {
+  if (!data || typeof data !== 'object') {
+    return false;
+  }
+  const rec = data as Record<string, unknown>;
+  return Array.isArray(rec.succeeded) && Array.isArray(rec.failed);
+}
+
+function isPlainObj(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function resolveFieldMapExpr(
+  expr: unknown,
+  sourceHeader: Record<string, unknown>,
+  sourceRow?: Record<string, unknown>,
+): unknown {
+  if (isPlainObj(expr)) {
+    if ('const' in expr) {
+      return expr.const;
+    }
+    if ('value' in expr && Object.keys(expr).length === 1) {
+      return expr.value;
+    }
+    if ('var' in expr && typeof expr.var === 'string') {
+      return resolveFieldMapExpr(expr.var, sourceHeader, sourceRow);
+    }
+    return expr;
+  }
+
+  if (typeof expr !== 'string') {
+    return expr;
+  }
+
+  if (expr.startsWith('const:')) {
+    return expr.slice('const:'.length);
+  }
+
+  const trimmed = expr.trim();
+  const unwrapped =
+    trimmed.startsWith('{{') && trimmed.endsWith('}}')
+      ? trimmed.slice(2, -2).trim()
+      : trimmed;
+
+  if (unwrapped.startsWith('head.') || unwrapped.startsWith('header.')) {
+    const key = unwrapped.replace(/^(?:head|header)\./, '');
+    return sourceHeader[key];
+  }
+  if (unwrapped.startsWith('line.') && sourceRow) {
+    const key = unwrapped.slice('line.'.length);
+    return sourceRow[key];
+  }
+  if (sourceRow && unwrapped in sourceRow) {
+    return sourceRow[unwrapped];
+  }
+  if (unwrapped in sourceHeader) {
+    return sourceHeader[unwrapped];
+  }
+  return expr;
+}
+
+/** 根据 openPage 的 fieldMap 构建目标页面新建表单预填数据与 sourceLink 关联参数 */
+export function buildOpenPagePrefill(
+  action: PageAction,
+  fromPageCode: string,
+  sourceRecord: RuntimeRecord,
+  targetConfig: PageConfig,
+): {
+  initialData: {
+    header: Record<string, unknown>;
+    details: Record<string, RuntimeRecord[]>;
+  };
+  sourceLink: SourceLinkInput;
+} {
+  const header: Record<string, unknown> = {};
+  const details: Record<string, RuntimeRecord[]> = {};
+  const lineLinks: SourceLineLinkInput[] = [];
+  const fieldMap = action.fieldMap ?? {};
+  const targetDetailCodes = new Set(targetConfig.details.map((d) => d.code));
+
+  for (const [rawTargetKey, mappingVal] of Object.entries(fieldMap)) {
+    if (rawTargetKey.startsWith('details.') || targetDetailCodes.has(rawTargetKey)) {
+      const targetDetailCode = rawTargetKey.startsWith('details.')
+        ? rawTargetKey.slice('details.'.length)
+        : rawTargetKey;
+
+      if (Array.isArray(mappingVal)) {
+        details[targetDetailCode] = mappingVal.map((item) =>
+          isPlainObj(item) ? { ...item } : {},
+        );
+        continue;
+      }
+
+      if (isPlainObj(mappingVal)) {
+        const srcDetailCode =
+          typeof mappingVal.fromDetail === 'string'
+            ? mappingVal.fromDetail
+            : typeof mappingVal.sourceDetail === 'string'
+              ? mappingVal.sourceDetail
+              : targetDetailCode;
+        const fieldPairs = isPlainObj(mappingVal.fields)
+          ? mappingVal.fields
+          : isPlainObj(mappingVal.map)
+            ? mappingVal.map
+            : mappingVal;
+
+        const srcRows = Array.isArray(sourceRecord[srcDetailCode])
+          ? (sourceRecord[srcDetailCode] as RuntimeRecord[])
+          : (() => {
+              const firstArrayKey = Object.keys(sourceRecord).find((k) =>
+                Array.isArray(sourceRecord[k]),
+              );
+              return firstArrayKey
+                ? (sourceRecord[firstArrayKey] as RuntimeRecord[])
+                : [];
+            })();
+
+        const mappedRows = srcRows.map((srcRow, rowIndex) => {
+          const targetRow: RuntimeRecord = {};
+          for (const [tCol, sExpr] of Object.entries(fieldPairs)) {
+            if (
+              tCol === 'fromDetail' ||
+              tCol === 'sourceDetail' ||
+              tCol === 'fields' ||
+              tCol === 'map'
+            ) {
+              continue;
+            }
+            const val = resolveFieldMapExpr(sExpr, sourceRecord, srcRow);
+            if (val !== undefined) {
+              targetRow[tCol] = val;
+            }
+          }
+          if (srcRow.id !== undefined && srcRow.id !== null) {
+            lineLinks.push({
+              fromId: String(sourceRecord.id ?? ''),
+              fromLineId: String(srcRow.id),
+              targetRowIndex: rowIndex,
+              qty: Number(targetRow.qty ?? srcRow.qty ?? 0) || 0,
+            });
+          }
+          return targetRow;
+        });
+
+        details[targetDetailCode] = mappedRows;
+      }
+      continue;
+    }
+
+    const headerKey = rawTargetKey.startsWith('header.')
+      ? rawTargetKey.slice('header.'.length)
+      : rawTargetKey.startsWith('head.')
+        ? rawTargetKey.slice('head.'.length)
+        : rawTargetKey;
+    const val = resolveFieldMapExpr(mappingVal, sourceRecord);
+    if (val !== undefined) {
+      header[headerKey] = val;
+    }
+  }
+
+  const sourceLink: SourceLinkInput = {
+    fromPage: fromPageCode,
+    fromId: String(sourceRecord.id ?? ''),
+    ruleCode: action.transitionRule ?? null,
+    action: 'openPage',
+    ...(lineLinks.length > 0 ? { lineLinks } : {}),
+  };
+
+  return {
+    initialData: { header, details },
+    sourceLink,
+  };
 }
 
 /** 生成今天 / 本周 / 本月日期区间（YYYY-MM-DD） */
@@ -483,7 +1314,6 @@ export function buildQuickDateRange(
     return { start: end, end };
   }
   if (preset === 'week') {
-    // 以周一作为本周第一天
     const dayOfWeek = now.day();
     const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
     const start = now.subtract(diffToMonday, 'day').format('YYYY-MM-DD');
@@ -785,4 +1615,78 @@ export function hasCustomActionPermission(
     return canPerm(`lc:${pageCode}:action:${action.code}`);
   }
   return true;
+}
+
+export interface ActionPromptSpec {
+  title: string;
+  fieldLabel: string;
+  placeholder: string;
+  requiredMessage: string;
+  buildRequest: (
+    inputValue: string,
+    extra?: { detailCode?: string; lineId?: string },
+  ) => Partial<RuntimeActionExecuteRequest>;
+}
+
+/** 根据处理器解析是否需要弹出必填原因/意见/处理结果弹窗 */
+export function resolveActionPromptSpec(
+  handler: string,
+  actionLabel?: string,
+): ActionPromptSpec | null {
+  switch (handler) {
+    case 'builtin.flow.reject':
+      return {
+        title: actionLabel || '驳回单据',
+        fieldLabel: '驳回意见',
+        placeholder: '请输入驳回意见...',
+        requiredMessage: '请填写驳回意见',
+        buildRequest: (val) => ({ opinion: val.trim() }),
+      };
+    case 'builtin.flow.close':
+      return {
+        title: actionLabel || '关闭单据',
+        fieldLabel: '关闭原因',
+        placeholder: '请输入关闭原因...',
+        requiredMessage: '请填写关闭原因',
+        buildRequest: (val) => ({ opinion: val.trim(), reason: val.trim() }),
+      };
+    case 'builtin.flow.reopen':
+      return {
+        title: actionLabel || '重新打开单据',
+        fieldLabel: '重开原因',
+        placeholder: '请输入重新打开原因...',
+        requiredMessage: '请填写重新打开原因',
+        buildRequest: (val) => ({ opinion: val.trim(), reason: val.trim() }),
+      };
+    case 'builtin.hold':
+      return {
+        title: actionLabel || '挂起单据',
+        fieldLabel: '挂起原因',
+        placeholder: '请输入挂起原因...',
+        requiredMessage: '请填写挂起原因',
+        buildRequest: (val) => ({ reason: val.trim() }),
+      };
+    case 'builtin.release':
+      return {
+        title: actionLabel || '解除挂起',
+        fieldLabel: '处理结果',
+        placeholder: '请输入处理结果说明...',
+        requiredMessage: '请填写处理结果说明',
+        buildRequest: (val) => ({ resultNote: val.trim() }),
+      };
+    case 'builtin.revokeLine':
+      return {
+        title: actionLabel || '撤销明细',
+        fieldLabel: '撤销原因',
+        placeholder: '请输入撤销明细原因...',
+        requiredMessage: '请填写撤销原因',
+        buildRequest: (val, extra) => ({
+          reason: val.trim(),
+          ...(extra?.detailCode ? { detailCode: extra.detailCode } : {}),
+          ...(extra?.lineId ? { lineId: extra.lineId } : {}),
+        }),
+      };
+    default:
+      return null;
+  }
 }

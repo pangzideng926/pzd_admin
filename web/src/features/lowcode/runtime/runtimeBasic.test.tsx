@@ -40,6 +40,12 @@ vi.mock('./runtimeApi', () => ({
     exportCsv: vi.fn().mockResolvedValue(new Blob()),
     getPrintData: vi.fn().mockResolvedValue([]),
   },
+  createIdempotencyKey: () => 'test-idem-key',
+  createRecordWithPipeline: mocks.createRecord,
+  updateRecordWithPipeline: mocks.updateRecord,
+  deleteRecordsWithPipeline: mocks.deleteRecords,
+  executeSingleAction: vi.fn().mockResolvedValue(null),
+  executeBatchAction: vi.fn().mockResolvedValue(null),
   schemesApi: {
     list: vi.fn().mockResolvedValue([]),
     create: vi.fn(),
