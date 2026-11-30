@@ -18,6 +18,8 @@ function makeBasePageConfig(): PageConfig {
     basic: {
       code: 'purchase_order',
       name: '采购订单',
+      category: 'business',
+      storage: 'auto',
       layout: 'masterDetail',
       audit: 'confirmAudit',
       openMode: 'tab',
@@ -92,9 +94,23 @@ function makeBasePageConfig(): PageConfig {
       {
         code: 'items',
         title: '采购明细',
+        kind: 'edit',
         allowAdd: true,
         allowDelete: true,
         fields: [
+          {
+            code: 'material_id',
+            label: '物料',
+            dataType: 'string',
+            length: 64,
+            control: 'lookup',
+            source: {
+              type: 'page',
+              pageCode: 'material',
+              valueField: 'id',
+              labelField: 'name',
+            },
+          },
           {
             code: 'qty',
             label: '数量',
@@ -128,6 +144,13 @@ function makeBasePageConfig(): PageConfig {
             control: 'money',
           },
           {
+            code: 'lot_no',
+            label: '批号',
+            dataType: 'string',
+            length: 64,
+            control: 'input',
+          },
+          {
             code: 'remark',
             label: '行备注',
             dataType: 'string',
@@ -137,18 +160,35 @@ function makeBasePageConfig(): PageConfig {
         ],
       },
     ],
-    actions: {
-      builtin: {
-        add: true,
-        edit: true,
-        delete: true,
-        export: true,
-        print: true,
-        confirm: true,
-        audit: true,
+    actions: [
+      {
+        code: 'new',
+        label: '新增',
+        sort: 1,
+        scope: 'toolbar',
+        handler: 'builtin.new',
+        permission: 'create',
+        enabled: true,
       },
-      custom: [],
-    },
+      {
+        code: 'edit',
+        label: '编辑',
+        sort: 2,
+        scope: 'row',
+        handler: 'builtin.edit',
+        permission: 'update',
+        enabled: true,
+      },
+      {
+        code: 'delete',
+        label: '删除',
+        sort: 3,
+        scope: 'batch',
+        handler: 'builtin.delete',
+        permission: 'delete',
+        enabled: true,
+      },
+    ],
     prints: [],
     rules: [],
     menu: {
@@ -250,20 +290,34 @@ describe('JSON Logic 规则引擎 (rules)', () => {
   });
 
   describe('buildEvalData 与 evaluateCondition', () => {
-    it('支持扁平与作用域数据解析，明细行字段优先于主表字段', () => {
-      const header = { order_no: 'PO-1', remark: '主表备注' };
+    it('支持扁平与作用域数据解析（含 head、line、ref、param 平铺与嵌套、user、today）', () => {
+      const header = { order_no: 'PO-1', remark: '主表备注', discount_rate: 0.15 };
       const details = { items: [{ qty: 2, remark: '行备注' }] };
 
-      const headerEval = buildEvalData(header, details);
+      const headerEval = buildEvalData(header, details, undefined, {
+        ref: { material_id: { control_type: 'lot', inspect_mode: 'strict' } },
+        param: { 'po.max_discount': 0.2, qc: { strict_mode: true } },
+        user: { id: '10', orgId: '200', roles: ['buyer_manager'] },
+        today: '2026-11-30',
+      });
       expect(evaluateJsonLogic({ var: 'order_no' }, headerEval)).toBe('PO-1');
       expect(evaluateJsonLogic({ var: 'header.order_no' }, headerEval)).toBe('PO-1');
+      expect(evaluateJsonLogic({ var: 'head.order_no' }, headerEval)).toBe('PO-1');
+      expect(evaluateJsonLogic({ var: 'line' }, headerEval)).toBeNull();
       expect(evaluateJsonLogic({ var: 'details.items' }, headerEval)).toEqual(details.items);
+      expect(evaluateJsonLogic({ var: 'ref.material_id.control_type' }, headerEval)).toBe('lot');
+      expect(evaluateJsonLogic({ var: 'param.po.max_discount' }, headerEval)).toBe(0.2);
+      expect(evaluateJsonLogic({ var: 'param.qc.strict_mode' }, headerEval)).toBe(true);
+      expect(evaluateJsonLogic({ var: 'user.orgId' }, headerEval)).toBe('200');
+      expect(evaluateJsonLogic({ var: 'today' }, headerEval)).toBe('2026-11-30');
 
       const rowEval = buildEvalData(header, details, details.items[0]);
       expect(evaluateJsonLogic({ var: 'qty' }, rowEval)).toBe(2);
+      expect(evaluateJsonLogic({ var: 'line.qty' }, rowEval)).toBe(2);
       expect(evaluateJsonLogic({ var: 'remark' }, rowEval)).toBe('行备注');
+      expect(evaluateJsonLogic({ var: 'line.remark' }, rowEval)).toBe('行备注');
       expect(evaluateJsonLogic({ var: 'header.remark' }, rowEval)).toBe('主表备注');
-      expect(evaluateJsonLogic({ var: 'header.order_no' }, rowEval)).toBe('PO-1');
+      expect(evaluateJsonLogic({ var: 'head.order_no' }, rowEval)).toBe('PO-1');
     });
 
     it('evaluateCondition 对空值/空对象返回 false，对逻辑表达式按 JSON Logic 真值求值', () => {
@@ -303,14 +357,14 @@ describe('JSON Logic 规则引擎 (rules)', () => {
   });
 
   describe('detectRuleCycles 与拓扑计算 applyComputeRules', () => {
-    it('无循环时 detectRuleCycles 返回空数组，存在自环/互环/跨表环时检出循环', () => {
+    it('无循环时 detectRuleCycles 返回空数组，存在自环/互环/跨表环（含 head.* 与 line.*）时检出循环', () => {
       const acyclic: Rule[] = [
         {
           id: 'r1',
           type: 'compute',
           scope: { detail: 'items' },
           target: 'amount',
-          logic: { '*': [{ var: 'qty' }, { var: 'price' }] },
+          logic: { '*': [{ var: 'line.qty' }, { var: 'line.price' }] },
         },
         {
           id: 'r2',
@@ -328,28 +382,28 @@ describe('JSON Logic 规则引擎 (rules)', () => {
           type: 'compute',
           scope: 'header',
           target: 'total_amount',
-          logic: { '+': [{ var: 'total_amount' }, 1] },
+          logic: { '+': [{ var: 'head.total_amount' }, 1] },
         },
       ];
       expect(detectRuleCycles(selfLoop).length).toBeGreaterThan(0);
 
-      const mutualCycle: Rule[] = [
+      const lineMutualCycle: Rule[] = [
         {
-          id: 'm1',
+          id: 'lm1',
           type: 'compute',
-          scope: 'header',
-          target: 'total_amount',
-          logic: { '+': [{ var: 'net_amount' }, 1] },
+          scope: { detail: 'items' },
+          target: 'amount',
+          logic: { '+': [{ var: 'line.tax_amount' }, 1] },
         },
         {
-          id: 'm2',
+          id: 'lm2',
           type: 'compute',
-          scope: 'header',
-          target: 'net_amount',
-          logic: { '+': [{ var: 'total_amount' }, 1] },
+          scope: { detail: 'items' },
+          target: 'tax_amount',
+          logic: { '+': [{ var: 'line.amount' }, 1] },
         },
       ];
-      expect(detectRuleCycles(mutualCycle).length).toBeGreaterThan(0);
+      expect(detectRuleCycles(lineMutualCycle).length).toBeGreaterThan(0);
 
       const crossScopeCycle: Rule[] = [
         {
@@ -357,7 +411,7 @@ describe('JSON Logic 规则引擎 (rules)', () => {
           type: 'compute',
           scope: { detail: 'items' },
           target: 'amount',
-          logic: { '+': [{ var: 'header.total_amount' }, 1] },
+          logic: { '+': [{ var: 'head.total_amount' }, 1] },
         },
         {
           id: 'c2',
@@ -370,7 +424,7 @@ describe('JSON Logic 规则引擎 (rules)', () => {
       expect(detectRuleCycles(crossScopeCycle).length).toBeGreaterThan(0);
     });
 
-    it('applyComputeRules 按拓扑依赖顺序不可变求值并按目标字段 scale 舍入', () => {
+    it('applyComputeRules 按拓扑依赖顺序不可变求值（含 head.* / line.* / param.*）并按目标字段 scale 舍入', () => {
       const config = makeBasePageConfig();
       // 故意倒序排列规则：先主表汇总，再行含税金额，再行金额
       config.rules = [
@@ -379,7 +433,7 @@ describe('JSON Logic 规则引擎 (rules)', () => {
           type: 'compute',
           scope: 'header',
           target: 'net_amount',
-          logic: { '*': [{ var: 'total_amount' }, { var: 'discount_rate' }] },
+          logic: { '*': [{ var: 'head.total_amount' }, { var: 'head.discount_rate' }] },
         },
         {
           id: 'r_header_total',
@@ -407,14 +461,14 @@ describe('JSON Logic 规则引擎 (rules)', () => {
           type: 'compute',
           scope: { detail: 'items' },
           target: 'tax_amount',
-          logic: { '*': [{ var: 'amount' }, 1.13] },
+          logic: { '*': [{ var: 'line.amount' }, 1.13] },
         },
         {
           id: 'r_line_amount',
           type: 'compute',
           scope: { detail: 'items' },
           target: 'amount',
-          logic: { '*': [{ var: 'qty' }, { var: 'price' }] },
+          logic: { '*': [{ var: 'line.qty' }, { var: 'line.price' }] },
         },
       ];
 
@@ -428,12 +482,6 @@ describe('JSON Logic 规则引擎 (rules)', () => {
 
       const result = applyComputeRules(config, origHeader, origDetails);
 
-      // 行1: 1.5 * 10.005 = 15.0075 -> scale 2 = 15.01; 15.01 * 1.13 = 16.9613 -> 16.96
-      // 行2: 2 * 3.335 = 6.67; 6.67 * 1.13 = 7.5371 -> 7.54
-      // total_amount: 16.96 + 7.54 = 24.5
-      // net_amount (decimal 无 scale 默认 2): 24.5 * 0.9 = 22.05
-      // total_qty (int 默认 scale 0): 1.5 + 2 = 3.5 -> 4
-      // line_count: 2
       expect(result.details.items[0].amount).toBe(15.01);
       expect(result.details.items[0].tax_amount).toBe(16.96);
       expect(result.details.items[1].amount).toBe(6.67);
@@ -464,13 +512,14 @@ describe('JSON Logic 规则引擎 (rules)', () => {
   });
 
   describe('evaluateValidateRules', () => {
-    it('按真值通过、假值报错语义执行校验，并支持 trigger 过滤与明细行号', () => {
+    it('按真值通过、假值报错语义执行校验，支持 trigger/stage 过滤、level 与 field 定位', () => {
       const config = makeBasePageConfig();
       config.rules = [
         {
           id: 'v_dates',
           type: 'validate',
           scope: 'header',
+          field: 'delivery_date',
           logic: { '>=': [{ var: 'delivery_date' }, { var: 'order_date' }] },
           message: '交货日期不能早于订单日期',
           trigger: 'save',
@@ -489,18 +538,37 @@ describe('JSON Logic 规则引擎 (rules)', () => {
           scope: 'header',
           logic: { '>=': [{ var: 'total_amount' }, 0] },
         },
+        {
+          id: 'v_audit_warn',
+          type: 'validate',
+          scope: { detail: 'items' },
+          field: 'lot_no',
+          level: 'warn',
+          stages: ['audit'],
+          logic: {
+            if: [
+              { '==': [{ var: 'ref.material_id.control_type' }, 'lot'] },
+              { '!=': [{ var: 'line.lot_no' }, ''] },
+              true,
+            ],
+          },
+          message: '批次管控物料建议填写批号',
+        },
       ];
 
       const header = { order_date: '2026-11-30', delivery_date: '2026-11-20', total_amount: -1 };
-      const details = { items: [{ qty: 2 }, { qty: 0 }] };
+      const details = { items: [{ qty: 2, lot_no: '' }, { qty: 0, lot_no: '' }] };
 
-      const allViolations = evaluateValidateRules(config, header, details);
-      expect(allViolations).toEqual([
+      // 默认 stage === 'save'，v_audit_warn (stages: ['audit']) 不触发
+      const allSaveViolations = evaluateValidateRules(config, header, details);
+      expect(allSaveViolations).toEqual([
         {
           ruleId: 'v_dates',
           scope: 'header',
           message: '交货日期不能早于订单日期',
           trigger: 'save',
+          level: 'error',
+          field: 'delivery_date',
         },
         {
           ruleId: 'v_qty',
@@ -508,12 +576,14 @@ describe('JSON Logic 规则引擎 (rules)', () => {
           rowIndex: 1,
           message: '数量必须大于 0',
           trigger: 'change',
+          level: 'error',
         },
         {
           ruleId: 'v_default_msg',
           scope: 'header',
           message: '规则校验未通过',
           trigger: 'save',
+          level: 'error',
         },
       ]);
 
@@ -524,10 +594,39 @@ describe('JSON Logic 规则引擎 (rules)', () => {
           rowIndex: 1,
           message: '数量必须大于 0',
           trigger: 'change',
+          level: 'error',
         },
       ]);
 
       expect(evaluateValidateRules(config, header, details, 'save')).toHaveLength(2);
+
+      // stage === 'audit' 时触发 v_audit_warn 并携带 level: 'warn' 与 field: 'lot_no'
+      const auditViolations = evaluateValidateRules(config, header, details, {
+        stage: 'audit',
+        context: {
+          ref: { material_id: { control_type: 'lot' } },
+        },
+      });
+      expect(auditViolations).toEqual([
+        {
+          ruleId: 'v_audit_warn',
+          scope: { detail: 'items' },
+          rowIndex: 0,
+          message: '批次管控物料建议填写批号',
+          trigger: 'save',
+          level: 'warn',
+          field: 'lot_no',
+        },
+        {
+          ruleId: 'v_audit_warn',
+          scope: { detail: 'items' },
+          rowIndex: 1,
+          message: '批次管控物料建议填写批号',
+          trigger: 'save',
+          level: 'warn',
+          field: 'lot_no',
+        },
+      ]);
     });
   });
 
@@ -575,7 +674,7 @@ describe('JSON Logic 规则引擎 (rules)', () => {
       expect(errors.some((e) => e.path.startsWith('rules[1]'))).toBe(false);
     });
 
-    it('检测计算规则自环与互环并返回 CIRCULAR_RULE_DEPENDENCY', () => {
+    it('检测计算规则自环与互环（含 head.*/line.*）并返回 CIRCULAR_RULE_DEPENDENCY', () => {
       const selfLoopConfig = makeBasePageConfig();
       selfLoopConfig.rules = [
         {
@@ -583,7 +682,7 @@ describe('JSON Logic 规则引擎 (rules)', () => {
           type: 'compute',
           scope: 'header',
           target: 'total_amount',
-          logic: { '+': [{ var: 'total_amount' }, 1] },
+          logic: { '+': [{ var: 'head.total_amount' }, 1] },
         },
       ];
       expect(validateConfig(selfLoopConfig)).toEqual(
@@ -606,7 +705,7 @@ describe('JSON Logic 规则引擎 (rules)', () => {
           type: 'compute',
           scope: 'header',
           target: 'net_amount',
-          logic: { '+': [{ var: 'total_amount' }, 1] },
+          logic: { '+': [{ var: 'head.total_amount' }, 1] },
         },
       ];
       expect(validateConfig(mutualConfig)).toEqual(
@@ -631,8 +730,8 @@ describe('JSON Logic 规则引擎 (rules)', () => {
       cases: JsonLogicFixtureCase[];
     };
 
-    it('包含不少于 22 条前后端对齐测试夹具', () => {
-      expect(fixture.cases.length).toBeGreaterThanOrEqual(22);
+    it('包含全量 31 条前后端对齐测试夹具', () => {
+      expect(fixture.cases.length).toBeGreaterThanOrEqual(31);
     });
 
     it.each(fixture.cases)(

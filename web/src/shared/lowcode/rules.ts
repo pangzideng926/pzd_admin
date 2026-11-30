@@ -8,7 +8,9 @@ import type {
   JsonLogic,
   PageConfig,
   Rule,
+  RuleLevel,
   RuleScope,
+  RuleStage,
   RuleTrigger,
 } from './pageConfigTypes';
 
@@ -17,6 +19,18 @@ export type RuleDataRecord = Record<string, unknown>;
 
 /** 明细表行数据集合映射 */
 export type RuleDetailsMap = Record<string, RuleDataRecord[]>;
+
+/** 规则求值扩展上下文参数（Spec §7.5） */
+export interface RuleEvalContextOptions {
+  /** 弹窗引用记录快照（键为本页字段编码，值为来源记录字段字典） */
+  ref?: Record<string, RuleDataRecord>;
+  /** 参数中心快照（支持嵌套结构与带点平铺键如 'po.max_discount'） */
+  param?: Record<string, unknown>;
+  /** 当前操作用户上下文（id / account / name / orgId / tenantId / roles 等） */
+  user?: RuleDataRecord;
+  /** 当天日期覆盖（YYYY-MM-DD） */
+  today?: string;
+}
 
 /** 变量引用分类 */
 export type LogicVarRefKind = 'var' | 'sum' | 'count';
@@ -34,6 +48,15 @@ export interface ValidateRuleViolation {
   rowIndex?: number;
   message: string;
   trigger: RuleTrigger;
+  level: RuleLevel;
+  field?: string;
+}
+
+/** 校验规则执行选项 */
+export interface EvaluateValidateOptions {
+  trigger?: RuleTrigger;
+  stage?: RuleStage;
+  context?: RuleEvalContextOptions;
 }
 
 /** today() 运算符的日期提供器函数类型 */
@@ -41,6 +64,17 @@ export type TodayProvider = () => string;
 
 const DEFAULT_TODAY_PROVIDER: TodayProvider = () => new Date().toISOString().slice(0, 10);
 let currentTodayProvider: TodayProvider = DEFAULT_TODAY_PROVIDER;
+
+const RESERVED_CONTEXT_ROOTS: ReadonlySet<string> = new Set([
+  'head',
+  'header',
+  'details',
+  'line',
+  'ref',
+  'param',
+  'user',
+  'today',
+]);
 
 /**
  * 配置 today() 运算符的日期提供器（主要用于测试确定性控制）
@@ -363,30 +397,145 @@ function registerCustomOperations(): void {
 // 模块加载时注册自定义运算符
 registerCustomOperations();
 
+function insertNestedParamValue(
+  root: Record<string, unknown>,
+  dottedKey: string,
+  value: unknown,
+): void {
+  const segments = dottedKey.split('.').filter(Boolean);
+  if (segments.length <= 1) {
+    return;
+  }
+
+  let current = root;
+  for (let i = 0; i < segments.length - 1; i++) {
+    const seg = segments[i];
+    if (isPlainRecord(current[seg])) {
+      current = current[seg] as Record<string, unknown>;
+    } else if (!Object.prototype.hasOwnProperty.call(current, seg)) {
+      const nextObj: Record<string, unknown> = {};
+      current[seg] = nextObj;
+      current = nextObj;
+    } else {
+      // 避免覆盖已存在的标量键
+      return;
+    }
+  }
+
+  const leafKey = segments[segments.length - 1];
+  if (!Object.prototype.hasOwnProperty.call(current, leafKey)) {
+    current[leafKey] = value;
+  }
+}
+
+function buildParamObject(rawParam?: Record<string, unknown>): Record<string, unknown> {
+  const paramObj: Record<string, unknown> = {};
+  if (!rawParam) {
+    return paramObj;
+  }
+
+  for (const [rawKey, val] of Object.entries(rawParam)) {
+    const key = rawKey.trim();
+    if (key.length === 0) {
+      continue;
+    }
+    paramObj[key] = isPlainRecord(val) ? { ...val } : val;
+    if (key.includes('.')) {
+      insertNestedParamValue(paramObj, key, val);
+    }
+  }
+
+  return paramObj;
+}
+
+function normalizeEvalData(data: RuleDataRecord): RuleDataRecord {
+  if (!isPlainRecord(data)) {
+    return {};
+  }
+
+  const copy: RuleDataRecord = { ...data };
+
+  if (isPlainRecord(copy.header)) {
+    if (!Object.prototype.hasOwnProperty.call(copy, 'head')) {
+      copy.head = copy.header;
+    }
+    for (const [key, val] of Object.entries(copy.header)) {
+      if (!Object.prototype.hasOwnProperty.call(copy, key)) {
+        copy[key] = val;
+      }
+    }
+  } else if (isPlainRecord(copy.head)) {
+    if (!Object.prototype.hasOwnProperty.call(copy, 'header')) {
+      copy.header = copy.head;
+    }
+    for (const [key, val] of Object.entries(copy.head)) {
+      if (!Object.prototype.hasOwnProperty.call(copy, key)) {
+        copy[key] = val;
+      }
+    }
+  }
+
+  if (isPlainRecord(copy.details)) {
+    for (const [key, val] of Object.entries(copy.details)) {
+      if (!Object.prototype.hasOwnProperty.call(copy, key)) {
+        copy[key] = val;
+      }
+    }
+  }
+
+  if (isPlainRecord(copy.param)) {
+    copy.param = buildParamObject(copy.param);
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(copy, 'today')) {
+    copy.today = currentTodayProvider();
+  }
+
+  return copy;
+}
+
 /**
  * 构造 JSON Logic 求值上下文数据：
- * 同时支持扁平访问（{ ...header, ...details }）与作用域访问（row 优先，header.X / details.D 始终可解析）
+ * 同时支持扁平访问与作用域访问（head / header / line / details / ref / param / user / today）
  */
 export function buildEvalData(
   header: RuleDataRecord = {},
   details: RuleDetailsMap = {},
   row?: RuleDataRecord,
+  options?: RuleEvalContextOptions,
 ): RuleDataRecord {
-  if (row) {
-    return {
-      ...details,
-      ...header,
-      ...row,
-      header,
-      details,
-    };
+  const root: RuleDataRecord = {};
+
+  for (const [key, val] of Object.entries(details)) {
+    if (!RESERVED_CONTEXT_ROOTS.has(key)) {
+      root[key] = val;
+    }
   }
-  return {
-    ...details,
-    ...header,
-    header,
-    details,
-  };
+
+  for (const [key, val] of Object.entries(header)) {
+    if (!RESERVED_CONTEXT_ROOTS.has(key)) {
+      root[key] = val;
+    }
+  }
+
+  if (row) {
+    for (const [key, val] of Object.entries(row)) {
+      if (!RESERVED_CONTEXT_ROOTS.has(key)) {
+        root[key] = val;
+      }
+    }
+    root.line = row;
+  }
+
+  root.header = header;
+  root.head = header;
+  root.details = details;
+  root.ref = options?.ref ?? {};
+  root.param = buildParamObject(options?.param);
+  root.user = options?.user ?? {};
+  root.today = options?.today ?? currentTodayProvider();
+
+  return root;
 }
 
 function unwrapVarStringPath(node: unknown): string | null {
@@ -446,11 +595,15 @@ export function evaluateJsonLogic(
     return null;
   }
   const normalized = normalizeLogicForEval(logic);
-  return jsonLogic.apply(normalized as jsonLogic.RulesLogic<jsonLogic.AdditionalOperation>, data);
+  const normalizedData = normalizeEvalData(data);
+  return jsonLogic.apply(
+    normalized as jsonLogic.RulesLogic<jsonLogic.AdditionalOperation>,
+    normalizedData,
+  );
 }
 
 /**
- * 对条件表达式求布尔值（用于 readonlyWhen、hiddenWhen、visibleWhen）
+ * 对条件表达式求布尔值（用于 readonlyWhen、hiddenWhen、visibleWhen、enabledWhen）
  * 空表达式、null、undefined、空对象 {} 统一返回 false
  */
 export function evaluateCondition(
@@ -564,10 +717,10 @@ function getComputeTargetKey(rule: Rule): string | null {
   if (rule.type !== 'compute' || typeof rule.target !== 'string' || rule.target.length === 0) {
     return null;
   }
-  if (rule.scope === 'header') {
+  if (!rule.scope || rule.scope === 'header') {
     return `header.${rule.target}`;
   }
-  if (rule.scope && typeof rule.scope === 'object' && typeof rule.scope.detail === 'string') {
+  if (typeof rule.scope === 'object' && typeof rule.scope.detail === 'string') {
     return `details.${rule.scope.detail}.${rule.target}`;
   }
   return null;
@@ -578,29 +731,53 @@ function resolveDependencyNodeKey(
   ruleScope: RuleScope,
 ): string | null {
   const { ref, kind } = item;
-  if (ref.startsWith('header.')) {
-    return ref;
+  const parts = ref.split('.').filter(Boolean);
+  if (parts.length === 0) {
+    return null;
   }
-  if (ref.startsWith('details.')) {
-    const parts = ref.split('.');
-    return parts.length === 3 ? ref : null;
+
+  const root = parts[0];
+  if (root === 'header' || root === 'head') {
+    return parts.length === 2 ? `header.${parts[1]}` : null;
   }
-  if (ref.includes('.')) {
-    const parts = ref.split('.');
-    if (parts.length === 2) {
-      return `details.${parts[0]}.${parts[1]}`;
+
+  if (root === 'line') {
+    if (
+      parts.length === 2 &&
+      ruleScope &&
+      typeof ruleScope === 'object' &&
+      typeof ruleScope.detail === 'string'
+    ) {
+      return `details.${ruleScope.detail}.${parts[1]}`;
     }
     return null;
   }
+
+  if (root === 'ref' || root === 'param' || root === 'user' || (root === 'today' && parts.length === 1)) {
+    return null;
+  }
+
+  if (root === 'details') {
+    return parts.length === 3 ? `details.${parts[1]}.${parts[2]}` : null;
+  }
+
+  if (parts.length === 2) {
+    return `details.${parts[0]}.${parts[1]}`;
+  }
+
   if (kind === 'count') {
     return null;
   }
-  if (ruleScope === 'header') {
-    return `header.${ref}`;
+
+  if (parts.length === 1) {
+    if (!ruleScope || ruleScope === 'header') {
+      return `header.${parts[0]}`;
+    }
+    if (typeof ruleScope === 'object' && typeof ruleScope.detail === 'string') {
+      return `details.${ruleScope.detail}.${parts[0]}`;
+    }
   }
-  if (ruleScope && typeof ruleScope === 'object' && typeof ruleScope.detail === 'string') {
-    return `details.${ruleScope.detail}.${ref}`;
-  }
+
   return null;
 }
 
@@ -777,6 +954,7 @@ export function applyComputeRules(
   config: PageConfig,
   header: RuleDataRecord,
   details: RuleDetailsMap = {},
+  contextOptions?: RuleEvalContextOptions,
 ): { header: RuleDataRecord; details: RuleDetailsMap } {
   const computeRules = (config.rules ?? []).filter(
     (rule) => rule.type === 'compute' && getComputeTargetKey(rule) !== null,
@@ -805,19 +983,18 @@ export function applyComputeRules(
     const target = rule.target!;
     const targetField = findTargetField(config, rule);
 
-    if (rule.scope === 'header') {
-      const evalData = buildEvalData(nextHeader, nextDetails);
+    if (!rule.scope || rule.scope === 'header') {
+      const evalData = buildEvalData(nextHeader, nextDetails, undefined, contextOptions);
       const raw = evaluateJsonLogic(rule.logic, evalData);
       nextHeader[target] = roundByTargetField(raw, targetField);
     } else if (
-      rule.scope &&
       typeof rule.scope === 'object' &&
       typeof rule.scope.detail === 'string'
     ) {
       const detailCode = rule.scope.detail;
       const rows = nextDetails[detailCode] ?? [];
       for (const row of rows) {
-        const evalData = buildEvalData(nextHeader, nextDetails, row);
+        const evalData = buildEvalData(nextHeader, nextDetails, row, contextOptions);
         const raw = evaluateJsonLogic(rule.logic, evalData);
         row[target] = roundByTargetField(raw, targetField);
       }
@@ -830,16 +1007,27 @@ export function applyComputeRules(
   };
 }
 
+function isRuleActiveInStage(rule: Rule, stage: RuleStage): boolean {
+  const stages = Array.isArray(rule.stages) && rule.stages.length > 0 ? rule.stages : ['save'];
+  return stages.includes(stage);
+}
+
 /**
  * 执行校验规则（JSON Logic 返回真值视为通过，假值触发违规提示）
- * 传入 trigger 时仅执行匹配触发时机（默认为 'save'）的校验规则；不传时执行全部校验规则
+ * 支持按 stage 过滤（stages 缺省视为 ['save']）与 trigger 过滤，并返回 level 与 field 定位
  */
 export function evaluateValidateRules(
   config: PageConfig,
   header: RuleDataRecord,
   details: RuleDetailsMap = {},
-  trigger?: RuleTrigger,
+  triggerOrOptions?: RuleTrigger | EvaluateValidateOptions,
 ): ValidateRuleViolation[] {
+  const options: EvaluateValidateOptions =
+    typeof triggerOrOptions === 'string'
+      ? { trigger: triggerOrOptions }
+      : (triggerOrOptions ?? {});
+  const { trigger, stage = 'save', context } = options;
+
   const violations: ValidateRuleViolation[] = [];
   const rules = config.rules ?? [];
 
@@ -847,6 +1035,10 @@ export function evaluateValidateRules(
     if (rule.type !== 'validate') {
       continue;
     }
+    if (!isRuleActiveInStage(rule, stage)) {
+      continue;
+    }
+
     const effectiveTrigger: RuleTrigger = rule.trigger ?? 'save';
     if (trigger !== undefined && effectiveTrigger !== trigger) {
       continue;
@@ -856,25 +1048,33 @@ export function evaluateValidateRules(
       typeof rule.message === 'string' && rule.message.trim().length > 0
         ? rule.message
         : '规则校验未通过';
+    const level: RuleLevel = rule.level === 'warn' ? 'warn' : 'error';
+    const field =
+      typeof rule.field === 'string' && rule.field.trim().length > 0
+        ? rule.field.trim()
+        : typeof rule.target === 'string' && rule.target.trim().length > 0
+          ? rule.target.trim()
+          : undefined;
 
-    if (rule.scope === 'header') {
-      const evalData = buildEvalData(header, details);
+    if (!rule.scope || rule.scope === 'header') {
+      const evalData = buildEvalData(header, details, undefined, context);
       if (!jsonLogic.truthy(evaluateJsonLogic(rule.logic, evalData))) {
         violations.push({
           ruleId: rule.id,
-          scope: rule.scope,
+          scope: rule.scope ?? 'header',
           message,
           trigger: effectiveTrigger,
+          level,
+          ...(field !== undefined ? { field } : {}),
         });
       }
     } else if (
-      rule.scope &&
       typeof rule.scope === 'object' &&
       typeof rule.scope.detail === 'string'
     ) {
       const rows = Array.isArray(details[rule.scope.detail]) ? details[rule.scope.detail] : [];
       rows.forEach((row, rowIndex) => {
-        const evalData = buildEvalData(header, details, row);
+        const evalData = buildEvalData(header, details, row, context);
         if (!jsonLogic.truthy(evaluateJsonLogic(rule.logic, evalData))) {
           violations.push({
             ruleId: rule.id,
@@ -882,6 +1082,8 @@ export function evaluateValidateRules(
             rowIndex,
             message,
             trigger: effectiveTrigger,
+            level,
+            ...(field !== undefined ? { field } : {}),
           });
         }
       });
