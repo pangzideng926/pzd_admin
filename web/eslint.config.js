@@ -32,6 +32,36 @@ export default tseslint.config(
     },
   },
   {
+    files: ['src/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'antd',
+              message: 'Ant Design has been removed; use shadcn/ui components instead.',
+            },
+            {
+              name: '@formily/antd-v5',
+              message: '@formily/antd-v5 has been removed; use shadcn/ui components instead.',
+            },
+          ],
+          patterns: [
+            {
+              group: ['antd/*'],
+              message: 'Ant Design has been removed; use shadcn/ui components instead.',
+            },
+            {
+              group: ['@ant-design/*'],
+              message: 'Ant Design has been removed; use shadcn/ui components instead.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['src/shared/**/*.{ts,tsx}'],
     languageOptions: {
       globals: {
@@ -47,6 +77,7 @@ export default tseslint.config(
             { name: 'react-dom', message: 'src/shared must stay UI-framework agnostic.' },
             { name: 'react-router-dom', message: 'src/shared must stay UI-framework agnostic.' },
             { name: 'antd', message: 'src/shared must not import antd.' },
+            { name: '@formily/antd-v5', message: 'src/shared must not import @formily/antd-v5.' },
           ],
           patterns: [
             { group: ['react/*'], message: 'src/shared must not import react.' },
