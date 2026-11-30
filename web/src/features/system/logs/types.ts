@@ -30,6 +30,7 @@ export interface OpLogDto {
   operatorAccount?: string | null;
   ip?: string | null;
   userAgent?: string | null;
+  traceId?: string | null;
   createdAt: string;
 }
 
@@ -58,6 +59,7 @@ export interface DiffLogDto {
   afterJson?: string | null;
   operatorId?: string | null;
   operatorAccount?: string | null;
+  traceId?: string | null;
   createdAt: string;
 }
 
@@ -85,6 +87,7 @@ export interface OpLogQuery extends BaseLogQuery {
   action?: string;
   operatorAccount?: string;
   resultCode?: number;
+  traceId?: string;
 }
 
 export interface ExLogQuery extends BaseLogQuery {
@@ -96,6 +99,7 @@ export interface DiffLogQuery extends BaseLogQuery {
   tableName?: string;
   primaryKey?: string;
   diffType?: string;
+  traceId?: string;
 }
 
 export interface LogQueryMap {
