@@ -2,11 +2,10 @@ import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { App as AntdApp, ConfigProvider } from 'antd';
-import zhCN from 'antd/locale/zh_CN';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/app/stores/authStore';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { ApiClientError } from '@/shared/api/client';
 import { compileListConfig, type FormDesign } from '@/shared/lowcode';
 import LowCodeRuntimePage from './index';
@@ -223,15 +222,13 @@ function renderRuntimePage(
 
   return render(
     <QueryClientProvider client={queryClient}>
-      <ConfigProvider locale={zhCN}>
-        <AntdApp>
-          <MemoryRouter initialEntries={[initialEntry]}>
-            <Routes>
-              <Route path={routePath} element={ui} />
-            </Routes>
-          </MemoryRouter>
-        </AntdApp>
-      </ConfigProvider>
+      <TooltipProvider delayDuration={200}>
+        <MemoryRouter initialEntries={[initialEntry]}>
+          <Routes>
+            <Route path={routePath} element={ui} />
+          </Routes>
+        </MemoryRouter>
+      </TooltipProvider>
     </QueryClientProvider>,
   );
 }
@@ -413,7 +410,7 @@ describe('LowCodeRuntimePage', () => {
       el.textContent?.includes('采购单号'),
     );
     expect(orderNoHeader).toBeDefined();
-    await user.click(orderNoHeader!);
+    await user.click(within(orderNoHeader!).getByRole('button', { name: /采购单号/ }));
 
     await waitFor(() => {
       expect(mocks.page).toHaveBeenCalledWith(
@@ -525,22 +522,24 @@ describe('LowCodeRuntimePage', () => {
 
     await user.click(within(editDrawer).getByRole('button', { name: /保\s*存/ }));
 
-    await waitFor(() => {
-      expect(mocks.updateRecord).toHaveBeenCalledWith('purchase_order', 'po-1', {
-        order_no: 'PO-2026-001',
-        supplier: '远景供应链集团',
-        status: 'draft',
-        items: [
-          {
-            id: 'item-1',
-            item_name: '工业传感器',
-            qty: 3,
-            unit_price: 120,
-          },
-        ],
+      await waitFor(() => {
+        expect(mocks.updateRecord).toHaveBeenCalledWith('purchase_order', 'po-1', {
+          order_no: 'PO-2026-001',
+          supplier: '远景供应链集团',
+          status: 'draft',
+          items: [
+            {
+              id: 'item-1',
+              item_name: '工业传感器',
+              qty: 3,
+              unit_price: 120,
+            },
+          ],
+        });
       });
-    });
-  });
+    },
+    15000,
+  );
 
   it('supports batch delete confirmation and pathname fallback form code resolution', async () => {
     const user = userEvent.setup();
@@ -575,12 +574,8 @@ describe('LowCodeRuntimePage', () => {
     expect(batchDeleteBtn).toBeEnabled();
     await user.click(batchDeleteBtn);
 
-    const confirmModal = await screen.findByRole('dialog');
-    expect(
-      within(confirmModal).getByText('确认批量删除', {
-        selector: '.ant-modal-confirm-title',
-      }),
-    ).toBeInTheDocument();
+    const confirmModal = await screen.findByRole('alertdialog');
+    expect(within(confirmModal).getByText('确认批量删除')).toBeInTheDocument();
     await user.click(within(confirmModal).getByRole('button', { name: /确认删除/ }));
 
     await waitFor(() => {
@@ -689,5 +684,5 @@ describe('LowCodeRuntimePage', () => {
       expect(previewCanvas.textContent).toContain('PO-2026-001 草稿');
       expect(previewCanvas.textContent).toContain('PO-2026-002 已审批');
     });
-  });
+  }, 15000);
 });

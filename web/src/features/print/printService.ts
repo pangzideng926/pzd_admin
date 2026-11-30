@@ -1,6 +1,4 @@
 import { createElement } from 'react';
-import { App as AntdApp, ConfigProvider } from 'antd';
-import zhCN from 'antd/locale/zh_CN';
 import { createRoot } from 'react-dom/client';
 import { printTemplatesApi } from './api';
 import {
@@ -66,23 +64,15 @@ function mountDetachedPreviewModal(payload: PrintPreviewPayload): void {
   };
 
   root.render(
-    createElement(
-      ConfigProvider,
-      { locale: zhCN },
-      createElement(
-        AntdApp,
-        null,
-        createElement(PrintPreviewModal, {
-          open: true,
-          title: payload.options?.title,
-          template: payload.template,
-          data: payload.data,
-          dictMaps: payload.options?.dictMaps,
-          buildOptions: payload.options?.buildOptions,
-          onClose: handleClose,
-        }),
-      ),
-    ),
+    createElement(PrintPreviewModal, {
+      open: true,
+      title: payload.options?.title,
+      template: payload.template,
+      data: payload.data,
+      dictMaps: payload.options?.dictMaps,
+      buildOptions: payload.options?.buildOptions,
+      onClose: handleClose,
+    }),
   );
 }
 

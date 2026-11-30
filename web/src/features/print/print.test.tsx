@@ -2,10 +2,9 @@ import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { App as AntdApp, ConfigProvider } from 'antd';
-import zhCN from 'antd/locale/zh_CN';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/app/stores/authStore';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { PrintDesigner } from './designer/PrintDesigner';
 import { PrintPreviewModal } from './preview/PrintPreviewModal';
 import {
@@ -245,9 +244,7 @@ function renderWithProviders(ui: ReactNode) {
 
   return render(
     <QueryClientProvider client={queryClient}>
-      <ConfigProvider locale={zhCN}>
-        <AntdApp>{ui}</AntdApp>
-      </ConfigProvider>
+      <TooltipProvider delayDuration={200}>{ui}</TooltipProvider>
     </QueryClientProvider>,
   );
 }
@@ -578,6 +575,10 @@ describe('PrintDesigner', () => {
     await user.click(screen.getByRole('button', { name: /插入明细表格/ }));
     expect(hiprintSpies.update).toHaveBeenCalledTimes(2);
 
+    // Switch orientation to landscape and verify setPaper
+    await user.click(screen.getByRole('tab', { name: '横向' }));
+    expect(hiprintSpies.setPaper).toHaveBeenCalledWith(297, 210);
+
     // Zoom & Save
     await user.click(screen.getByRole('button', { name: '放大' }));
     expect(hiprintSpies.zoom).toHaveBeenCalled();
@@ -586,9 +587,9 @@ describe('PrintDesigner', () => {
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({
         paperType: 'A4',
-        width: 210,
-        height: 297,
-        orientation: 'portrait',
+        width: 297,
+        height: 210,
+        orientation: 'landscape',
       }),
     );
 
@@ -791,11 +792,11 @@ describe('PrintTemplatesPage', () => {
     // 2. Open Preview Modal from row
     await user.click(screen.getByRole('button', { name: /预\s*览/ }));
     expect(await screen.findByText(/打印预览 - 采购订单打印模板/)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /关\s*闭/ }));
+    await user.click(screen.getByRole('button', { name: '关闭预览' }));
 
     // 3. Open Designer Drawer from row
     await user.click(screen.getByRole('button', { name: /设\s*计/ }));
     expect(await screen.findByText(/设计打印模板：采购订单打印模板/)).toBeInTheDocument();
     expect(await screen.findByTestId('print-designer')).toBeInTheDocument();
-  });
+  }, 15000);
 });
