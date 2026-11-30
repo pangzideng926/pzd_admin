@@ -7,7 +7,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/app/stores/authStore';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { MenuClient, MenuType } from '@/shared/api/types';
-import { PageStatus, type PageConfig, type PageDto } from '@/shared/lowcode';
+import { convertLegacyActionsToPageActions, PageStatus, type PageConfig, type PageDto } from '@/shared/lowcode';
 import LowCodeConfigPage from './index';
 
 const mocks = vi.hoisted(() => ({
@@ -193,18 +193,21 @@ function makeOrderConfig(): PageConfig {
         ],
       },
     ],
-    actions: {
-      builtin: {
-        add: true,
-        edit: true,
-        delete: true,
-        export: true,
-        print: true,
-        confirm: true,
-        audit: true,
+    actions: convertLegacyActionsToPageActions(
+      {
+        builtin: {
+          add: true,
+          edit: true,
+          delete: true,
+          export: true,
+          print: true,
+          confirm: true,
+          audit: true,
+        },
+        custom: [],
       },
-      custom: [],
-    },
+      'confirmAudit',
+    ),
     prints: [],
     rules: [
       {

@@ -556,7 +556,9 @@ export function applySystemSourceToConfig(
   const nextAudit: AuditMode =
     source.auditMode === 'confirmAudit' || source.auditMode === 'none'
       ? source.auditMode
-      : prev.basic.audit;
+      : prev.basic.audit === 'confirmAudit'
+        ? 'confirmAudit'
+        : 'none';
 
   const sysHeaderMap = new Map(
     (source.headerFields ?? []).map((f) => [f.code.toLowerCase(), f]),

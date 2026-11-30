@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/app/stores/authStore';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import type { PageConfig } from '@/shared/lowcode';
+import { convertLegacyActionsToPageActions, type PageConfig } from '@/shared/lowcode';
 import type { RuntimeMetaDto } from '../api';
 import LowCodeRuntimePage from './index';
 
@@ -207,18 +207,21 @@ function buildMasterDetailConfig(
         ],
       },
     ],
-    actions: {
-      builtin: {
-        add: true,
-        edit: true,
-        delete: true,
-        export: true,
-        print: true,
-        confirm: false,
-        audit: false,
+    actions: convertLegacyActionsToPageActions(
+      {
+        builtin: {
+          add: true,
+          edit: true,
+          delete: true,
+          export: true,
+          print: true,
+          confirm: false,
+          audit: false,
+        },
+        custom: [],
       },
-      custom: [],
-    },
+      'none',
+    ),
     prints: [],
     rules: [],
     menu: { parentId: '0', sort: 10, client: 'Web' },

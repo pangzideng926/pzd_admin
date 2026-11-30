@@ -752,7 +752,7 @@ export function CustomActionsDropdownButton({
             );
       return {
         action,
-        gate: { visible: vis, enabled: vis },
+        gate: { visible: vis, enabled: vis, disabledReason: undefined as string | undefined },
       };
     })
     .filter((item) => item.gate.visible);
