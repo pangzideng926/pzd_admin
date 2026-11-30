@@ -57,7 +57,7 @@ public static class LowCodeRuntimeValidator
             {
                 if (isCreate)
                 {
-                    mainValues[col.Code] = ParseDefaultValue(col);
+                    mainValues[col.Code] = ParseDefaultValueOrRequiredFallback(col);
                 }
                 continue;
             }
@@ -98,7 +98,8 @@ public static class LowCodeRuntimeValidator
                 .Where(c => ResolveDetailColumnPermission(fieldPermissions, detailTable.Code, c.Code) == FieldPermissionMode.Editable)
                 .ToList();
 
-            if (isTableLocked)
+            var allColsReadOnlyOrHidden = detailCols.Count > 0 && editableDetailCols.Count == 0;
+            if (isTableLocked || (!isCreate && allColsReadOnlyOrHidden && !payload.ContainsKey(detailTable.Code)))
             {
                 detailSubmissions.Add(new ValidatedDetailTableSubmission
                 {
@@ -174,7 +175,7 @@ public static class LowCodeRuntimeValidator
                             {
                                 if (isRowInsert)
                                 {
-                                    rowValues[col.Code] = ParseDefaultValue(col);
+                                    rowValues[col.Code] = ParseDefaultValueOrRequiredFallback(col);
                                 }
                                 continue;
                             }
@@ -305,6 +306,24 @@ public static class LowCodeRuntimeValidator
         return perms.TryGetValue($"{tableCode}.{colCode}", out var colMode)
             ? colMode
             : FieldPermissionMode.Editable;
+    }
+
+    public static object? ParseDefaultValueOrRequiredFallback(LcColumn col)
+    {
+        var parsed = ParseDefaultValue(col);
+        if (parsed is not null || !col.Required)
+            return parsed;
+
+        return col.DataType switch
+        {
+            "string" or "text" or "dict" => string.Empty,
+            "int" => 0,
+            "decimal" => 0m,
+            "bool" => false,
+            "date" => DateTime.UtcNow.Date,
+            "datetime" => DateTime.UtcNow,
+            _ => string.Empty
+        };
     }
 
     public static object? ParseDefaultValue(LcColumn col)
