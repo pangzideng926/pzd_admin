@@ -1,6 +1,7 @@
 using Admin.Framework;
 using Admin.Framework.Logging;
 using Admin.Framework.Web;
+using Admin.Server.Features.LowCode;
 using Admin.Server.Features.System;
 using Admin.Server.Features.System.Auth;
 using Admin.Server.Features.System.Logs;
@@ -14,6 +15,7 @@ builder.Services.AddAdminFramework(builder.Configuration, typeof(Program).Assemb
 builder.Services.AddAuthTenantServices();
 builder.Services.AddOrgIamServices();
 builder.Services.AddLogsServices();
+builder.Services.AddLowCodeMetaServices();
 
 var app = builder.Build();
 

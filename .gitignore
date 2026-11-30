@@ -18,7 +18,8 @@ coverage/
 *.db-wal
 *.sqlite
 *.sqlite3
-logs/
+/logs/
+server/Admin.Server/logs/
 
 # Node / Frontend
 node_modules/

@@ -1,3 +1,4 @@
+using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.System.Auth.Entities;
 using Admin.Server.Features.System.Config.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
@@ -36,6 +37,10 @@ public static class DatabaseInitializer
             typeof(SysLoginLog),
             typeof(SysOpLog),
             typeof(SysExLog),
-            typeof(SysDiffLog));
+            typeof(SysDiffLog),
+            typeof(LcForm),
+            typeof(LcTable),
+            typeof(LcColumn),
+            typeof(LcFormVersion));
     }
 }
