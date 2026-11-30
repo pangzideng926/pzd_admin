@@ -12,6 +12,11 @@ import {
   type PageValidationError,
   type Rule,
 } from './pageConfigTypes';
+import {
+  detectRuleCycles,
+  extractTypedVarRefsFromLogic,
+  type LogicVarRef,
+} from './rules';
 
 function isValidCode(code: unknown): code is string {
   return typeof code === 'string' && PAGE_CODE_REGEX.test(code);
@@ -127,46 +132,45 @@ function validateField(
   }
 }
 
-function collectVarRefs(node: unknown, refs: string[]): void {
-  if (node === null || node === undefined || typeof node !== 'object') {
-    return;
+function isKnownDetailField(
+  detailCode: string,
+  fieldCode: string,
+  detailFieldMap: Map<string, Set<string>>,
+): boolean {
+  const detailFields = detailFieldMap.get(detailCode);
+  if (!detailFields) {
+    return false;
   }
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      collectVarRefs(item, refs);
-    }
-    return;
-  }
-
-  const record = node as Record<string, unknown>;
-  if (Object.prototype.hasOwnProperty.call(record, 'var')) {
-    const varVal = record.var;
-    if (typeof varVal === 'string') {
-      if (varVal.length > 0) {
-        refs.push(varVal);
-      }
-    } else if (Array.isArray(varVal)) {
-      if (typeof varVal[0] === 'string' && varVal[0].length > 0) {
-        refs.push(varVal[0]);
-      }
-      for (let i = 1; i < varVal.length; i++) {
-        collectVarRefs(varVal[i], refs);
-      }
-    }
-    return;
-  }
-
-  for (const value of Object.values(record)) {
-    collectVarRefs(value, refs);
-  }
+  return detailFields.has(fieldCode) || DETAIL_SYSTEM_COLUMN_NAMES.has(fieldCode);
 }
 
-function isKnownVarRef(
-  varRef: string,
+function isKnownLogicRef(
+  refItem: LogicVarRef,
   ruleScope: Rule['scope'],
   headerFieldCodes: Set<string>,
   detailFieldMap: Map<string, Set<string>>,
 ): boolean {
+  const { ref: varRef, kind } = refItem;
+
+  if (kind === 'sum') {
+    const parts = varRef.split('.');
+    if (parts.length === 2) {
+      return isKnownDetailField(parts[0], parts[1], detailFieldMap);
+    }
+    if (parts.length === 3 && parts[0] === 'details') {
+      return isKnownDetailField(parts[1], parts[2], detailFieldMap);
+    }
+    return false;
+  }
+
+  if (kind === 'count') {
+    if (varRef.startsWith('details.')) {
+      const parts = varRef.split('.');
+      return parts.length === 2 && detailFieldMap.has(parts[1]);
+    }
+    return !varRef.includes('.') && detailFieldMap.has(varRef);
+  }
+
   if (varRef.startsWith('header.')) {
     const fieldName = varRef.slice('header.'.length);
     return (
@@ -182,11 +186,7 @@ function isKnownVarRef(
       return detailFieldMap.has(parts[1]);
     }
     if (parts.length === 3) {
-      const detailFields = detailFieldMap.get(parts[1]);
-      if (!detailFields) {
-        return false;
-      }
-      return detailFields.has(parts[2]) || DETAIL_SYSTEM_COLUMN_NAMES.has(parts[2]);
+      return isKnownDetailField(parts[1], parts[2], detailFieldMap);
     }
     return false;
   }
@@ -200,11 +200,7 @@ function isKnownVarRef(
   }
 
   if (ruleScope && typeof ruleScope === 'object' && typeof ruleScope.detail === 'string') {
-    const detailFields = detailFieldMap.get(ruleScope.detail);
-    if (!detailFields) {
-      return false;
-    }
-    return detailFields.has(varRef) || DETAIL_SYSTEM_COLUMN_NAMES.has(varRef);
+    return isKnownDetailField(ruleScope.detail, varRef, detailFieldMap);
   }
 
   return false;
@@ -257,19 +253,27 @@ function validateRules(
     }
 
     if (scopeExists) {
-      const varRefs: string[] = [];
-      collectVarRefs(rule.logic, varRefs);
-      for (const varRef of varRefs) {
-        if (!isKnownVarRef(varRef, rule.scope, headerFieldCodes, detailFieldMap)) {
+      const varRefs = extractTypedVarRefsFromLogic(rule.logic);
+      for (const refItem of varRefs) {
+        if (!isKnownLogicRef(refItem, rule.scope, headerFieldCodes, detailFieldMap)) {
           errors.push({
             code: 'UNKNOWN_FIELD_REF',
             path: `${rulePath}.logic`,
-            message: `规则表达式引用了不存在的字段 "${varRef}"`,
+            message: `规则表达式引用了不存在的字段 "${refItem.ref}"`,
           });
         }
       }
     }
   });
+
+  const cycles = detectRuleCycles(rules);
+  for (const cycle of cycles) {
+    errors.push({
+      code: 'CIRCULAR_RULE_DEPENDENCY',
+      path: 'rules',
+      message: `计算规则存在循环依赖：${cycle.join(' -> ')}`,
+    });
+  }
 }
 
 /**
