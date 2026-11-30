@@ -32,11 +32,14 @@ public static class LowCodeServiceExtensions
         return services;
     }
 
-    /// <summary>注册低代码运行时相关基础设施（如字段权限提供者）。</summary>
+    /// <summary>注册低代码运行时服务（字段权限提供者、流水号生成器、数据源选项与通用运行时引擎）。</summary>
     public static IServiceCollection AddLowCodeRuntimeServices(this IServiceCollection services)
     {
         services.AddMemoryCache();
         services.TryAddScoped<IFieldPermissionProvider, ServerFieldPermissionProvider>();
+        services.TryAddScoped<ILowCodeSerialGenerator, LowCodeSerialGenerator>();
+        services.TryAddScoped<ILowCodeOptionsService, LowCodeOptionsService>();
+        services.TryAddScoped<ILowCodeRuntimeService, LowCodeRuntimeService>();
 
         return services;
     }
