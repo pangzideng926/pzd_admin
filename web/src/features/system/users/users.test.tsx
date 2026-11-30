@@ -1,10 +1,8 @@
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { App as AntdApp, ConfigProvider } from 'antd';
-import zhCN from 'antd/locale/zh_CN';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/app/stores/authStore';
 import UsersPage from './index';
 
@@ -48,30 +46,6 @@ vi.mock('@/app/http', () => ({
   },
 }));
 
-beforeAll(() => {
-  Object.defineProperty(window, 'matchMedia', {
-    writable: true,
-    value: vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  });
-
-  if (typeof globalThis.ResizeObserver === 'undefined') {
-    globalThis.ResizeObserver = class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
-});
-
 function renderWithProviders(ui: ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -81,11 +55,7 @@ function renderWithProviders(ui: ReactNode) {
   });
 
   return render(
-    <QueryClientProvider client={queryClient}>
-      <ConfigProvider locale={zhCN}>
-        <AntdApp>{ui}</AntdApp>
-      </ConfigProvider>
-    </QueryClientProvider>,
+    <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>,
   );
 }
 
@@ -148,8 +118,19 @@ describe('UsersPage', () => {
       roleIds: ['r-1'],
       postIds: ['p-1'],
     });
-    mocks.roleList.mockResolvedValue([{ id: 'r-1', name: '普通用户', code: 'user', dataScope: 4, sort: 1, status: 1 }]);
-    mocks.postList.mockResolvedValue([{ id: 'p-1', name: '工程师', code: 'eng', sort: 1, status: 1 }]);
+    mocks.roleList.mockResolvedValue([
+      {
+        id: 'r-1',
+        name: '普通用户',
+        code: 'user',
+        dataScope: 4,
+        sort: 1,
+        status: 1,
+      },
+    ]);
+    mocks.postList.mockResolvedValue([
+      { id: 'p-1', name: '工程师', code: 'eng', sort: 1, status: 1 },
+    ]);
     mocks.userCreate.mockResolvedValue({
       id: 'u-11',
       tenantId: 't-1',
@@ -158,6 +139,7 @@ describe('UsersPage', () => {
       status: 1,
       isTenantAdmin: false,
     });
+    mocks.userRemove.mockResolvedValue(undefined);
     mocks.userResetPassword.mockResolvedValue(undefined);
     mocks.httpPost.mockResolvedValue(undefined);
   });
@@ -186,7 +168,7 @@ describe('UsersPage', () => {
     expect(screen.queryByRole('button', { name: /删\s*除/ })).not.toBeInTheDocument();
   });
 
-  it('filters table by clicking org tree and supports create, reset-password, and force-logout', async () => {
+  it('filters table by clicking org tree and supports create, reset-password, force-logout, and delete', async () => {
     const user = userEvent.setup();
 
     useAuthStore.setState({
@@ -218,8 +200,8 @@ describe('UsersPage', () => {
     });
 
     // Click org node "研发部" in left tree
-    const rdTreeNode = await screen.findByText('研发部', { selector: '.ant-tree-title' });
-    await user.click(rdTreeNode);
+    const orgTree = await screen.findByRole('tree');
+    await user.click(within(orgTree).getByRole('button', { name: '研发部' }));
 
     await waitFor(() => {
       expect(mocks.userPage).toHaveBeenCalledWith(
@@ -227,14 +209,21 @@ describe('UsersPage', () => {
       );
     });
 
-    // Open create user drawer and submit
+    // Open create user sheet and submit
     await user.click(screen.getByRole('button', { name: /新建用户/ }));
-    expect(await screen.findByText('新建用户', { selector: '.ant-drawer-title' })).toBeInTheDocument();
+    const sheet = await screen.findByRole('dialog');
+    expect(within(sheet).getByText('新建用户')).toBeInTheDocument();
 
     await user.type(screen.getByPlaceholderText('请输入登录账号'), 'lisi');
     await user.type(screen.getByPlaceholderText('请输入初始密码'), 'Secret123');
     await user.type(screen.getByPlaceholderText('请输入用户姓名'), '李四');
-    await user.click(screen.getByRole('button', { name: /保\s*存/ }));
+
+    // Select a role from multi-select popover
+    await user.click(within(sheet).getByLabelText('角色'));
+    await user.click(await screen.findByText('普通用户'));
+    await user.keyboard('{Escape}');
+
+    await user.click(within(sheet).getByRole('button', { name: /保\s*存/ }));
 
     await waitFor(() => {
       expect(mocks.userCreate).toHaveBeenCalledWith(
@@ -244,23 +233,24 @@ describe('UsersPage', () => {
           password: 'Secret123',
           name: '李四',
           status: 1,
+          roleIds: ['r-1'],
         }),
       );
     });
 
-    // Open reset-password modal and submit
+    // Open reset-password dialog and submit
     await user.click(screen.getByRole('button', { name: /重置密码/ }));
     expect(await screen.findByText('重置密码 - 张三')).toBeInTheDocument();
 
     await user.type(screen.getByPlaceholderText('请输入新密码'), 'NewPass123');
     await user.type(screen.getByPlaceholderText('请再次输入新密码'), 'NewPass123');
-    await user.click(screen.getByRole('button', { name: /确\s*定/ }));
+    await user.click(screen.getByRole('button', { name: '确定' }));
 
     await waitFor(() => {
       expect(mocks.userResetPassword).toHaveBeenCalledWith('u-10', 'NewPass123');
     });
 
-    // Open force-logout modal, select web client, and submit
+    // Open force-logout dialog, select web client, and submit
     await user.click(screen.getByRole('button', { name: /强\s*退/ }));
     expect(await screen.findByText('强制下线 - 张三')).toBeInTheDocument();
 
@@ -271,6 +261,15 @@ describe('UsersPage', () => {
       expect(mocks.httpPost).toHaveBeenCalledWith('/users/u-10/force-logout', {
         client: 'web',
       });
+    });
+
+    // Delete via ConfirmDialog
+    await user.click(screen.getByRole('button', { name: /删\s*除/ }));
+    expect(await screen.findByText('确认删除该用户？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认删除' }));
+
+    await waitFor(() => {
+      expect(mocks.userRemove).toHaveBeenCalledWith('u-10');
     });
   });
 });
