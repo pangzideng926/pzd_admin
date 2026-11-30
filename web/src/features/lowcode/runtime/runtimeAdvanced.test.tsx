@@ -993,8 +993,9 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
       );
     });
     await waitFor(() => {
-      expect(screen.getByText('本页合计')).toBeInTheDocument();
-      expect(screen.queryByText('全部合计')).not.toBeInTheDocument();
+      const table = screen.getByRole('table');
+      expect(within(table).getByText('本页合计')).toBeInTheDocument();
+      expect(within(table).queryByText('全部合计')).not.toBeInTheDocument();
     });
   }, 15000);
 });
