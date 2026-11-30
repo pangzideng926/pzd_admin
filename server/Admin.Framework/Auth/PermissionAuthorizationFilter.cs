@@ -1,3 +1,4 @@
+using Admin.Framework.Logging;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Microsoft.AspNetCore.Authorization;
@@ -20,7 +21,9 @@ public sealed class PermissionAuthorizationFilter(
 
         if (!currentUser.IsAuthenticated || !currentUser.UserId.HasValue)
         {
-            context.Result = new JsonResult(ApiResult.Fail(StatusCodes.Status401Unauthorized, "未登录或登录已过期"))
+            context.Result = new JsonResult(
+                ApiResult.Fail(StatusCodes.Status401Unauthorized, "未登录或登录已过期")
+                    .WithTraceId(TraceContext.CurrentTraceId))
             {
                 StatusCode = StatusCodes.Status401Unauthorized
             };
@@ -44,7 +47,9 @@ public sealed class PermissionAuthorizationFilter(
         {
             if (!userPermissions.Contains(permission.Code))
             {
-                context.Result = new JsonResult(ApiResult.Fail(StatusCodes.Status403Forbidden, "没有操作权限"))
+                context.Result = new JsonResult(
+                    ApiResult.Fail(StatusCodes.Status403Forbidden, "没有操作权限")
+                        .WithTraceId(TraceContext.CurrentTraceId))
                 {
                     StatusCode = StatusCodes.Status403Forbidden
                 };

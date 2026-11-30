@@ -3,6 +3,7 @@ namespace Admin.Framework.Logging;
 public abstract record LogEntryBase
 {
     public long? TenantId { get; init; }
+    public string? TraceId { get; init; }
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
 }
 
@@ -40,7 +41,6 @@ public sealed record ExLogEntry : LogEntryBase
     public string Method { get; init; } = string.Empty;
     public string Url { get; init; } = string.Empty;
     public string? RequestParams { get; init; }
-    public string? TraceId { get; init; }
     public long? UserId { get; init; }
     public string? Ip { get; init; }
 }

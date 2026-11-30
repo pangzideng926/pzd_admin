@@ -106,6 +106,7 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
                         Action = query.Action,
                         OperatorAccount = query.OperatorAccount,
                         ResultCode = query.ResultCode,
+                        TraceId = query.TraceId,
                         StartTime = query.StartTime,
                         EndTime = query.EndTime
                     })
@@ -115,7 +116,7 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
                     .ToListAsync(ct);
 
                 var bytes = BuildCsvBytes(
-                    ["Id", "TenantId", "Module", "Action", "Method", "Url", "RequestParams", "ResultCode", "ElapsedMs", "OperatorId", "OperatorAccount", "Ip", "UserAgent", "CreatedAt"],
+                    ["Id", "TenantId", "Module", "Action", "Method", "Url", "RequestParams", "ResultCode", "ElapsedMs", "OperatorId", "OperatorAccount", "Ip", "UserAgent", "TraceId", "CreatedAt"],
                     rows,
                     x =>
                     [
@@ -132,6 +133,7 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
                         x.OperatorAccount,
                         x.Ip,
                         x.UserAgent,
+                        x.TraceId,
                         x.CreatedAt.ToString("O", CultureInfo.InvariantCulture)
                     ]);
                 return (bytes, $"op-logs-{stamp}.csv");
@@ -181,6 +183,7 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
                         TableName = query.TableName,
                         PrimaryKey = query.PrimaryKey,
                         DiffType = query.DiffType,
+                        TraceId = query.TraceId,
                         StartTime = query.StartTime,
                         EndTime = query.EndTime
                     })
@@ -190,7 +193,7 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
                     .ToListAsync(ct);
 
                 var bytes = BuildCsvBytes(
-                    ["Id", "TenantId", "TableName", "PrimaryKey", "DiffType", "BeforeJson", "AfterJson", "OperatorId", "OperatorAccount", "CreatedAt"],
+                    ["Id", "TenantId", "TableName", "PrimaryKey", "DiffType", "BeforeJson", "AfterJson", "OperatorId", "OperatorAccount", "TraceId", "CreatedAt"],
                     rows,
                     x =>
                     [
@@ -203,6 +206,7 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
                         x.AfterJson,
                         x.OperatorId?.ToString(CultureInfo.InvariantCulture),
                         x.OperatorAccount,
+                        x.TraceId,
                         x.CreatedAt.ToString("O", CultureInfo.InvariantCulture)
                     ]);
                 return (bytes, $"diff-logs-{stamp}.csv");
@@ -284,6 +288,7 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
         var module = query.Module?.Trim();
         var action = query.Action?.Trim();
         var operatorAccount = query.OperatorAccount?.Trim();
+        var traceId = query.TraceId?.Trim();
         var start = NormalizeUtc(query.StartTime);
         var end = NormalizeUtc(query.EndTime);
 
@@ -293,11 +298,13 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
                 || x.Action.Contains(kw!)
                 || x.Url.Contains(kw!)
                 || (x.OperatorAccount != null && x.OperatorAccount.Contains(kw!))
-                || (x.RequestParams != null && x.RequestParams.Contains(kw!)))
+                || (x.RequestParams != null && x.RequestParams.Contains(kw!))
+                || (x.TraceId != null && x.TraceId.Contains(kw!)))
             .WhereIF(!string.IsNullOrEmpty(module), x => x.Module.Contains(module!))
             .WhereIF(!string.IsNullOrEmpty(action), x => x.Action.Contains(action!))
             .WhereIF(!string.IsNullOrEmpty(operatorAccount), x => x.OperatorAccount != null && x.OperatorAccount.Contains(operatorAccount!))
             .WhereIF(query.ResultCode.HasValue, x => x.ResultCode == query.ResultCode!.Value)
+            .WhereIF(!string.IsNullOrEmpty(traceId), x => x.TraceId != null && x.TraceId.Contains(traceId!))
             .WhereIF(start.HasValue, x => x.CreatedAt >= start!.Value)
             .WhereIF(end.HasValue, x => x.CreatedAt <= end!.Value);
     }
@@ -328,6 +335,7 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
         var tableName = query.TableName?.Trim();
         var primaryKey = query.PrimaryKey?.Trim();
         var diffType = query.DiffType?.Trim();
+        var traceId = query.TraceId?.Trim();
         var start = NormalizeUtc(query.StartTime);
         var end = NormalizeUtc(query.EndTime);
 
@@ -337,10 +345,12 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
                 || (x.PrimaryKey != null && x.PrimaryKey.Contains(kw!))
                 || (x.BeforeJson != null && x.BeforeJson.Contains(kw!))
                 || (x.AfterJson != null && x.AfterJson.Contains(kw!))
-                || (x.OperatorAccount != null && x.OperatorAccount.Contains(kw!)))
+                || (x.OperatorAccount != null && x.OperatorAccount.Contains(kw!))
+                || (x.TraceId != null && x.TraceId.Contains(kw!)))
             .WhereIF(!string.IsNullOrEmpty(tableName), x => x.TableName.Contains(tableName!))
             .WhereIF(!string.IsNullOrEmpty(primaryKey), x => x.PrimaryKey == primaryKey)
             .WhereIF(!string.IsNullOrEmpty(diffType), x => x.DiffType == diffType)
+            .WhereIF(!string.IsNullOrEmpty(traceId), x => x.TraceId != null && x.TraceId.Contains(traceId!))
             .WhereIF(start.HasValue, x => x.CreatedAt >= start!.Value)
             .WhereIF(end.HasValue, x => x.CreatedAt <= end!.Value);
     }
@@ -436,11 +446,11 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
         => new(x.Id, x.TenantId, x.TenantCode, x.Account, x.Client, x.Success, x.FailReason, x.Ip, x.UserAgent, x.CreatedAt);
 
     private static OpLogDto MapOpDto(SysOpLog x)
-        => new(x.Id, x.TenantId, x.Module, x.Action, x.Method, x.Url, x.RequestParams, x.ResultCode, x.ElapsedMs, x.OperatorId, x.OperatorAccount, x.Ip, x.UserAgent, x.CreatedAt);
+        => new(x.Id, x.TenantId, x.Module, x.Action, x.Method, x.Url, x.RequestParams, x.ResultCode, x.ElapsedMs, x.OperatorId, x.OperatorAccount, x.Ip, x.UserAgent, x.CreatedAt, x.TraceId);
 
     private static ExLogDto MapExDto(SysExLog x)
         => new(x.Id, x.TenantId, x.ExceptionType, x.Message, x.StackTrace, x.Method, x.Url, x.RequestParams, x.TraceId, x.UserId, x.Ip, x.CreatedAt);
 
     private static DiffLogDto MapDiffDto(SysDiffLog x)
-        => new(x.Id, x.TenantId, x.TableName, x.PrimaryKey, x.DiffType, x.BeforeJson, x.AfterJson, x.OperatorId, x.OperatorAccount, x.CreatedAt);
+        => new(x.Id, x.TenantId, x.TableName, x.PrimaryKey, x.DiffType, x.BeforeJson, x.AfterJson, x.OperatorId, x.OperatorAccount, x.CreatedAt, x.TraceId);
 }

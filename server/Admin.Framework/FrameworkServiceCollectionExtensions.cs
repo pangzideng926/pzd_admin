@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Admin.Framework.Auth;
 using Admin.Framework.DataScope;
+using Admin.Framework.Jobs;
 using Admin.Framework.Logging;
 using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
@@ -28,7 +29,9 @@ public static class FrameworkServiceCollectionExtensions
     {
         services.Configure<DatabaseOptions>(configuration.GetSection(DatabaseOptions.SectionName));
         services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
+        services.Configure<PeriodicJobOptions>(configuration.GetSection(PeriodicJobOptions.SectionName));
 
+        services.TryAddSingleton(TimeProvider.System);
         services.AddHttpContextAccessor();
 
         services.AddScoped<ICurrentUser, HttpCurrentUser>();
@@ -39,6 +42,7 @@ public static class FrameworkServiceCollectionExtensions
         services.TryAddScoped<ITokenValidator, DefaultTokenValidator>();
         services.TryAddScoped<IPermissionProvider, EmptyPermissionProvider>();
         services.TryAddScoped<IDataScopeProvider, DefaultDataScopeProvider>();
+        services.TryAddScoped<ITenantExecutionProvider, EmptyTenantExecutionProvider>();
 
         services.AddSingleton<ChannelBackgroundLogQueue>();
         services.AddSingleton<IBackgroundLogQueue>(sp => sp.GetRequiredService<ChannelBackgroundLogQueue>());
@@ -97,7 +101,8 @@ public static class FrameworkServiceCollectionExtensions
                         context.Response.ContentType = "application/json; charset=utf-8";
                         await JsonSerializer.SerializeAsync(
                             context.Response.Body,
-                            ApiResult.Fail(StatusCodes.Status401Unauthorized, "未登录或登录已过期"),
+                            ApiResult.Fail(StatusCodes.Status401Unauthorized, "未登录或登录已过期")
+                                .WithTraceId(TraceContext.CurrentTraceId),
                             AdminJsonOptions.Default);
                     }
                 };
@@ -134,6 +139,7 @@ public static class FrameworkServiceCollectionExtensions
 
     public static IApplicationBuilder UseAdminFramework(this IApplicationBuilder app)
     {
+        app.UseMiddleware<TraceIdMiddleware>();
         app.UseMiddleware<GlobalExceptionMiddleware>();
         app.UseAuthentication();
         app.UseMiddleware<TenantResolutionMiddleware>();
