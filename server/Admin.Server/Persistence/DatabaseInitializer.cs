@@ -50,6 +50,7 @@ public static class DatabaseInitializer
             typeof(LcUserColumns),
             typeof(LcImportMapping),
             typeof(LcImportLog),
+            typeof(LcChangeLog),
             typeof(PrintTemplate));
     }
 }

@@ -1021,7 +1021,17 @@ public sealed class LowCodeExcelExportImportTests
         rbLogDetail.GetProperty("failedRows").GetInt32().Should().Be(2);
         rbLogDetail.GetProperty("errors").GetArrayLength().Should().BeGreaterThan(0);
 
-        // 验证 [OpLog] 写入导入单据操作日志
+        // 验证成功导入的单据已在 lc_change_log 中记录为“导入”动作（含单头与明细）
+        var importChangeLogsRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/po_imp_exec/{g1Id}/change-logs?page=1&pageSize=10", adminToken));
+        importChangeLogsRes.StatusCode.Should().Be(HttpStatusCode.OK, await importChangeLogsRes.Content.ReadAsStringAsync());
+        var importBatches = (await importChangeLogsRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        importBatches.Should().ContainSingle(b => b.GetProperty("action").GetString() == "导入");
+        var importEntries = importBatches[0].GetProperty("entries").EnumerateArray().ToList();
+        importEntries.Should().Contain(e => e.GetProperty("tableCode").GetString() == "header");
+        importEntries.Should().Contain(e => e.GetProperty("tableCode").GetString() == "lines");
+
+        // 验证 [OpLog] 写入导入单据操作日志，且 rollback 失败后 lc_change_log 无任何残留记录
         await app.DrainLogsAsync();
         using (var scope = app.Factory.Services.CreateScope())
         {
@@ -1032,6 +1042,11 @@ public sealed class LowCodeExcelExportImportTests
                     .Where(l => l.Module == "低代码运行时" && l.Action == "导入单据" && l.Url.Contains("po_imp_exec"))
                     .ToListAsync();
                 opLogs.Should().NotBeEmpty();
+
+                var changeLogs = await db.Queryable<Admin.Server.Features.LowCode.Entities.LcChangeLog>()
+                    .Where(l => l.PageCode == "po_imp_exec")
+                    .ToListAsync();
+                changeLogs.Select(c => c.RecordId).Distinct().Should().ContainSingle(id => id == long.Parse(g1Id, CultureInfo.InvariantCulture));
             }
         }
     }

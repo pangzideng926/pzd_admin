@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Admin.Framework.Auth;
+using Admin.Framework.Logging;
 using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
@@ -84,7 +85,8 @@ public sealed class LowCodeImportService(
     ICurrentTenant currentTenant,
     IPermissionProvider permissionProvider,
     IFieldPermissionProvider fieldPermissionProvider,
-    ILowCodeRuntimeService runtimeService) : ILowCodeImportService
+    ILowCodeRuntimeService runtimeService,
+    IBackgroundLogQueue? logQueue = null) : ILowCodeImportService
 {
     private const long MaxFileSizeBytes = 10 * 1024 * 1024;
     private const int MaxImportRows = 5000;
@@ -313,6 +315,7 @@ public sealed class LowCodeImportService(
             if (rowErrors.Count == 0)
             {
                 var rolledBack = false;
+                var batchDiffLogs = new List<DiffLogEntry>();
                 await db.Ado.BeginTranAsync();
                 try
                 {
@@ -320,7 +323,17 @@ public sealed class LowCodeImportService(
                     {
                         try
                         {
-                            await runtimeService.CreateAsync(code, body, ct);
+                            await runtimeService.CreateWithOptionsAsync(
+                                code,
+                                body,
+                                new RuntimeCreateOptions
+                                {
+                                    ActionName = "导入",
+                                    UseExistingTransaction = true,
+                                    SkipPermissionCheck = true,
+                                    ExternalDiffLogs = batchDiffLogs
+                                },
+                                ct);
                             successRows += group.Rows.Count;
                         }
                         catch (Exception ex) when (ex is ValidationException or BizException or SqliteException)
@@ -345,6 +358,13 @@ public sealed class LowCodeImportService(
                         {
                             await db.Ado.CommitTranAsync();
                         }
+                        if (logQueue is not null)
+                        {
+                            foreach (var diffEntry in batchDiffLogs)
+                            {
+                                logQueue.Enqueue(diffEntry);
+                            }
+                        }
                     }
                 }
                 catch
@@ -363,7 +383,16 @@ public sealed class LowCodeImportService(
             {
                 try
                 {
-                    await runtimeService.CreateAsync(code, body, ct);
+                    await runtimeService.CreateWithOptionsAsync(
+                        code,
+                        body,
+                        new RuntimeCreateOptions
+                        {
+                            ActionName = "导入",
+                            UseExistingTransaction = false,
+                            SkipPermissionCheck = true
+                        },
+                        ct);
                     successRows += group.Rows.Count;
                 }
                 catch (Exception ex) when (ex is ValidationException or BizException or SqliteException)
