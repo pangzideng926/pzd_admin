@@ -1,6 +1,7 @@
 import { createSchemaField } from '@formily/react';
 import {
   ArrayTable,
+  Card,
   Checkbox,
   DatePicker,
   FormGrid,
@@ -11,8 +12,7 @@ import {
   Radio,
   Select,
   Switch,
-} from '@formily/antd-v5';
-import { Card } from 'antd';
+} from './FormilyShadcnComponents';
 
 export const LowCodeSchemaField = createSchemaField({
   components: {

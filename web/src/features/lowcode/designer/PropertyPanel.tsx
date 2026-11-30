@@ -1,17 +1,12 @@
-import { useEffect, useState } from 'react';
-import {
-  AutoComplete,
-  Card,
-  Divider,
-  Form,
-  Input,
-  InputNumber,
-  Select,
-  Switch,
-  Tabs,
-  Typography,
-} from 'antd';
+import { useEffect, useId, useState } from 'react';
 import { dictApi } from '@/app/http';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { SimpleSelect } from '@/components/ui/select';
+import { Separator } from '@/components/ui/separator';
+import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { DictTypeDto } from '@/shared/api/types';
 import {
   WIDGET_DEFAULT_DATA_TYPE,
@@ -53,6 +48,7 @@ export function PropertyPanel({
   onChangeSection,
 }: PropertyPanelProps) {
   const [dictTypes, setDictTypes] = useState<DictTypeDto[]>([]);
+  const dictDatalistId = useId();
 
   useEffect(() => {
     let cancelled = false;
@@ -129,134 +125,165 @@ export function PropertyPanel({
     };
 
     return (
-      <Form layout="vertical" size="small">
-        <Form.Item label="字段标签">
+      <div className="space-y-3.5">
+        <div className="space-y-1.5">
+          <Label className="text-xs">字段标签</Label>
           <Input
             aria-label="字段标签"
+            className="h-8 text-sm"
             value={field.label}
             onChange={(e) =>
               onChangeField(field.id, { label: e.target.value }, subTableId)
             }
           />
-        </Form.Item>
+        </div>
 
-        <Form.Item label="字段编码">
+        <div className="space-y-1.5">
+          <Label className="text-xs">字段编码</Label>
           <Input
             aria-label="字段编码"
+            className="h-8 font-mono text-sm"
             value={field.code}
             onChange={(e) =>
               onChangeField(field.id, { code: e.target.value }, subTableId)
             }
           />
-        </Form.Item>
+        </div>
 
-        <Form.Item label="控件类型">
-          <Select
-            aria-label="控件类型"
-            value={field.widget}
-            onChange={handleWidgetChange}
-            options={PALETTE_WIDGETS.map((w) => ({
-              value: w.widget,
-              label: w.label,
-            }))}
-          />
-        </Form.Item>
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="space-y-1.5">
+            <Label className="text-xs">控件类型</Label>
+            <SimpleSelect
+              aria-label="控件类型"
+              className="h-8 text-xs"
+              value={field.widget}
+              onValueChange={(val) => handleWidgetChange(val as WidgetType)}
+              options={PALETTE_WIDGETS.map((w) => ({
+                value: w.widget,
+                label: w.label,
+              }))}
+            />
+          </div>
 
-        <Form.Item label="数据类型">
-          <Select
-            aria-label="数据类型"
-            value={field.dataType}
-            onChange={handleDataTypeChange}
-            options={DATA_TYPE_OPTIONS}
-          />
-        </Form.Item>
+          <div className="space-y-1.5">
+            <Label className="text-xs">数据类型</Label>
+            <SimpleSelect
+              aria-label="数据类型"
+              className="h-8 text-xs"
+              value={field.dataType}
+              onValueChange={(val) => handleDataTypeChange(val as DataType)}
+              options={DATA_TYPE_OPTIONS}
+            />
+          </div>
+        </div>
 
         {field.dataType === 'string' && (
-          <Form.Item label="最大长度">
-            <InputNumber
+          <div className="space-y-1.5">
+            <Label className="text-xs">最大长度</Label>
+            <Input
+              type="number"
               aria-label="最大长度"
+              className="h-8 text-sm tabular-nums"
               min={1}
               max={4000}
-              style={{ width: '100%' }}
               value={field.length ?? 200}
-              onChange={(val) =>
+              onChange={(e) => {
+                const val = e.target.value === '' ? undefined : Number(e.target.value);
                 onChangeField(
                   field.id,
-                  { length: val ?? undefined },
+                  { length: val !== undefined && !Number.isNaN(val) ? val : undefined },
                   subTableId,
-                )
-              }
+                );
+              }}
             />
-          </Form.Item>
+          </div>
         )}
 
         {field.dataType === 'decimal' && (
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            <Form.Item label="总位数 (precision)">
-              <InputNumber
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1.5">
+              <Label className="text-xs">总位数 (precision)</Label>
+              <Input
+                type="number"
                 aria-label="总位数"
+                className="h-8 text-sm tabular-nums"
                 min={1}
                 max={38}
-                style={{ width: '100%' }}
                 value={field.precision ?? 18}
-                onChange={(val) =>
+                onChange={(e) => {
+                  const val = e.target.value === '' ? undefined : Number(e.target.value);
                   onChangeField(
                     field.id,
-                    { precision: val ?? undefined },
+                    { precision: val !== undefined && !Number.isNaN(val) ? val : undefined },
                     subTableId,
-                  )
-                }
+                  );
+                }}
               />
-            </Form.Item>
-            <Form.Item label="小数位 (scale)">
-              <InputNumber
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs">小数位 (scale)</Label>
+              <Input
+                type="number"
                 aria-label="小数位"
+                className="h-8 text-sm tabular-nums"
                 min={0}
                 max={field.precision ?? 18}
-                style={{ width: '100%' }}
                 value={field.scale ?? 2}
-                onChange={(val) =>
+                onChange={(e) => {
+                  const val = e.target.value === '' ? undefined : Number(e.target.value);
                   onChangeField(
                     field.id,
-                    { scale: val ?? undefined },
+                    { scale: val !== undefined && !Number.isNaN(val) ? val : undefined },
                     subTableId,
-                  )
-                }
+                  );
+                }}
               />
-            </Form.Item>
+            </div>
           </div>
         )}
 
         {field.dataType === 'dict' && (
-          <Form.Item label="字典编码 (dictCode)">
-            <AutoComplete
+          <div className="space-y-1.5">
+            <Label className="text-xs">字典编码 (dictCode)</Label>
+            <Input
               aria-label="字典编码"
+              list={dictDatalistId}
+              className="h-8 font-mono text-sm"
               placeholder="输入或选择字典编码"
               value={field.dictCode ?? ''}
-              options={dictTypes.map((d) => ({
-                value: d.code,
-                label: `${d.name} (${d.code})`,
-              }))}
-              onChange={(val) =>
-                onChangeField(field.id, { dictCode: val }, subTableId)
+              onChange={(e) =>
+                onChangeField(field.id, { dictCode: e.target.value }, subTableId)
               }
             />
-          </Form.Item>
+            {dictTypes.length > 0 ? (
+              <datalist id={dictDatalistId}>
+                {dictTypes.map((d) => (
+                  <option key={d.id} value={d.code}>
+                    {d.name} ({d.code})
+                  </option>
+                ))}
+              </datalist>
+            ) : null}
+          </div>
         )}
 
-        <Form.Item label="占位提示">
+        <div className="space-y-1.5">
+          <Label className="text-xs">占位提示</Label>
           <Input
             aria-label="占位提示"
+            className="h-8 text-sm"
             value={field.placeholder ?? ''}
             onChange={(e) =>
               onChangeField(field.id, { placeholder: e.target.value }, subTableId)
             }
           />
-        </Form.Item>
+        </div>
 
-        <Form.Item label="默认值">
+        <div className="space-y-1.5">
+          <Label className="text-xs">默认值</Label>
           <Input
             aria-label="默认值"
+            className="h-8 text-sm"
             value={field.defaultValue === undefined ? '' : String(field.defaultValue)}
             onChange={(e) =>
               onChangeField(
@@ -266,240 +293,298 @@ export function PropertyPanel({
               )
             }
           />
-        </Form.Item>
+        </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-          <Form.Item label="必填">
+        <div className="grid grid-cols-2 gap-2.5 rounded-lg border border-border/70 bg-muted/25 p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <Label className="text-xs">必填</Label>
             <Switch
               aria-label="必填"
               checked={Boolean(field.required)}
-              onChange={(checked) =>
+              onCheckedChange={(checked) =>
                 onChangeField(field.id, { required: checked }, subTableId)
               }
             />
-          </Form.Item>
-          <Form.Item label="唯一">
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <Label className="text-xs">唯一</Label>
             <Switch
               aria-label="唯一"
               checked={Boolean(field.unique)}
-              onChange={(checked) =>
+              onCheckedChange={(checked) =>
                 onChangeField(field.id, { unique: checked }, subTableId)
               }
             />
-          </Form.Item>
+          </div>
         </div>
 
         {isMainField && (
           <>
-            <Form.Item label="跨列数 (Span)">
-              <Select
+            <div className="space-y-1.5">
+              <Label className="text-xs">跨列数 (Span)</Label>
+              <SimpleSelect
                 aria-label="跨列数"
+                className="h-8 text-xs"
                 value={field.span ?? 1}
-                onChange={(val) => onChangeField(field.id, { span: val })}
+                onValueChange={(val) =>
+                  onChangeField(field.id, { span: Number(val) || 1 })
+                }
                 options={Array.from({ length: design.layout.columns }, (_, i) => ({
                   value: i + 1,
                   label: `${i + 1} 列`,
                 }))}
               />
-            </Form.Item>
+            </div>
 
             {(design.sections ?? []).length > 0 && (
-              <Form.Item label="所属分组">
-                <Select
+              <div className="space-y-1.5">
+                <Label className="text-xs">所属分组</Label>
+                <SimpleSelect
                   aria-label="所属分组"
+                  className="h-8 text-xs"
                   allowClear
+                  clearLabel="无分组（顶部主区域）"
                   placeholder="无分组（顶部主区域）"
-                  value={field.sectionId}
-                  onChange={(val) => onChangeField(field.id, { sectionId: val })}
+                  value={field.sectionId ?? ''}
+                  onValueChange={(val) =>
+                    onChangeField(field.id, { sectionId: val || undefined })
+                  }
                   options={(design.sections ?? []).map((s) => ({
                     value: s.id,
                     label: s.title,
                   }))}
                 />
-              </Form.Item>
+              </div>
             )}
 
-            <Divider style={{ margin: '10px 0' }}>列表显示配置</Divider>
+            <Separator />
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
-              <Form.Item label="列表显示">
-                <Switch
-                  aria-label="列表显示"
-                  checked={listConfig.show}
-                  onChange={(checked) =>
+            <div className="space-y-2.5">
+              <div className="text-xs font-medium text-muted-foreground">
+                列表显示配置
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 rounded-lg border border-border/70 bg-muted/25 p-2.5">
+                <div className="flex flex-col items-start gap-1.5">
+                  <Label className="text-[11px]">列表显示</Label>
+                  <Switch
+                    aria-label="列表显示"
+                    checked={listConfig.show}
+                    onCheckedChange={(checked) =>
+                      onChangeField(field.id, {
+                        list: { ...listConfig, show: checked },
+                      })
+                    }
+                  />
+                </div>
+                <div className="flex flex-col items-start gap-1.5">
+                  <Label className="text-[11px]">可搜索</Label>
+                  <Switch
+                    aria-label="可搜索"
+                    checked={listConfig.search}
+                    onCheckedChange={(checked) =>
+                      onChangeField(field.id, {
+                        list: { ...listConfig, search: checked },
+                      })
+                    }
+                  />
+                </div>
+                <div className="flex flex-col items-start gap-1.5">
+                  <Label className="text-[11px]">可排序</Label>
+                  <Switch
+                    aria-label="可排序"
+                    checked={listConfig.sortable}
+                    onCheckedChange={(checked) =>
+                      onChangeField(field.id, {
+                        list: { ...listConfig, sortable: checked },
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs">列表列宽 (px)</Label>
+                <Input
+                  type="number"
+                  aria-label="列表列宽"
+                  className="h-8 text-sm tabular-nums"
+                  min={60}
+                  max={600}
+                  value={listConfig.width ?? ''}
+                  onChange={(e) => {
+                    const val =
+                      e.target.value === '' ? undefined : Number(e.target.value);
                     onChangeField(field.id, {
-                      list: { ...listConfig, show: checked },
-                    })
-                  }
+                      list: {
+                        ...listConfig,
+                        width: val !== undefined && !Number.isNaN(val) ? val : undefined,
+                      },
+                    });
+                  }}
                 />
-              </Form.Item>
-              <Form.Item label="可搜索">
-                <Switch
-                  aria-label="可搜索"
-                  checked={listConfig.search}
-                  onChange={(checked) =>
-                    onChangeField(field.id, {
-                      list: { ...listConfig, search: checked },
-                    })
-                  }
-                />
-              </Form.Item>
-              <Form.Item label="可排序">
-                <Switch
-                  aria-label="可排序"
-                  checked={listConfig.sortable}
-                  onChange={(checked) =>
-                    onChangeField(field.id, {
-                      list: { ...listConfig, sortable: checked },
-                    })
-                  }
-                />
-              </Form.Item>
+              </div>
             </div>
-
-            <Form.Item label="列表列宽 (px)">
-              <InputNumber
-                aria-label="列表列宽"
-                min={60}
-                max={600}
-                style={{ width: '100%' }}
-                value={listConfig.width}
-                onChange={(val) =>
-                  onChangeField(field.id, {
-                    list: { ...listConfig, width: val ?? undefined },
-                  })
-                }
-              />
-            </Form.Item>
           </>
         )}
-      </Form>
+      </div>
     );
   };
 
   return (
-    <Card
-      size="small"
-      style={{ width: 320, flexShrink: 0, height: '100%', overflowY: 'auto' }}
-    >
-      <Tabs
-        size="small"
-        activeKey={activeTab}
-        onChange={(key) => {
-          if (key === 'form') {
-            onSelectTarget({ type: 'form' });
-          } else if (selectedTarget.type === 'form' && design.main.fields.length > 0) {
-            onSelectTarget({ type: 'field', fieldId: design.main.fields[0].id });
-          }
-        }}
-        items={[
-          {
-            key: 'item',
-            label: '组件属性',
-            children: selectedField ? (
+    <Card className="flex h-full w-80 shrink-0 flex-col overflow-hidden">
+      <CardContent className="flex-1 overflow-y-auto p-3.5">
+        <Tabs
+          value={activeTab}
+          onValueChange={(key) => {
+            if (key === 'form') {
+              onSelectTarget({ type: 'form' });
+            } else if (selectedTarget.type === 'form' && design.main.fields.length > 0) {
+              onSelectTarget({ type: 'field', fieldId: design.main.fields[0].id });
+            }
+          }}
+        >
+          <TabsList className="grid w-full grid-cols-2">
+            <TabsTrigger value="item" className="text-xs">
+              组件属性
+            </TabsTrigger>
+            <TabsTrigger value="form" className="text-xs">
+              表单属性
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="item" className="mt-3.5">
+            {selectedField ? (
               renderFieldEditor(selectedField.field, selectedField.subTableId)
             ) : selectedSubTable ? (
-              <Form layout="vertical" size="small">
-                <Form.Item label="子表名称">
+              <div className="space-y-3.5">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">子表名称</Label>
                   <Input
                     aria-label="子表名称"
+                    className="h-8 text-sm"
                     value={selectedSubTable.name}
                     onChange={(e) =>
                       onChangeSubTable(selectedSubTable.id, { name: e.target.value })
                     }
                   />
-                </Form.Item>
-                <Form.Item label="子表编码">
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">子表编码</Label>
                   <Input
                     aria-label="子表编码"
+                    className="h-8 font-mono text-sm"
                     value={selectedSubTable.code}
                     onChange={(e) =>
                       onChangeSubTable(selectedSubTable.id, { code: e.target.value })
                     }
                   />
-                </Form.Item>
-              </Form>
+                </div>
+              </div>
             ) : selectedSection ? (
-              <Form layout="vertical" size="small">
-                <Form.Item label="分组标题">
+              <div className="space-y-3.5">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">分组标题</Label>
                   <Input
                     aria-label="分组标题"
+                    className="h-8 text-sm"
                     value={selectedSection.title}
                     onChange={(e) =>
                       onChangeSection(selectedSection.id, { title: e.target.value })
                     }
                   />
-                </Form.Item>
-                <Form.Item label="分组列数">
-                  <Select
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">分组列数</Label>
+                  <SimpleSelect
                     aria-label="分组列数"
+                    className="h-8 text-xs"
                     allowClear
+                    clearLabel="跟随表单默认列数"
                     placeholder="跟随表单默认列数"
-                    value={selectedSection.columns}
-                    onChange={(val) =>
-                      onChangeSection(selectedSection.id, { columns: val })
-                    }
-                    options={[1, 2, 3, 4].map((c) => ({ value: c, label: `${c} 列` }))}
-                  />
-                </Form.Item>
-              </Form>
-            ) : (
-              <Typography.Text type="secondary">
-                在画布中点击任意字段、分组或子表进行属性配置
-              </Typography.Text>
-            ),
-          },
-          {
-            key: 'form',
-            label: '表单属性',
-            children: (
-              <Form layout="vertical" size="small">
-                <Form.Item label="表单名称">
-                  <Input
-                    aria-label="表单名称"
-                    placeholder="例如：采购单"
-                    value={design.main.name}
-                    onChange={(e) => onChangeFormMeta({ name: e.target.value })}
-                  />
-                </Form.Item>
-                <Form.Item label="表单编码">
-                  <Input
-                    aria-label="表单编码"
-                    placeholder="例如：purchase_order"
-                    value={design.main.code}
-                    onChange={(e) => onChangeFormMeta({ code: e.target.value })}
-                  />
-                </Form.Item>
-                <Form.Item label="布局列数">
-                  <Select
-                    aria-label="布局列数"
-                    value={design.layout.columns}
-                    onChange={(val) =>
-                      onChangeFormMeta({ columns: val as 1 | 2 | 3 | 4 })
+                    value={selectedSection.columns ?? ''}
+                    onValueChange={(val) =>
+                      onChangeSection(selectedSection.id, {
+                        columns: val ? (Number(val) as 1 | 2 | 3 | 4) : undefined,
+                      })
                     }
                     options={[1, 2, 3, 4].map((c) => ({
                       value: c,
                       label: `${c} 列`,
                     }))}
                   />
-                </Form.Item>
-                <Form.Item label="标签宽度 (px)">
-                  <InputNumber
-                    aria-label="标签宽度"
-                    min={60}
-                    max={300}
-                    style={{ width: '100%' }}
-                    value={design.layout.labelWidth}
-                    onChange={(val) =>
-                      onChangeFormMeta({ labelWidth: val ?? 100 })
-                    }
-                  />
-                </Form.Item>
-              </Form>
-            ),
-          },
-        ]}
-      />
+                </div>
+              </div>
+            ) : (
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                在画布中点击任意字段、分组或子表进行属性配置
+              </p>
+            )}
+          </TabsContent>
+
+          <TabsContent value="form" className="mt-3.5">
+            <div className="space-y-3.5">
+              <div className="space-y-1.5">
+                <Label className="text-xs">表单名称</Label>
+                <Input
+                  aria-label="表单名称"
+                  className="h-8 text-sm"
+                  placeholder="例如：采购单"
+                  value={design.main.name}
+                  onChange={(e) => onChangeFormMeta({ name: e.target.value })}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs">表单编码</Label>
+                <Input
+                  aria-label="表单编码"
+                  className="h-8 font-mono text-sm"
+                  placeholder="例如：purchase_order"
+                  value={design.main.code}
+                  onChange={(e) => onChangeFormMeta({ code: e.target.value })}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs">布局列数</Label>
+                <SimpleSelect
+                  aria-label="布局列数"
+                  className="h-8 text-xs"
+                  value={design.layout.columns}
+                  onValueChange={(val) =>
+                    onChangeFormMeta({
+                      columns: (Number(val) || 2) as 1 | 2 | 3 | 4,
+                    })
+                  }
+                  options={[1, 2, 3, 4].map((c) => ({
+                    value: c,
+                    label: `${c} 列`,
+                  }))}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs">标签宽度 (px)</Label>
+                <Input
+                  type="number"
+                  aria-label="标签宽度"
+                  className="h-8 text-sm tabular-nums"
+                  min={60}
+                  max={300}
+                  value={design.layout.labelWidth}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    onChangeFormMeta({
+                      labelWidth: !Number.isNaN(val) && val > 0 ? val : 100,
+                    });
+                  }}
+                />
+              </div>
+            </div>
+          </TabsContent>
+        </Tabs>
+      </CardContent>
     </Card>
   );
 }

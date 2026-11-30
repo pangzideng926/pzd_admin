@@ -1,9 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createForm } from '@formily/core';
 import { FormProvider } from '@formily/react';
-import { FormButtonGroup, Submit } from '@formily/antd-v5';
-import { Alert, Button, Divider, Modal, Space, Typography } from 'antd';
+import { Info, RotateCcw, Send } from 'lucide-react';
 import { dictApi } from '@/app/http';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Separator } from '@/components/ui/separator';
 import type { FormDesign } from '@/shared/lowcode';
 import { compileSchema, type DictOptionsMap } from '../compiler/compileSchema';
 import { LowCodeSchemaField } from '../compiler/SchemaField';
@@ -16,7 +26,10 @@ export interface PreviewModalProps {
 
 export function PreviewModal({ open, design, onClose }: PreviewModalProps) {
   const [dictOptionsMap, setDictOptionsMap] = useState<DictOptionsMap>({});
-  const [submittedValues, setSubmittedValues] = useState<Record<string, unknown> | null>(null);
+  const [submittedValues, setSubmittedValues] = useState<Record<string, unknown> | null>(
+    null,
+  );
+  const [submitting, setSubmitting] = useState(false);
 
   const dictCodes = useMemo(() => {
     const codes = new Set<string>();
@@ -79,66 +92,84 @@ export function PreviewModal({ open, design, onClose }: PreviewModalProps) {
     onClose();
   };
 
+  const handleSubmit = async () => {
+    setSubmitting(true);
+    try {
+      await form.submit((values) => {
+        setSubmittedValues(values as Record<string, unknown>);
+      });
+    } catch {
+      // Formily validation errors are displayed inline on FormItem
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
-    <Modal
-      title={`表单预览：${design.main.name || design.main.code || '未命名表单'}`}
+    <Dialog
       open={open}
-      onCancel={handleClose}
-      width={920}
-      footer={null}
-      destroyOnHidden
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) handleClose();
+      }}
     >
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="在此填写示例数据并点击“提交预览”，可实时查看校验效果与最终提交的 JSON 结构。"
-      />
+      <DialogContent className="max-h-[88vh] max-w-4xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>
+            表单预览：{design.main.name || design.main.code || '未命名表单'}
+          </DialogTitle>
+          <DialogDescription>
+            填写示例数据并点击“提交预览”，实时验证表单校验规则与提交数据结构。
+          </DialogDescription>
+        </DialogHeader>
 
-      <FormProvider form={form}>
-        <LowCodeSchemaField schema={schema} />
-        <FormButtonGroup align="right" style={{ marginTop: 16 }}>
-          <Space>
-            <Button
-              onClick={() => {
-                form.reset();
-                setSubmittedValues(null);
-              }}
-            >
-              重置
-            </Button>
-            <Submit
-              type="primary"
-              onSubmit={(values) => {
-                setSubmittedValues(values as Record<string, unknown>);
-              }}
-            >
-              提交预览
-            </Submit>
-          </Space>
-        </FormButtonGroup>
-      </FormProvider>
+        <Alert variant="info">
+          <Info className="h-4 w-4" />
+          <AlertDescription>
+            在此填写示例数据并点击“提交预览”，可实时查看校验效果与最终提交的 JSON 结构。
+          </AlertDescription>
+        </Alert>
 
-      {submittedValues && (
-        <>
-          <Divider orientation="left">提交数据 JSON</Divider>
-          <Typography.Paragraph>
+        <FormProvider form={form}>
+          <LowCodeSchemaField schema={schema} />
+        </FormProvider>
+
+        <DialogFooter className="border-t border-border pt-3">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              void form.reset();
+              setSubmittedValues(null);
+            }}
+          >
+            <RotateCcw className="h-4 w-4" />
+            重置
+          </Button>
+          <Button
+            type="button"
+            disabled={submitting}
+            onClick={() => void handleSubmit()}
+          >
+            <Send className="h-4 w-4" />
+            提交预览
+          </Button>
+        </DialogFooter>
+
+        {submittedValues ? (
+          <div className="space-y-2 pt-2">
+            <Separator />
+            <div className="text-xs font-semibold text-muted-foreground">
+              提交数据 JSON
+            </div>
             <pre
               data-testid="preview-submitted-json"
-              style={{
-                background: 'rgba(0,0,0,0.04)',
-                padding: 12,
-                borderRadius: 6,
-                maxHeight: 240,
-                overflow: 'auto',
-                margin: 0,
-              }}
+              className="max-h-60 overflow-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-xs text-foreground"
             >
               {JSON.stringify(submittedValues, null, 2)}
             </pre>
-          </Typography.Paragraph>
-        </>
-      )}
-    </Modal>
+          </div>
+        ) : null}
+      </DialogContent>
+    </Dialog>
   );
 }

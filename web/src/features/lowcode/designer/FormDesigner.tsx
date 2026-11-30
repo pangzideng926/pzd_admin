@@ -8,16 +8,25 @@ import {
   type DragEndEvent,
 } from '@dnd-kit/core';
 import { arrayMove } from '@dnd-kit/sortable';
-import {
-  ExclamationCircleOutlined,
-  EyeOutlined,
-  RedoOutlined,
-  RocketOutlined,
-  SaveOutlined,
-  UndoOutlined,
-} from '@ant-design/icons';
 import type { ISchema } from '@formily/react';
-import { App, Button, Popover, Space, Tag, Typography } from 'antd';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Eye,
+  Redo2,
+  Rocket,
+  Save,
+  Undo2,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import {
   compileListConfig,
   validateDesign,
@@ -31,8 +40,8 @@ import {
 import { compileSchema } from '../compiler/compileSchema';
 import { DesignerCanvas } from './DesignerCanvas';
 import { PalettePanel, type PaletteDragData } from './PalettePanel';
-import { PropertyPanel } from './PropertyPanel';
 import { PreviewModal } from './PreviewModal';
+import { PropertyPanel } from './PropertyPanel';
 import {
   createFieldNode,
   createSectionNode,
@@ -60,17 +69,12 @@ export function FormDesigner({
   onSave,
   onPublish,
 }: FormDesignerProps) {
-  const { message } = App.useApp();
-  const {
-    design,
-    updateDesign,
-    undo,
-    redo,
-    canUndo,
-    canRedo,
-  } = useDesignHistory(initialDesign);
+  const { design, updateDesign, undo, redo, canUndo, canRedo } =
+    useDesignHistory(initialDesign);
 
-  const [selectedTarget, setSelectedTarget] = useState<SelectedTarget>({ type: 'form' });
+  const [selectedTarget, setSelectedTarget] = useState<SelectedTarget>({
+    type: 'form',
+  });
   const [previewOpen, setPreviewOpen] = useState(false);
 
   const sensors = useSensors(
@@ -116,7 +120,10 @@ export function FormDesigner({
     setSelectedTarget({ type: 'subtable', subTableId: newSub.id });
   };
 
-  const handleAddSubTableColumn = (subTableId: string, widget: WidgetType = 'input') => {
+  const handleAddSubTableColumn = (
+    subTableId: string,
+    widget: WidgetType = 'input',
+  ) => {
     const targetSub = design.details.find((d) => d.id === subTableId);
     if (!targetSub) return;
     const newCol = createFieldNode(
@@ -157,7 +164,10 @@ export function FormDesigner({
       }
       if (activeData.kind === 'widget' && activeData.widget) {
         if (overId.startsWith('subtable:')) {
-          handleAddSubTableColumn(overId.slice('subtable:'.length), activeData.widget);
+          handleAddSubTableColumn(
+            overId.slice('subtable:'.length),
+            activeData.widget,
+          );
           return;
         }
         const overSectionId = overId.startsWith('section:')
@@ -351,7 +361,10 @@ export function FormDesigner({
     });
   };
 
-  const handleChangeSubTable = (subTableId: string, patch: Partial<SubTableNode>) => {
+  const handleChangeSubTable = (
+    subTableId: string,
+    patch: Partial<SubTableNode>,
+  ) => {
     updateDesign((prev) => ({
       ...prev,
       details: prev.details.map((d) =>
@@ -360,7 +373,10 @@ export function FormDesigner({
     }));
   };
 
-  const handleChangeSection = (sectionId: string, patch: Partial<SectionNode>) => {
+  const handleChangeSection = (
+    sectionId: string,
+    patch: Partial<SectionNode>,
+  ) => {
     updateDesign((prev) => ({
       ...prev,
       sections: (prev.sections ?? []).map((s) =>
@@ -372,7 +388,7 @@ export function FormDesigner({
   const buildValidatedPayload = (): FormDesignerSavePayload | null => {
     const errors = validateDesign(design);
     if (errors.length > 0) {
-      message.error(errors[0].message);
+      toast.error(errors[0].message);
       return null;
     }
     return {
@@ -395,124 +411,141 @@ export function FormDesigner({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 12 }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '8px 12px',
-          background: '#fafafa',
-          border: '1px solid #f0f0f0',
-          borderRadius: 8,
-        }}
-      >
-        <Space>
-          <Button
-            icon={<UndoOutlined />}
-            disabled={!canUndo}
-            onClick={undo}
-          >
-            撤销
-          </Button>
-          <Button
-            icon={<RedoOutlined />}
-            disabled={!canRedo}
-            onClick={redo}
-          >
-            重做
-          </Button>
-          {validationErrors.length > 0 ? (
-            <Popover
-              title="设计校验问题"
-              content={
-                <ul style={{ margin: 0, paddingLeft: 18, maxWidth: 340 }}>
-                  {validationErrors.slice(0, 6).map((err, idx) => (
-                    <li key={`${err.path}-${idx}`}>
-                      <Typography.Text type="danger">{err.message}</Typography.Text>
-                    </li>
-                  ))}
-                </ul>
-              }
-            >
-              <Tag color="warning" icon={<ExclamationCircleOutlined />}>
-                {validationErrors.length} 项待完善
-              </Tag>
-            </Popover>
-          ) : (
-            <Tag color="success">校验通过</Tag>
-          )}
-        </Space>
-
-        <Space>
-          <Button icon={<EyeOutlined />} onClick={() => setPreviewOpen(true)}>
-            预览
-          </Button>
-          {onSave && (
+    <TooltipProvider delayDuration={250}>
+      <div className="flex h-full flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 shadow-xs">
+          <div className="flex items-center gap-2">
             <Button
-              type="primary"
-              icon={<SaveOutlined />}
-              loading={saving}
-              onClick={handleSave}
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!canUndo}
+              onClick={undo}
             >
-              保存
+              <Undo2 className="h-3.5 w-3.5" />
+              撤销
             </Button>
-          )}
-          {onPublish && (
             <Button
-              type="primary"
-              ghost
-              icon={<RocketOutlined />}
-              loading={saving}
-              onClick={handlePublish}
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!canRedo}
+              onClick={redo}
             >
-              发布
+              <Redo2 className="h-3.5 w-3.5" />
+              重做
             </Button>
-          )}
-        </Space>
-      </div>
 
-      <DndContext
-        sensors={sensors}
-        collisionDetection={closestCenter}
-        onDragEnd={handleDragEnd}
-      >
-        <div style={{ display: 'flex', gap: 12, flex: 1, minHeight: 520 }}>
-          <PalettePanel
-            onAddWidget={(widget) => handleAddMainField(widget)}
-            onAddSection={handleAddSection}
-            onAddSubTable={handleAddSubTable}
-          />
+            {validationErrors.length > 0 ? (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button type="button" className="cursor-pointer">
+                    <Badge variant="warning" className="gap-1">
+                      <AlertCircle className="h-3 w-3" />
+                      {validationErrors.length} 项待完善
+                    </Badge>
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="start" className="w-80 p-3">
+                  <div className="mb-2 text-xs font-semibold text-foreground">
+                    设计校验问题
+                  </div>
+                  <ul className="list-disc space-y-1 pl-4 text-xs text-destructive">
+                    {validationErrors.slice(0, 6).map((err, idx) => (
+                      <li key={`${err.path}-${idx}`}>{err.message}</li>
+                    ))}
+                  </ul>
+                </PopoverContent>
+              </Popover>
+            ) : (
+              <Badge variant="success" className="gap-1">
+                <CheckCircle2 className="h-3 w-3" />
+                校验通过
+              </Badge>
+            )}
+          </div>
 
-          <DesignerCanvas
-            design={design}
-            selectedTarget={selectedTarget}
-            onSelectTarget={setSelectedTarget}
-            onToggleFieldSpan={handleToggleFieldSpan}
-            onDeleteField={handleDeleteField}
-            onDeleteSection={handleDeleteSection}
-            onAddSubTableColumn={(subId) => handleAddSubTableColumn(subId)}
-            onDeleteSubTable={handleDeleteSubTable}
-            onDeleteSubTableColumn={handleDeleteSubTableColumn}
-          />
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setPreviewOpen(true)}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              预览
+            </Button>
 
-          <PropertyPanel
-            design={design}
-            selectedTarget={selectedTarget}
-            onSelectTarget={setSelectedTarget}
-            onChangeFormMeta={handleChangeFormMeta}
-            onChangeField={handleChangeField}
-            onChangeSubTable={handleChangeSubTable}
-            onChangeSection={handleChangeSection}
-          />
+            {onSave ? (
+              <Button
+                type="button"
+                size="sm"
+                disabled={saving}
+                onClick={() => void handleSave()}
+              >
+                <Save className="h-3.5 w-3.5" />
+                {saving ? '保存中...' : '保存'}
+              </Button>
+            ) : null}
+
+            {onPublish ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="border-primary/40 text-primary hover:bg-primary/10 hover:text-primary"
+                disabled={saving}
+                onClick={() => void handlePublish()}
+              >
+                <Rocket className="h-3.5 w-3.5" />
+                发布
+              </Button>
+            ) : null}
+          </div>
         </div>
-      </DndContext>
 
-      <PreviewModal
-        open={previewOpen}
-        design={design}
-        onClose={() => setPreviewOpen(false)}
-      />
-    </div>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragEnd={handleDragEnd}
+        >
+          <div className="flex min-h-[540px] flex-1 gap-3 overflow-hidden">
+            <PalettePanel
+              onAddWidget={(widget) => handleAddMainField(widget)}
+              onAddSection={handleAddSection}
+              onAddSubTable={handleAddSubTable}
+            />
+
+            <DesignerCanvas
+              design={design}
+              selectedTarget={selectedTarget}
+              onSelectTarget={setSelectedTarget}
+              onToggleFieldSpan={handleToggleFieldSpan}
+              onDeleteField={handleDeleteField}
+              onDeleteSection={handleDeleteSection}
+              onAddSubTableColumn={(subId) => handleAddSubTableColumn(subId)}
+              onDeleteSubTable={handleDeleteSubTable}
+              onDeleteSubTableColumn={handleDeleteSubTableColumn}
+            />
+
+            <PropertyPanel
+              design={design}
+              selectedTarget={selectedTarget}
+              onSelectTarget={setSelectedTarget}
+              onChangeFormMeta={handleChangeFormMeta}
+              onChangeField={handleChangeField}
+              onChangeSubTable={handleChangeSubTable}
+              onChangeSection={handleChangeSection}
+            />
+          </div>
+        </DndContext>
+
+        <PreviewModal
+          open={previewOpen}
+          design={design}
+          onClose={() => setPreviewOpen(false)}
+        />
+      </div>
+    </TooltipProvider>
   );
 }
