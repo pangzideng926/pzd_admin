@@ -188,7 +188,8 @@ public sealed class PrintTemplateTests
             "print:template:select",
             "print:template:create",
             "print:template:update",
-            "print:template:delete"
+            "print:template:delete",
+            "print:request:select"
         ]);
 
         using (var scope = app.Factory.Services.CreateScope())
@@ -239,6 +240,8 @@ public sealed class PrintTemplateTests
         var created = (await createRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
         var templateId = created.GetProperty("id").GetString()!;
         created.GetProperty("code").GetString().Should().Be("po_default");
+        created.GetProperty("templateType").GetString().Should().Be("Document");
+        created.GetProperty("requiredFields").EnumerateArray().Should().BeEmpty();
         created.GetProperty("paperType").GetString().Should().Be("A4");
         created.GetProperty("width").GetDecimal().Should().Be(210m);
         created.GetProperty("height").GetDecimal().Should().Be(297m);

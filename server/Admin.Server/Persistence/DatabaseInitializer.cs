@@ -78,6 +78,21 @@ public static class DatabaseInitializer
             typeof(LcDocLink),
             typeof(SysDemoOrder),
             typeof(SysDemoOrderLine),
-            typeof(PrintTemplate));
+            typeof(PrintTemplate),
+            typeof(PrintRequest));
+
+        if (db.CurrentConnectionConfig.DbType == DbType.Sqlite)
+        {
+            db.Ado.ExecuteCommand(
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"uq_print_request_tenant_request_id\" ON \"print_request\" (\"tenant_id\", \"request_id\") WHERE \"is_deleted\" = 0");
+        }
+        else if (!db.DbMaintenance.IsAnyIndex("uq_print_request_tenant_request_id"))
+        {
+            db.DbMaintenance.CreateIndex(
+                "print_request",
+                ["tenant_id", "request_id"],
+                "uq_print_request_tenant_request_id",
+                isUnique: true);
+        }
     }
 }

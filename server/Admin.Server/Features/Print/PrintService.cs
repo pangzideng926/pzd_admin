@@ -28,8 +28,16 @@ public sealed class PrintService(
         CancellationToken ct = default)
     {
         var keyword = query.Keyword?.Trim();
+        var hasTemplateType = !string.IsNullOrWhiteSpace(query.TemplateType);
+        var templateTypeFilter = hasTemplateType ? PrintTemplateTypes.Normalize(query.TemplateType) : null;
+        if (hasTemplateType && !PrintTemplateTypes.IsValid(query.TemplateType))
+        {
+            templateTypeFilter = query.TemplateType!.Trim();
+        }
+
         var sugarQuery = db.Queryable<PrintTemplate>()
             .WhereIF(!string.IsNullOrEmpty(keyword), x => x.Name.Contains(keyword!) || x.Code.Contains(keyword!))
+            .WhereIF(hasTemplateType, x => x.TemplateType == templateTypeFilter!)
             .WhereIF(query.LowCodeFormId.HasValue, x => x.LowCodeFormId == query.LowCodeFormId!.Value)
             .WhereIF(query.Status.HasValue, x => x.Status == query.Status!.Value)
             .OrderByDescending(x => x.UpdatedAt)
@@ -154,6 +162,7 @@ public sealed class PrintService(
             Id = SnowFlakeSingle.Instance.NextId(),
             Code = code,
             Name = request.Name.Trim(),
+            TemplateType = PrintTemplateTypes.Normalize(request.TemplateType),
             PaperType = NormalizePaperType(request.PaperType),
             Width = request.Width,
             Height = request.Height,
@@ -161,6 +170,7 @@ public sealed class PrintService(
             TemplateJson = request.TemplateJson,
             SampleDataJson = request.SampleDataJson,
             FieldsJson = request.FieldsJson,
+            RequiredFieldsJson = PrintRequiredFieldHelper.SerializeOrNull(request.RequiredFields),
             LowCodeFormId = request.LowCodeFormId,
             Status = request.Status
         };
@@ -188,6 +198,7 @@ public sealed class PrintService(
 
         entity.Code = code;
         entity.Name = request.Name.Trim();
+        entity.TemplateType = PrintTemplateTypes.Normalize(request.TemplateType);
         entity.PaperType = NormalizePaperType(request.PaperType);
         entity.Width = request.Width;
         entity.Height = request.Height;
@@ -195,6 +206,7 @@ public sealed class PrintService(
         entity.TemplateJson = request.TemplateJson;
         entity.SampleDataJson = request.SampleDataJson;
         entity.FieldsJson = request.FieldsJson;
+        entity.RequiredFieldsJson = PrintRequiredFieldHelper.SerializeOrNull(request.RequiredFields);
         entity.LowCodeFormId = request.LowCodeFormId;
         entity.Status = request.Status;
 
@@ -203,6 +215,7 @@ public sealed class PrintService(
             {
                 x.Code,
                 x.Name,
+                x.TemplateType,
                 x.PaperType,
                 x.Width,
                 x.Height,
@@ -210,6 +223,7 @@ public sealed class PrintService(
                 x.TemplateJson,
                 x.SampleDataJson,
                 x.FieldsJson,
+                x.RequiredFieldsJson,
                 x.LowCodeFormId,
                 x.Status,
                 x.UpdatedAt,
@@ -309,6 +323,9 @@ public sealed class PrintService(
         Id = entity.Id,
         Code = entity.Code,
         Name = entity.Name,
+        TemplateType = string.IsNullOrWhiteSpace(entity.TemplateType)
+            ? PrintTemplateTypes.Document
+            : entity.TemplateType,
         PaperType = entity.PaperType,
         Width = entity.Width,
         Height = entity.Height,
@@ -316,6 +333,7 @@ public sealed class PrintService(
         TemplateJson = entity.TemplateJson,
         SampleDataJson = entity.SampleDataJson,
         FieldsJson = entity.FieldsJson,
+        RequiredFields = PrintRequiredFieldHelper.MergeEffective(entity.RequiredFieldsJson, entity.FieldsJson),
         LowCodeFormId = entity.LowCodeFormId,
         LowCodeFormName = formName,
         Status = entity.Status,
