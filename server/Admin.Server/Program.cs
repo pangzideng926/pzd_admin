@@ -16,6 +16,7 @@ builder.Services.AddAuthTenantServices();
 builder.Services.AddOrgIamServices();
 builder.Services.AddLogsServices();
 builder.Services.AddLowCodeMetaServices();
+builder.Services.AddLowCodeRuntimeServices();
 
 var app = builder.Build();
 
