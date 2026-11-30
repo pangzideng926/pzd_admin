@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.Rules;
 using FluentValidation;
 using FluentValidation.Results;
 
@@ -349,6 +350,16 @@ public static partial class PageConfigValidator
             ValidateRule($"rules[{i}]", rules[i], headerFieldCodes, detailFieldsByCode, errors);
         }
 
+        // 6. 计算规则循环依赖检测
+        var ruleCycles = LowCodeRuleEngine.DetectComputeCycles(rules);
+        if (ruleCycles.Count > 0)
+        {
+            errors.Add(new PageValidationError(
+                "CIRCULAR_RULE_DEPENDENCY",
+                "rules",
+                $"计算规则存在循环依赖: {string.Join(" -> ", ruleCycles)}"));
+        }
+
         return errors;
     }
 
@@ -572,50 +583,7 @@ public static partial class PageConfigValidator
     }
 
     private static void CollectVarReferences(JsonElement element, List<string> varRefs)
-    {
-        switch (element.ValueKind)
-        {
-            case JsonValueKind.Object:
-                foreach (var prop in element.EnumerateObject())
-                {
-                    if (string.Equals(prop.Name, "var", StringComparison.Ordinal))
-                    {
-                        if (prop.Value.ValueKind == JsonValueKind.String)
-                        {
-                            var name = prop.Value.GetString();
-                            if (!string.IsNullOrWhiteSpace(name))
-                            {
-                                varRefs.Add(name);
-                            }
-                        }
-                        else if (prop.Value.ValueKind == JsonValueKind.Array)
-                        {
-                            var first = prop.Value.EnumerateArray().FirstOrDefault();
-                            if (first.ValueKind == JsonValueKind.String)
-                            {
-                                var name = first.GetString();
-                                if (!string.IsNullOrWhiteSpace(name))
-                                {
-                                    varRefs.Add(name);
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        CollectVarReferences(prop.Value, varRefs);
-                    }
-                }
-                break;
-
-            case JsonValueKind.Array:
-                foreach (var item in element.EnumerateArray())
-                {
-                    CollectVarReferences(item, varRefs);
-                }
-                break;
-        }
-    }
+        => LowCodeRuleEngine.CollectLogicReferences(element, varRefs);
 
     private static bool IsFieldRefValid(
         string varRef,

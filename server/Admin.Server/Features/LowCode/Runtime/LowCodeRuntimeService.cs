@@ -5,24 +5,28 @@ using System.Text.Json;
 using Admin.Framework.Auth;
 using Admin.Framework.DataScope;
 using Admin.Framework.Logging;
+using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.Extensibility;
+using Admin.Server.Features.LowCode.Rules;
 using Admin.Server.Features.System;
+using Admin.Server.Features.System.Users.Entities;
 using Microsoft.Data.Sqlite;
 using SqlSugar;
 
 namespace Admin.Server.Features.LowCode.Runtime;
 
 /// <summary>
-/// 低代码通用页面运行时服务接口（元信息、分页查询、详情、主从增改删）。
+/// 低代码通用页面运行时服务接口（元信息、分页查询、详情、主从增改删、审核流转与自定义操作）。
 /// </summary>
 public interface ILowCodeRuntimeService
 {
     Task<RuntimePageMetaDto> GetMetaAsync(string code, CancellationToken ct = default);
 
-    Task<PagedResult<Dictionary<string, object?>>> GetPageAsync(
+    Task<RuntimePageResult> GetPageAsync(
         string code,
         RuntimePageQueryRequest request,
         CancellationToken ct = default);
@@ -47,6 +51,17 @@ public interface ILowCodeRuntimeService
         string code,
         RuntimeBatchDeleteRequest request,
         CancellationToken ct = default);
+
+    Task ChangeStatusAsync(
+        string code,
+        RuntimeStatusChangeRequest request,
+        CancellationToken ct = default);
+
+    Task<object?> ExecuteCustomActionAsync(
+        string code,
+        string action,
+        RuntimeCustomActionRequest request,
+        CancellationToken ct = default);
 }
 
 /// <summary>
@@ -61,7 +76,10 @@ public sealed class LowCodeRuntimeService(
     IPermissionProvider permissionProvider,
     IFieldPermissionProvider fieldPermissionProvider,
     ILowCodeSerialGenerator serialGenerator,
-    IBackgroundLogQueue logQueue) : ILowCodeRuntimeService
+    IBackgroundLogQueue logQueue,
+    ILowCodeRuleEngine ruleEngine,
+    IPageExtensibilityRegistry extensibilityRegistry,
+    ILowCodeSummaryService? summaryService = null) : ILowCodeRuntimeService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
@@ -100,7 +118,7 @@ public sealed class LowCodeRuntimeService(
         };
     }
 
-    public async Task<PagedResult<Dictionary<string, object?>>> GetPageAsync(
+    public async Task<RuntimePageResult> GetPageAsync(
         string code,
         RuntimePageQueryRequest request,
         CancellationToken ct = default)
@@ -122,11 +140,45 @@ public sealed class LowCodeRuntimeService(
         parameters.Add(new SugarParameter("@sys_tenant_id", tenantId));
         AppendDataScopePredicate(whereBuilder, parameters, userId);
 
-        // 1. 校验并构建结构化查询条件
+        // 1. 校验并构建结构化查询条件（支持业务可过滤字段及系统字段 createdAt / docStatus）
         var paramIndex = 0;
         foreach (var cond in request.Conditions ?? [])
         {
-            if (string.IsNullOrWhiteSpace(cond.Field) || !fieldsByCode.TryGetValue(cond.Field, out var fieldConfig))
+            if (string.IsNullOrWhiteSpace(cond.Field))
+            {
+                throw new BizException($"查询字段 '{cond.Field}' 不存在或不允许过滤", 400, 400);
+            }
+
+            if (string.IsNullOrWhiteSpace(cond.Op) || !SupportedOperators.Contains(cond.Op))
+            {
+                throw new BizException($"不支持的查询操作符 '{cond.Op}'", 400, 400);
+            }
+
+            if (string.Equals(cond.Field, "createdAt", StringComparison.Ordinal))
+            {
+                var sysCreatedAt = new FieldConfig
+                {
+                    Code = "created_at",
+                    Label = "创建时间",
+                    DataType = "datetime"
+                };
+                AppendConditionClause(whereBuilder, parameters, sysCreatedAt, cond, ref paramIndex);
+                continue;
+            }
+
+            if (string.Equals(cond.Field, "docStatus", StringComparison.Ordinal) && hasAudit)
+            {
+                var sysDocStatus = new FieldConfig
+                {
+                    Code = "doc_status",
+                    Label = "单据状态",
+                    DataType = "int"
+                };
+                AppendConditionClause(whereBuilder, parameters, sysDocStatus, cond, ref paramIndex);
+                continue;
+            }
+
+            if (!fieldsByCode.TryGetValue(cond.Field, out var fieldConfig))
             {
                 throw new BizException($"查询字段 '{cond.Field}' 不存在或不允许过滤", 400, 400);
             }
@@ -137,11 +189,6 @@ public sealed class LowCodeRuntimeService(
             if (!isFilterable || LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"header.{fieldConfig.Code}"))
             {
                 throw new BizException($"字段 '{cond.Field}' 未配置为可过滤字段或当前无权查看", 400, 400);
-            }
-
-            if (string.IsNullOrWhiteSpace(cond.Op) || !SupportedOperators.Contains(cond.Op))
-            {
-                throw new BizException($"不支持的查询操作符 '{cond.Op}'", 400, 400);
             }
 
             AppendConditionClause(whereBuilder, parameters, fieldConfig, cond, ref paramIndex);
@@ -181,12 +228,13 @@ public sealed class LowCodeRuntimeService(
 
         if (total == 0)
         {
-            return new PagedResult<Dictionary<string, object?>>
+            return new RuntimePageResult
             {
                 Items = [],
                 Total = 0,
                 Page = request.Page,
-                PageSize = request.PageSize
+                PageSize = request.PageSize,
+                Summary = new Dictionary<string, decimal?>(StringComparer.Ordinal)
             };
         }
 
@@ -194,11 +242,34 @@ public sealed class LowCodeRuntimeService(
             .Where(f => !LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"header.{f.Code}"))
             .ToList();
 
+        // 在追加分页参数前计算可见列全量汇总
+        var summary = new Dictionary<string, decimal?>(StringComparer.Ordinal);
+        if (summaryService is not null)
+        {
+            var visibleSummaryFields = visibleFields
+                .Where(f => !string.IsNullOrWhiteSpace(f.List?.Summary))
+                .ToList();
+            if (visibleSummaryFields.Count > 0)
+            {
+                var summaryParams = parameters
+                    .Select(p => new SugarParameter(p.ParameterName, p.Value))
+                    .ToList();
+                summary = await summaryService.ComputeSummaryAsync(
+                    $"lc_{page.Code}",
+                    whereBuilder.ToString(),
+                    summaryParams,
+                    visibleSummaryFields,
+                    ct);
+            }
+        }
+
         var selectCols = new List<string>
         {
             "\"id\"",
             "\"row_version\"",
+            "\"created_by\"",
             "\"created_at\"",
+            "\"updated_by\"",
             "\"updated_at\""
         };
         if (hasAudit)
@@ -221,15 +292,34 @@ public sealed class LowCodeRuntimeService(
             parameters);
 
         var table = await db.Ado.GetDataTableAsync(pageSql, parameters.ToArray());
-        var items = new List<Dictionary<string, object?>>(table.Rows.Count);
 
+        // 批量解析 updatedByName
+        var updatedByIds = table.Rows.Cast<DataRow>()
+            .Where(r => r["updated_by"] is not null and not DBNull)
+            .Select(r => Convert.ToInt64(r["updated_by"], CultureInfo.InvariantCulture))
+            .Where(id => id > 0)
+            .Distinct()
+            .ToList();
+        var userNames = await LoadUserNamesByIdsAsync(updatedByIds, ct);
+
+        var items = new List<Dictionary<string, object?>>(table.Rows.Count);
         foreach (DataRow row in table.Rows)
         {
+            var createdById = row["created_by"] is null or DBNull
+                ? (long?)null
+                : Convert.ToInt64(row["created_by"], CultureInfo.InvariantCulture);
+            var updatedById = row["updated_by"] is null or DBNull
+                ? (long?)null
+                : Convert.ToInt64(row["updated_by"], CultureInfo.InvariantCulture);
+
             var dict = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["id"] = Convert.ToInt64(row["id"], CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
                 ["rowVersion"] = Convert.ToInt32(row["row_version"], CultureInfo.InvariantCulture),
+                ["createdBy"] = createdById?.ToString(CultureInfo.InvariantCulture),
                 ["createdAt"] = ConvertToUtcDateTime(row["created_at"]),
+                ["updatedBy"] = updatedById?.ToString(CultureInfo.InvariantCulture),
+                ["updatedByName"] = updatedById.HasValue && userNames.TryGetValue(updatedById.Value, out var uName) ? uName : null,
                 ["updatedAt"] = ConvertToUtcDateTime(row["updated_at"])
             };
 
@@ -248,12 +338,13 @@ public sealed class LowCodeRuntimeService(
             items.Add(dict);
         }
 
-        return new PagedResult<Dictionary<string, object?>>
+        return new RuntimePageResult
         {
             Items = items,
             Total = total,
             Page = request.Page,
-            PageSize = request.PageSize
+            PageSize = request.PageSize,
+            Summary = summary
         };
     }
 
@@ -282,7 +373,7 @@ public sealed class LowCodeRuntimeService(
         var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
         var fieldPermissions = await fieldPermissionProvider.GetFieldPermissionsAsync(page.Id, userId, tenantId, ct);
 
-        var validator = new LowCodeRuntimeValidator(db, currentUser);
+        var validator = new LowCodeRuntimeValidator(db, currentUser, ruleEngine);
         var payload = await validator.ValidateAndNormalizeAsync(
             config,
             body,
@@ -299,12 +390,13 @@ public sealed class LowCodeRuntimeService(
         var headerId = SnowFlakeSingle.Instance.NextId();
         var hasAudit = IsAuditEnabled(config);
         var pendingDiffLogs = new List<DiffLogEntry>();
+        var handlers = extensibilityRegistry.GetHandlers(page.Code);
 
         try
         {
             await DbTransactionHelper.ExecuteAsync(db, async () =>
             {
-                // 1. 生成单头自动流水号
+                // 1. 生成单头与明细自动流水号
                 var headerFields = config.Header?.Fields ?? [];
                 foreach (var field in headerFields)
                 {
@@ -321,7 +413,51 @@ public sealed class LowCodeRuntimeService(
                     }
                 }
 
-                // 2. 插入单头物理表
+                foreach (var detail in config.Details ?? [])
+                {
+                    var rows = payload.DetailRows.GetValueOrDefault(detail.Code) ?? [];
+                    foreach (var row in rows)
+                    {
+                        foreach (var field in detail.Fields ?? [])
+                        {
+                            if (row.PendingSerialFields.Contains(field.Code))
+                            {
+                                var template = ExtractSerialTemplate(field);
+                                row.Values[field.Code] = await serialGenerator.NextAsync(
+                                    tenantId,
+                                    $"{page.Code}_{detail.Code}",
+                                    field.Code,
+                                    template,
+                                    userId,
+                                    ct);
+                            }
+                        }
+                    }
+                }
+
+                var saveCtx = new PageSaveContext
+                {
+                    PageCode = page.Code,
+                    TenantId = tenantId,
+                    UserId = userId,
+                    IsUpdate = false,
+                    HeaderId = headerId,
+                    Config = config,
+                    Db = db,
+                    HeaderValues = payload.HeaderValues,
+                    DetailRows = payload.DetailRows.ToDictionary(
+                        kv => kv.Key,
+                        kv => kv.Value.Select(r => r.Values).ToList(),
+                        StringComparer.Ordinal)
+                };
+
+                // 2. 执行保存前处理器钩子
+                foreach (var handler in handlers)
+                {
+                    await handler.BeforeSaveAsync(saveCtx, ct);
+                }
+
+                // 3. 插入单头物理表
                 var headerTableName = $"lc_{page.Code}";
                 var headerColumns = BuildHeaderSystemDict(headerId, tenantId, orgId, userId, now, rowVersion: 1, hasAudit);
                 foreach (var field in headerFields)
@@ -339,7 +475,7 @@ public sealed class LowCodeRuntimeService(
                     afterDict: headerColumns,
                     now));
 
-                // 3. 插入各明细表行并生成明细流水号
+                // 4. 插入各明细表行
                 foreach (var detail in config.Details ?? [])
                 {
                     var detailTableName = $"lc_{page.Code}_{detail.Code}";
@@ -347,21 +483,6 @@ public sealed class LowCodeRuntimeService(
 
                     foreach (var row in rows)
                     {
-                        foreach (var field in detail.Fields ?? [])
-                        {
-                            if (row.PendingSerialFields.Contains(field.Code))
-                            {
-                                var template = ExtractSerialTemplate(field);
-                                row.Values[field.Code] = await serialGenerator.NextAsync(
-                                    tenantId,
-                                    $"{page.Code}_{detail.Code}",
-                                    field.Code,
-                                    template,
-                                    userId,
-                                    ct);
-                            }
-                        }
-
                         var detailId = SnowFlakeSingle.Instance.NextId();
                         var detailColumns = BuildDetailSystemDict(detailId, headerId, row.Sort, tenantId, orgId, userId, now, rowVersion: 1);
                         foreach (var field in detail.Fields ?? [])
@@ -379,6 +500,12 @@ public sealed class LowCodeRuntimeService(
                             afterDict: detailColumns,
                             now));
                     }
+                }
+
+                // 5. 执行保存后处理器钩子（异常将回滚整个事务）
+                foreach (var handler in handlers)
+                {
+                    await handler.AfterSaveAsync(saveCtx, ct);
                 }
             });
         }
@@ -409,6 +536,18 @@ public sealed class LowCodeRuntimeService(
         // 1. 加载现存单头（受租户与数据权限约束）
         var existingHeaderRow = await LoadRawHeaderRowAsync(page.Code, id, tenantId, userId)
             ?? throw new BizException("单据不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+        // 启用审核流程时，仅待确认 (doc_status == 0) 单据允许编辑
+        if (IsAuditEnabled(config))
+        {
+            var docStatus = existingHeaderRow["doc_status"] is null or DBNull
+                ? 0
+                : Convert.ToInt32(existingHeaderRow["doc_status"], CultureInfo.InvariantCulture);
+            if (docStatus != 0)
+            {
+                throw new BizException("当前单据已确认或已审核，禁止编辑", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest);
+            }
+        }
 
         var currentRowVersion = Convert.ToInt32(existingHeaderRow["row_version"], CultureInfo.InvariantCulture);
         if (!TryExtractRowVersion(body, out var requestedRowVersion))
@@ -445,8 +584,8 @@ public sealed class LowCodeRuntimeService(
             existingDetailRawByTable[detail.Code] = rawMap;
         }
 
-        // 3. 校验并规范化输入
-        var validator = new LowCodeRuntimeValidator(db, currentUser);
+        // 3. 校验并规范化输入（含 compute 与 validate 规则）
+        var validator = new LowCodeRuntimeValidator(db, currentUser, ruleEngine);
         var payload = await validator.ValidateAndNormalizeAsync(
             config,
             body,
@@ -461,11 +600,57 @@ public sealed class LowCodeRuntimeService(
         var now = DateTime.UtcNow;
         var orgId = currentUser.OrgId ?? 0;
         var pendingDiffLogs = new List<DiffLogEntry>();
+        var handlers = extensibilityRegistry.GetHandlers(page.Code);
 
         try
         {
             await DbTransactionHelper.ExecuteAsync(db, async () =>
             {
+                // 生成新增明细行的自动流水号
+                foreach (var detail in config.Details ?? [])
+                {
+                    var detailFields = detail.Fields ?? [];
+                    var submittedRows = payload.DetailRows.GetValueOrDefault(detail.Code) ?? [];
+                    foreach (var row in submittedRows.Where(r => !r.Id.HasValue))
+                    {
+                        foreach (var field in detailFields)
+                        {
+                            if (row.PendingSerialFields.Contains(field.Code))
+                            {
+                                var template = ExtractSerialTemplate(field);
+                                row.Values[field.Code] = await serialGenerator.NextAsync(
+                                    tenantId,
+                                    $"{page.Code}_{detail.Code}",
+                                    field.Code,
+                                    template,
+                                    userId,
+                                    ct);
+                            }
+                        }
+                    }
+                }
+
+                var saveCtx = new PageSaveContext
+                {
+                    PageCode = page.Code,
+                    TenantId = tenantId,
+                    UserId = userId,
+                    IsUpdate = true,
+                    HeaderId = id,
+                    Config = config,
+                    Db = db,
+                    HeaderValues = payload.HeaderValues,
+                    DetailRows = payload.DetailRows.ToDictionary(
+                        kv => kv.Key,
+                        kv => kv.Value.Select(r => r.Values).ToList(),
+                        StringComparer.Ordinal)
+                };
+
+                foreach (var handler in handlers)
+                {
+                    await handler.BeforeSaveAsync(saveCtx, ct);
+                }
+
                 // 4. 乐观锁更新单头
                 var headerTableName = $"lc_{page.Code}";
                 var affected = await ExecuteHeaderUpdateAsync(
@@ -578,21 +763,6 @@ public sealed class LowCodeRuntimeService(
                         }
                         else
                         {
-                            foreach (var field in detailFields)
-                            {
-                                if (row.PendingSerialFields.Contains(field.Code))
-                                {
-                                    var template = ExtractSerialTemplate(field);
-                                    row.Values[field.Code] = await serialGenerator.NextAsync(
-                                        tenantId,
-                                        $"{page.Code}_{detail.Code}",
-                                        field.Code,
-                                        template,
-                                        userId,
-                                        ct);
-                                }
-                            }
-
                             var newDetailId = SnowFlakeSingle.Instance.NextId();
                             var detailColumns = BuildDetailSystemDict(newDetailId, id, row.Sort, tenantId, orgId, userId, now, rowVersion: 1);
                             foreach (var field in detailFields)
@@ -611,6 +781,11 @@ public sealed class LowCodeRuntimeService(
                                 now));
                         }
                     }
+                }
+
+                foreach (var handler in handlers)
+                {
+                    await handler.AfterSaveAsync(saveCtx, ct);
                 }
             });
         }
@@ -645,15 +820,47 @@ public sealed class LowCodeRuntimeService(
             throw new BizException("未找到可删除的单据", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
         }
 
+        if (IsAuditEnabled(config))
+        {
+            var hasNonDraft = matchingHeaders.Any(r =>
+            {
+                var status = r["doc_status"] is null or DBNull
+                    ? 0
+                    : Convert.ToInt32(r["doc_status"], CultureInfo.InvariantCulture);
+                return status != 0;
+            });
+            if (hasNonDraft)
+            {
+                throw new BizException("仅待确认状态单据允许删除", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest);
+            }
+        }
+
         var matchedIds = matchingHeaders
             .Select(r => Convert.ToInt64(r["id"], CultureInfo.InvariantCulture))
             .ToList();
 
         var now = DateTime.UtcNow;
         var pendingDiffLogs = new List<DiffLogEntry>();
+        var handlers = extensibilityRegistry.GetHandlers(page.Code);
 
         await DbTransactionHelper.ExecuteAsync(db, async () =>
         {
+            var deleteCtx = new PageDeleteContext
+            {
+                PageCode = page.Code,
+                TenantId = tenantId,
+                UserId = userId,
+                Config = config,
+                Db = db,
+                Ids = matchedIds,
+                Records = matchingHeaders
+            };
+
+            foreach (var handler in handlers)
+            {
+                await handler.BeforeDeleteAsync(deleteCtx, ct);
+            }
+
             await ExecuteSoftDeleteByIdsAsync(headerTableName, matchedIds, tenantId, userId, now);
             foreach (var headerRow in matchingHeaders)
             {
@@ -694,6 +901,230 @@ public sealed class LowCodeRuntimeService(
         });
 
         EnqueueDiffLogs(pendingDiffLogs);
+    }
+
+    public async Task ChangeStatusAsync(
+        string code,
+        RuntimeStatusChangeRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var (userId, tenantId) = RequireAuthenticatedContext();
+        var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
+
+        if (!IsAuditEnabled(config))
+        {
+            throw new BizException("当前页面未启用确认审核流程", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest);
+        }
+
+        var distinctIds = (request.Ids ?? []).Where(id => id > 0).Distinct().ToList();
+        if (distinctIds.Count == 0)
+        {
+            throw new BizException("请选择要流转的单据", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest);
+        }
+
+        var matchingHeaders = await LoadRawHeadersByIdsAsync(page.Code, distinctIds, tenantId, userId);
+        if (matchingHeaders.Count != distinctIds.Count)
+        {
+            throw new BizException("非法的单据状态流转", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest);
+        }
+
+        // 校验每条记录的状态流转合法性与对应操作权限（0<->1 需 confirm，1<->2 需 audit）
+        var requiredPermissions = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in matchingHeaders)
+        {
+            var fromStatus = row["doc_status"] is null or DBNull
+                ? 0
+                : Convert.ToInt32(row["doc_status"], CultureInfo.InvariantCulture);
+
+            var perm = (fromStatus, request.To) switch
+            {
+                (0, 1) => "confirm",
+                (1, 0) => "confirm",
+                (1, 2) => "audit",
+                (2, 1) => "audit",
+                _ => throw new BizException("非法的单据状态流转", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest)
+            };
+            requiredPermissions.Add(perm);
+        }
+
+        foreach (var perm in requiredPermissions)
+        {
+            await EnsurePermissionAsync(code, perm, userId, tenantId, ct);
+        }
+
+        var now = DateTime.UtcNow;
+        var headerTableName = $"lc_{page.Code}";
+        var pendingDiffLogs = new List<DiffLogEntry>();
+        var handlers = extensibilityRegistry.GetHandlers(page.Code);
+
+        await DbTransactionHelper.ExecuteAsync(db, async () =>
+        {
+            var statusCtx = new PageStatusChangeContext
+            {
+                PageCode = page.Code,
+                TenantId = tenantId,
+                UserId = userId,
+                ToStatus = request.To,
+                Config = config,
+                Db = db,
+                Ids = distinctIds,
+                Records = matchingHeaders
+            };
+
+            foreach (var handler in handlers)
+            {
+                await handler.OnStatusChangingAsync(statusCtx, ct);
+            }
+
+            foreach (var row in matchingHeaders)
+            {
+                var id = Convert.ToInt64(row["id"], CultureInfo.InvariantCulture);
+                var fromStatus = row["doc_status"] is null or DBNull
+                    ? 0
+                    : Convert.ToInt32(row["doc_status"], CultureInfo.InvariantCulture);
+                var currentRowVersion = Convert.ToInt32(row["row_version"], CultureInfo.InvariantCulture);
+
+                object? confirmedBy = row.GetValueOrDefault("confirmed_by");
+                object? confirmedAt = row.GetValueOrDefault("confirmed_at");
+                object? auditedBy = row.GetValueOrDefault("audited_by");
+                object? auditedAt = row.GetValueOrDefault("audited_at");
+
+                switch ((fromStatus, request.To))
+                {
+                    case (0, 1):
+                        confirmedBy = userId;
+                        confirmedAt = now;
+                        break;
+                    case (1, 0):
+                        confirmedBy = null;
+                        confirmedAt = null;
+                        break;
+                    case (1, 2):
+                        auditedBy = userId;
+                        auditedAt = now;
+                        break;
+                    case (2, 1):
+                        auditedBy = null;
+                        auditedAt = null;
+                        break;
+                }
+
+                var sql =
+                    $"UPDATE {QuoteIdent(headerTableName)} " +
+                    "SET \"doc_status\" = @docStatus, \"confirmed_by\" = @confirmedBy, \"confirmed_at\" = @confirmedAt, " +
+                    "\"audited_by\" = @auditedBy, \"audited_at\" = @auditedAt, " +
+                    "\"updated_by\" = @updatedBy, \"updated_at\" = @updatedAt, \"row_version\" = \"row_version\" + 1 " +
+                    "WHERE \"id\" = @id AND \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 AND \"row_version\" = @expectedRowVersion";
+
+                var affected = await db.Ado.ExecuteCommandAsync(sql, new[]
+                {
+                    new SugarParameter("@docStatus", request.To),
+                    new SugarParameter("@confirmedBy", confirmedBy ?? DBNull.Value),
+                    new SugarParameter("@confirmedAt", confirmedAt ?? DBNull.Value),
+                    new SugarParameter("@auditedBy", auditedBy ?? DBNull.Value),
+                    new SugarParameter("@auditedAt", auditedAt ?? DBNull.Value),
+                    new SugarParameter("@updatedBy", userId),
+                    new SugarParameter("@updatedAt", now),
+                    new SugarParameter("@id", id),
+                    new SugarParameter("@tenantId", tenantId),
+                    new SugarParameter("@expectedRowVersion", currentRowVersion)
+                });
+
+                if (affected == 0)
+                {
+                    throw new BizException("数据已被他人修改，请刷新后重试", StatusCodes.Status409Conflict, StatusCodes.Status409Conflict);
+                }
+
+                var afterRow = new Dictionary<string, object?>(row, StringComparer.Ordinal)
+                {
+                    ["doc_status"] = request.To,
+                    ["confirmed_by"] = confirmedBy,
+                    ["confirmed_at"] = confirmedAt,
+                    ["audited_by"] = auditedBy,
+                    ["audited_at"] = auditedAt,
+                    ["updated_by"] = userId,
+                    ["updated_at"] = now,
+                    ["row_version"] = currentRowVersion + 1
+                };
+
+                pendingDiffLogs.Add(BuildDiffLog(
+                    tenantId,
+                    headerTableName,
+                    id.ToString(CultureInfo.InvariantCulture),
+                    "Update",
+                    row,
+                    afterRow,
+                    now));
+            }
+        });
+
+        EnqueueDiffLogs(pendingDiffLogs);
+    }
+
+    public async Task<object?> ExecuteCustomActionAsync(
+        string code,
+        string action,
+        RuntimeCustomActionRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var (userId, tenantId) = RequireAuthenticatedContext();
+        var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
+
+        var customAction = (config.Actions?.Custom ?? [])
+            .FirstOrDefault(a => string.Equals(a.Code, action, StringComparison.OrdinalIgnoreCase))
+            ?? throw new BizException($"自定义操作 '{action}' 不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+        await EnsurePermissionAsync(code, $"action:{customAction.Code}", userId, tenantId, ct);
+
+        var distinctIds = (request.Ids ?? []).Where(id => id > 0).Distinct().ToList();
+        if (customAction.Multiple == false && distinctIds.Count > 1)
+        {
+            throw new BizException($"操作 '{customAction.Label}' 仅支持单条记录执行", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest);
+        }
+
+        var handlerKey = string.IsNullOrWhiteSpace(customAction.Handler)
+            ? customAction.Code
+            : customAction.Handler.Trim();
+
+        var actionImpl = extensibilityRegistry.ResolveAction(page.Code, handlerKey)
+            ?? throw new BizException($"未找到自定义操作处理器 '{handlerKey}'", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest);
+
+        var records = distinctIds.Count > 0
+            ? await LoadRawHeadersByIdsAsync(page.Code, distinctIds, tenantId, userId)
+            : [];
+
+        if (distinctIds.Count > 0 && records.Count != distinctIds.Count)
+        {
+            throw new BizException("部分选中记录不存在或无权操作", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+        }
+
+        var pendingDiffLogs = new List<DiffLogEntry>();
+        object? result = null;
+
+        await DbTransactionHelper.ExecuteAsync(db, async () =>
+        {
+            var actionCtx = new PageActionContext
+            {
+                PageCode = page.Code,
+                TenantId = tenantId,
+                UserId = userId,
+                OperatorAccount = currentUser.Account,
+                Config = config,
+                ActionConfig = customAction,
+                Ids = distinctIds,
+                Records = records,
+                Payload = request.Payload,
+                Db = db,
+                AddDiffLog = entry => pendingDiffLogs.Add(entry)
+            };
+
+            result = await actionImpl.ExecuteAsync(actionCtx, ct);
+        });
+
+        EnqueueDiffLogs(pendingDiffLogs);
+        return result;
     }
 
     private (long UserId, long TenantId) RequireAuthenticatedContext()
@@ -756,12 +1187,29 @@ public sealed class LowCodeRuntimeService(
         var rawHeader = await LoadRawHeaderRowAsync(pageCode, id, tenantId, userId)
             ?? throw new BizException("单据不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
 
+        var createdById = rawHeader["created_by"] is null or DBNull
+            ? (long?)null
+            : Convert.ToInt64(rawHeader["created_by"], CultureInfo.InvariantCulture);
+        var updatedById = rawHeader["updated_by"] is null or DBNull
+            ? (long?)null
+            : Convert.ToInt64(rawHeader["updated_by"], CultureInfo.InvariantCulture);
+
+        string? updatedByName = null;
+        if (updatedById.HasValue && updatedById.Value > 0)
+        {
+            var names = await LoadUserNamesByIdsAsync([updatedById.Value], CancellationToken.None);
+            names.TryGetValue(updatedById.Value, out updatedByName);
+        }
+
         var hasAudit = IsAuditEnabled(config);
         var result = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["id"] = Convert.ToInt64(rawHeader["id"], CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
             ["rowVersion"] = Convert.ToInt32(rawHeader["row_version"], CultureInfo.InvariantCulture),
+            ["createdBy"] = createdById?.ToString(CultureInfo.InvariantCulture),
             ["createdAt"] = ConvertToUtcDateTime(rawHeader["created_at"]),
+            ["updatedBy"] = updatedById?.ToString(CultureInfo.InvariantCulture),
+            ["updatedByName"] = updatedByName,
             ["updatedAt"] = ConvertToUtcDateTime(rawHeader["updated_at"])
         };
 
@@ -1539,6 +1987,25 @@ public sealed class LowCodeRuntimeService(
         => input.Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("%", "\\%", StringComparison.Ordinal)
             .Replace("_", "\\_", StringComparison.Ordinal);
+
+    private async Task<Dictionary<long, string>> LoadUserNamesByIdsAsync(
+        IReadOnlyList<long> userIds,
+        CancellationToken ct)
+    {
+        if (userIds.Count == 0)
+            return new Dictionary<long, string>();
+
+        using (db.WithoutTenantFilter())
+        using (db.WithoutDataScopeFilter())
+        {
+            var users = await db.Queryable<SysUser>()
+                .Where(u => userIds.Contains(u.Id) && !u.IsDeleted)
+                .Select(u => new { u.Id, u.Name })
+                .ToListAsync(ct);
+
+            return users.ToDictionary(u => u.Id, u => u.Name);
+        }
+    }
 
     private static string QuoteIdent(string ident)
         => $"\"{ident.Replace("\"", "\"\"")}\"";

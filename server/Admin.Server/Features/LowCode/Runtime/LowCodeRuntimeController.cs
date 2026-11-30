@@ -20,9 +20,9 @@ public sealed class LowCodeRuntimeController(
     public async Task<ApiResult<RuntimePageMetaDto>> GetMeta(string code, CancellationToken ct)
         => ApiResult.Ok(await runtimeService.GetMetaAsync(code, ct));
 
-    /// <summary>分页查询已发布页面的单据列表（校验可过滤/可排序字段白名单，强制租户与数据权限）。</summary>
+    /// <summary>分页查询已发布页面的单据列表（校验可过滤/可排序字段白名单，强制租户与数据权限，返回汇总数据）。</summary>
     [HttpPost("{code}/page")]
-    public async Task<ApiResult<PagedResult<Dictionary<string, object?>>>> GetPage(
+    public async Task<ApiResult<RuntimePageResult>> GetPage(
         string code,
         [FromBody] RuntimePageQueryRequest request,
         CancellationToken ct)
@@ -66,6 +66,28 @@ public sealed class LowCodeRuntimeController(
         await runtimeService.DeleteAsync(code, request, ct);
         return ApiResult.Ok();
     }
+
+    /// <summary>批量变更单据审核状态（确认 / 取消确认 / 审核 / 反审核）。</summary>
+    [HttpPost("{code}/status")]
+    [OpLog("单据状态流转", "低代码运行时")]
+    public async Task<ApiResult> ChangeStatus(
+        string code,
+        [FromBody] RuntimeStatusChangeRequest request,
+        CancellationToken ct)
+    {
+        await runtimeService.ChangeStatusAsync(code, request, ct);
+        return ApiResult.Ok();
+    }
+
+    /// <summary>执行已配置的自定义业务操作。</summary>
+    [HttpPost("{code}/actions/{actionCode}")]
+    [OpLog("执行自定义操作", "低代码运行时")]
+    public async Task<ApiResult<object?>> ExecuteCustomAction(
+        string code,
+        string actionCode,
+        [FromBody] RuntimeCustomActionRequest request,
+        CancellationToken ct)
+        => ApiResult.Ok(await runtimeService.ExecuteCustomActionAsync(code, actionCode, request, ct));
 
     /// <summary>统一数据源选项查询（支持 dict / options / page / entity）。</summary>
     [HttpPost("options")]
