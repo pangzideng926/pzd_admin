@@ -894,4 +894,110 @@ describe('WP3 Wave 3B-2 Runtime Align', () => {
       );
     });
   }, 15000);
+
+  it('allows builtin.edit when edit.enabledWhen permits audited docStatus while keeping delete locked and header readonlyWhen reactive', async () => {
+    const user = userEvent.setup();
+    const cfg = buildWorkOrderConfig();
+    const actions = cfg.actions.map((a) =>
+      a.handler === 'builtin.edit'
+        ? {
+            ...a,
+            enabledWhen: { in: [{ var: 'doc_status' }, [0, 2]] },
+            disabledReason: '已确认或已关闭单据禁止编辑',
+          }
+        : a,
+    );
+    const headerFields = cfg.header.fields.map((f) =>
+      f.code === 'customer_name'
+        ? {
+            ...f,
+            form: {
+              ...f.form,
+              readonlyWhen: { '==': [{ var: 'doc_status' }, 2] },
+            },
+          }
+        : f,
+    );
+    const customConfig: PageConfig = {
+      ...cfg,
+      header: { ...cfg.header, fields: headerFields },
+      actions,
+    };
+
+    const meta: RuntimeMetaDto = {
+      pageId: 'p-stk',
+      code: 'work_order',
+      name: '生产工单',
+      version: 1,
+      config: customConfig,
+      fieldPermissions: {},
+      permissions: [
+        'lc:work_order:select',
+        'lc:work_order:create',
+        'lc:work_order:update',
+        'lc:work_order:delete',
+        'lc:work_order:audit',
+      ],
+    };
+    mocks.getMeta.mockResolvedValue(meta);
+
+    mocks.pageWithSummary.mockResolvedValue({
+      items: [
+        { id: 'wo-confirmed', version: 1, docStatus: 1, wo_no: 'WO-001', customer_name: '甲客户' },
+        { id: 'wo-audited', version: 2, docStatus: 2, wo_no: 'WO-002', customer_name: '乙客户' },
+        { id: 'wo-closed', version: 3, docStatus: 3, wo_no: 'WO-003', customer_name: '丙客户' },
+      ],
+      total: 3,
+      page: 1,
+      pageSize: 15,
+      summary: {},
+    });
+    mocks.getRecord.mockResolvedValue({
+      id: 'wo-audited',
+      version: 2,
+      docStatus: 2,
+      wo_no: 'WO-002',
+      customer_name: '乙客户',
+      remark: '旧备注',
+      items: [{ id: 'line-1', sku: 'SKU-1', qty: 10 }],
+    });
+    mocks.updateRecordWithPipeline.mockResolvedValue({ id: 'wo-audited' });
+
+    renderPage();
+
+    const rowConfirmed = (await screen.findByText('WO-001')).closest('tr')!;
+    const rowAudited = (await screen.findByText('WO-002')).closest('tr')!;
+    const rowClosed = (await screen.findByText('WO-003')).closest('tr')!;
+
+    // 已确认(1)与已关闭(3)的编辑按钮禁用；已审核(2)放行编辑但删除仍禁用
+    expect(within(rowConfirmed).getByRole('button', { name: '编辑' })).toBeDisabled();
+    expect(within(rowClosed).getByRole('button', { name: '编辑' })).toBeDisabled();
+    const auditedEditBtn = within(rowAudited).getByRole('button', { name: '编辑' });
+    expect(auditedEditBtn).toBeEnabled();
+    expect(within(rowAudited).getByRole('button', { name: '删除' })).toBeDisabled();
+
+    await user.click(auditedEditBtn);
+
+    const drawer = await screen.findByRole('dialog');
+    // 单头 readonlyWhen(doc_status==2) 生效，而普通字段备注与明细数量仍可编辑保存
+    await waitFor(() => {
+      expect(within(drawer).getByLabelText('客户名称')).toBeDisabled();
+    });
+    const remarkInput = within(drawer).getByLabelText('备注');
+    expect(remarkInput).toBeEnabled();
+    await user.clear(remarkInput);
+    await user.type(remarkInput, '盘点录入更新');
+    await user.click(within(drawer).getByRole('button', { name: /保\s*存/ }));
+
+    await waitFor(() => {
+      expect(mocks.updateRecordWithPipeline).toHaveBeenCalledWith(
+        'work_order',
+        'wo-audited',
+        expect.objectContaining({
+          remark: '盘点录入更新',
+          version: 2,
+        }),
+      );
+    });
+  }, 15000);
 });

@@ -1650,7 +1650,7 @@ function LowCodeRuntimeView({
         const rowId =
           record.id !== undefined && record.id !== null ? String(record.id) : '';
         const locked = config
-          ? isRecordAuditLocked(config, getRecordDocStatus(record))
+          ? isRecordAuditLocked(config, getRecordDocStatus(record), record)
           : false;
 
         const editGate = editActionCfg

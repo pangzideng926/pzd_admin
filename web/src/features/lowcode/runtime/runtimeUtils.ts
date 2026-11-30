@@ -1102,10 +1102,25 @@ export function getStatusFieldBadgeProps(
   };
 }
 
-/** 判断记录是否处于审核或关闭锁定状态 */
+/** 为 JSON Logic 条件求值补充统一的 docStatus / doc_status 字段别名 */
+function withNormalizedDocStatus(
+  rec: RuntimeRecord,
+  explicitStatus?: number,
+): RuntimeRecord {
+  const docStatus =
+    explicitStatus !== undefined ? explicitStatus : getRecordDocStatus(rec);
+  return {
+    ...rec,
+    docStatus,
+    doc_status: docStatus,
+  };
+}
+
+/** 判断记录是否处于审核或关闭锁定状态（支持按 builtin.edit.enabledWhen 在特定已审核流程放行编辑） */
 export function isRecordAuditLocked(
   config: PageConfig,
   docStatus: unknown,
+  record?: RuntimeRecord,
 ): boolean {
   const num = Number(docStatus ?? 0);
   if (!Number.isFinite(num)) {
@@ -1116,6 +1131,14 @@ export function isRecordAuditLocked(
   }
   if (config.basic.audit !== 'confirmAudit') {
     return false;
+  }
+  const editAction = config.actions?.find((a) => a.handler === 'builtin.edit');
+  if (editAction?.enabledWhen) {
+    const allowed = evaluateCondition(
+      editAction.enabledWhen,
+      buildEvalData(withNormalizedDocStatus(record ?? {}, num)),
+    );
+    return !allowed;
   }
   return num >= 1;
 }
@@ -1216,7 +1239,10 @@ export function evaluateActionGate(
       records.length === 0
         ? evaluateCondition(action.visibleWhen, buildEvalData({}))
         : records.every((rec) =>
-            evaluateCondition(action.visibleWhen, buildEvalData(rec)),
+            evaluateCondition(
+              action.visibleWhen,
+              buildEvalData(withNormalizedDocStatus(rec)),
+            ),
           );
     if (!visible) {
       return { visible: false, enabled: false };
@@ -1251,7 +1277,10 @@ export function evaluateActionGate(
       records.length === 0
         ? evaluateCondition(action.enabledWhen, buildEvalData({}))
         : records.every((rec) =>
-            evaluateCondition(action.enabledWhen, buildEvalData(rec)),
+            evaluateCondition(
+              action.enabledWhen,
+              buildEvalData(withNormalizedDocStatus(rec)),
+            ),
           );
     if (!enabled) {
       return {
@@ -1263,18 +1292,29 @@ export function evaluateActionGate(
   }
 
   if (config && records.length > 0) {
-    if (action.handler === 'builtin.edit' || action.handler === 'builtin.delete') {
-      const locked = records.some((rec) =>
-        isRecordAuditLocked(config, getRecordDocStatus(rec)),
-      );
-      if (locked) {
+    if (action.handler === 'builtin.delete') {
+      const deleteLocked = records.some((rec) => {
+        const status = getRecordDocStatus(rec);
+        return config.basic.audit === 'confirmAudit'
+          ? status >= 1
+          : status === 3;
+      });
+      if (deleteLocked) {
         return {
           visible: true,
           enabled: false,
-          disabledReason:
-            action.handler === 'builtin.delete'
-              ? '已确认或已审核单据禁止删除'
-              : '已确认或已审核单据禁止编辑',
+          disabledReason: '已确认或已审核单据禁止删除',
+        };
+      }
+    } else if (action.handler === 'builtin.edit') {
+      const editLocked = records.some((rec) =>
+        isRecordAuditLocked(config, getRecordDocStatus(rec), rec),
+      );
+      if (editLocked) {
+        return {
+          visible: true,
+          enabled: false,
+          disabledReason: action.disabledReason || '已确认或已审核单据禁止编辑',
         };
       }
     }

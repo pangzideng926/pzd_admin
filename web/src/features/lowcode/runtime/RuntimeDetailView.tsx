@@ -294,11 +294,17 @@ export function RuntimeDetailView({
   const rawRecord = isNew ? undefined : recordQuery.data;
   const docStatus = getRecordDocStatus(rawRecord);
   const isAuditEnabled = config.basic.audit === 'confirmAudit';
-  const isAuditLocked = !isNew && isRecordAuditLocked(config, docStatus);
+  const isAuditLocked = !isNew && isRecordAuditLocked(config, docStatus, rawRecord);
 
   const sessionKey = `${code}:${recordId ?? 'new'}:${recordQuery.dataUpdatedAt}:${JSON.stringify(initialData ?? null)}`;
   const baseState = useMemo(() => {
-    const locked = !isNew && isRecordAuditLocked(config, getRecordDocStatus(recordQuery.data));
+    const locked =
+      !isNew &&
+      isRecordAuditLocked(
+        config,
+        getRecordDocStatus(recordQuery.data),
+        recordQuery.data,
+      );
     const prepared = prepareRecordState(
       config,
       isNew ? null : recordQuery.data,
@@ -366,8 +372,16 @@ export function RuntimeDetailView({
   const updatedAt = rawRecord?.updatedAt;
 
   const evalContextData = useMemo(
-    () => buildEvalData(headerValues, detailsMap),
-    [headerValues, detailsMap],
+    () =>
+      buildEvalData(
+        {
+          ...headerValues,
+          docStatus,
+          doc_status: docStatus,
+        },
+        detailsMap,
+      ),
+    [headerValues, detailsMap, docStatus],
   );
 
   const invalidateAllQueries = async () => {

@@ -549,18 +549,19 @@ public static class StocktakeSeeder
             }
             else
             {
-                var hasVersion = await db.Queryable<LcPageVersion>()
-                    .Where(v => v.TenantId == tenantId && !v.IsDeleted && v.PageId == page.Id && v.Version == Math.Max(1, page.PublishedVersion))
-                    .AnyAsync(ct);
+                var currentVerNum = Math.Max(1, page.PublishedVersion);
+                var currentVersion = await db.Queryable<LcPageVersion>()
+                    .Where(v => v.TenantId == tenantId && !v.IsDeleted && v.PageId == page.Id && v.Version == currentVerNum)
+                    .FirstAsync(ct);
 
-                if (!hasVersion)
+                if (currentVersion is null)
                 {
                     await db.Insertable(new LcPageVersion
                     {
                         Id = SnowFlakeSingle.Instance.NextId(),
                         TenantId = tenantId,
                         PageId = page.Id,
-                        Version = Math.Max(1, page.PublishedVersion),
+                        Version = currentVerNum,
                         ConfigJson = json,
                         DdlJson = "[]",
                         PublishedBy = 0,
@@ -568,6 +569,20 @@ public static class StocktakeSeeder
                         CreatedAt = now,
                         UpdatedAt = now
                     }).ExecuteCommandAsync(ct);
+                }
+                else if (spec.PageCode == StocktakeDocTypes.Plan
+                         && (!page.DraftJson.Contains("\"doc_status\"", StringComparison.Ordinal)
+                             || !currentVersion.ConfigJson.Contains("\"doc_status\"", StringComparison.Ordinal)))
+                {
+                    // 幂等升级既有 stk_plan 配置以放行已审核状态下的实盘/复盘数量录入
+                    await db.Updateable<LcPage>()
+                        .SetColumns(p => new LcPage { DraftJson = json, UpdatedAt = now })
+                        .Where(p => p.Id == page.Id)
+                        .ExecuteCommandAsync(ct);
+                    await db.Updateable<LcPageVersion>()
+                        .SetColumns(v => new LcPageVersion { ConfigJson = json, UpdatedAt = now })
+                        .Where(v => v.Id == currentVersion.Id)
+                        .ExecuteCommandAsync(ct);
                 }
 
                 if (page.MenuId != menuId)
@@ -815,6 +830,28 @@ public static class StocktakeSeeder
             new() { Value = JsonSerializer.SerializeToElement(StocktakeScopes.Partial, AdminJsonOptions.Default), Label = "局部抽盘" }
         };
 
+        var auditedReadonlyWhen = JsonSerializer.SerializeToElement(
+            new Dictionary<string, object?>
+            {
+                ["=="] = new object?[]
+                {
+                    new Dictionary<string, object?> { ["var"] = "doc_status" },
+                    2
+                }
+            },
+            AdminJsonOptions.Default);
+
+        var editEnabledWhen = JsonSerializer.SerializeToElement(
+            new Dictionary<string, object?>
+            {
+                ["in"] = new object?[]
+                {
+                    new Dictionary<string, object?> { ["var"] = "doc_status" },
+                    new[] { 0, 2 }
+                }
+            },
+            AdminJsonOptions.Default);
+
         var headerFields = CreateCommonHeaderFields(spec);
         headerFields.AddRange(
         [
@@ -853,6 +890,19 @@ public static class StocktakeSeeder
             BoolField("is_frozen", "是否已冻结", readOnly: true)
         ]);
 
+        var auditedLockedCodes = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "warehouse_id", "scope", "freeze_enabled", "location_ids_json", "plan_date"
+        };
+        foreach (var hf in headerFields)
+        {
+            if (auditedLockedCodes.Contains(hf.Code))
+            {
+                hf.Form ??= new FieldFormConfig();
+                hf.Form.ReadonlyWhen = auditedReadonlyWhen;
+            }
+        }
+
         var lineFields = CreateCommonLineFields(
             qtyLabel: "账面数量",
             executedLabel: "已执行数量",
@@ -872,7 +922,9 @@ public static class StocktakeSeeder
             lineFields,
             minRows: 0,
             executeLabel: "提交盘点",
-            includeUnexecute: false);
+            includeUnexecute: false,
+            editEnabledWhen: editEnabledWhen,
+            editDisabledReason: "已确认或已关闭的盘点计划单禁止编辑");
     }
 
     private static PageConfig BuildDiffPageConfig(PageSeedSpec spec, long parentMenuId)
@@ -960,12 +1012,14 @@ public static class StocktakeSeeder
         List<FieldConfig> lineFields,
         int minRows,
         string? executeLabel,
-        bool includeUnexecute)
+        bool includeUnexecute,
+        JsonElement? editEnabledWhen = null,
+        string? editDisabledReason = null)
     {
         var actions = new PageActionCollection
         {
             new() { Code = "new", Label = "新增", Sort = 1, Scope = "toolbar", Handler = "builtin.new", Permission = "create", Enabled = true },
-            new() { Code = "edit", Label = "编辑", Sort = 2, Scope = "row", Handler = "builtin.edit", Permission = "update", Enabled = true },
+            new() { Code = "edit", Label = "编辑", Sort = 2, Scope = "row", Handler = "builtin.edit", Permission = "update", Enabled = true, EnabledWhen = editEnabledWhen, DisabledReason = editDisabledReason },
             new() { Code = "view", Label = "查看", Sort = 3, Scope = "row", Handler = "builtin.view", Permission = "select", Enabled = true },
             new() { Code = "delete", Label = "删除", Sort = 4, Scope = "batch", Handler = "builtin.delete", Permission = "delete", Enabled = true, BlockedWhenHeld = true },
             new() { Code = "import", Label = "导入", Sort = 5, Scope = "toolbar", Handler = "builtin.import", Permission = "import", Enabled = true },
