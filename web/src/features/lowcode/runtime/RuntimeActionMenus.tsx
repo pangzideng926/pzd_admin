@@ -860,4 +860,101 @@ export function CustomActionsDropdownButton({
   );
 }
 
+export interface OverrideReasonDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  message?: string;
+  loading?: boolean;
+  onSubmit: (overrideReason: string) => Promise<void> | void;
+}
+
+/** 超额放行原因填写弹窗（持有 lc:{page}:action:override 权限时在超额 422 后提交放行） */
+export function OverrideReasonDialog({
+  open,
+  onOpenChange,
+  message,
+  loading = false,
+  onSubmit,
+}: OverrideReasonDialogProps) {
+  const [reason, setReason] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleConfirm = async () => {
+    const trimmed = reason.trim();
+    if (!trimmed) {
+      setErrorMsg('请填写超额放行原因');
+      return;
+    }
+    setErrorMsg(null);
+    await onSubmit(trimmed);
+    setReason('');
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          setReason('');
+          setErrorMsg(null);
+        }
+        onOpenChange(next);
+      }}
+    >
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle className="inline-flex items-center gap-2 text-amber-700">
+            <AlertTriangle className="h-4 w-4" />
+            超额放行确认
+          </DialogTitle>
+          <DialogDescription>
+            {message || '当前数量超出来源可用上限，请填写超额放行原因后继续提交。'}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-1.5 py-1">
+          <Label htmlFor="override-reason-textarea" className="text-xs">
+            超额原因 <span className="text-destructive">*</span>
+          </Label>
+          <Textarea
+            id="override-reason-textarea"
+            aria-label="超额原因"
+            rows={3}
+            placeholder="请输入超额放行原因..."
+            value={reason}
+            onChange={(e) => {
+              setReason(e.target.value);
+              if (errorMsg) setErrorMsg(null);
+            }}
+          />
+          {errorMsg ? (
+            <p role="alert" className="text-xs text-destructive">
+              {errorMsg}
+            </p>
+          ) : null}
+        </div>
+
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={loading}
+            onClick={() => onOpenChange(false)}
+          >
+            取消
+          </Button>
+          <Button
+            type="button"
+            disabled={loading}
+            onClick={() => void handleConfirm()}
+          >
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+            确认放行
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export type { ReactNode };

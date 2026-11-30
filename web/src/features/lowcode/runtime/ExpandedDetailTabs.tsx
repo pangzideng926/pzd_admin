@@ -12,7 +12,10 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { DetailTable, FieldPermissionMode } from '@/shared/lowcode';
 import { lowcodeRuntimeApi, type RuntimeRecord } from '../api';
-import { getDetailFieldPermission } from './runtimeUtils';
+import {
+  getDetailFieldPermission,
+  resolveDetailRowProgressMeta,
+} from './runtimeUtils';
 
 export interface ExpandedDetailTabsProps {
   pageCode: string;
@@ -83,6 +86,9 @@ export function ExpandedDetailTabs({
             getDetailFieldPermission(detail.code, f.code, fieldPermissions) !==
             'Hidden',
         );
+        const showRowProgress =
+          detail.fields.some((f) => f.slot === 'plan') ||
+          rows.some((r) => r.progress !== undefined && r.progress !== null);
 
         return (
           <TabsContent key={detail.code} value={detail.code}>
@@ -94,42 +100,63 @@ export function ExpandedDetailTabs({
                     {visibleCols.map((col) => (
                       <TableHead key={col.code}>{col.label}</TableHead>
                     ))}
+                    {showRowProgress ? (
+                      <TableHead className="w-24">执行进度</TableHead>
+                    ) : null}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {rows.length === 0 ? (
                     <TableRow>
                       <TableCell
-                        colSpan={visibleCols.length + 1}
+                        colSpan={visibleCols.length + 1 + (showRowProgress ? 1 : 0)}
                         className="py-4 text-center text-xs text-muted-foreground"
                       >
                         暂无明细行
                       </TableCell>
                     </TableRow>
                   ) : (
-                    rows.map((row, idx) => (
-                      <TableRow key={(row.id as string | undefined) ?? idx}>
-                        <TableCell className="text-center text-xs text-muted-foreground tabular-nums">
-                          {idx + 1}
-                        </TableCell>
-                        {visibleCols.map((col) => {
-                          const val = row[col.code];
-                          return (
-                            <TableCell key={col.code} className="text-xs">
-                              {val === null || val === undefined || val === ''
-                                ? '-'
-                                : Array.isArray(val)
-                                  ? val.join('、')
-                                  : typeof val === 'boolean'
-                                    ? val
-                                      ? '是'
-                                      : '否'
-                                    : String(val)}
+                    rows.map((row, idx) => {
+                      const rowProgressMeta = showRowProgress
+                        ? resolveDetailRowProgressMeta(row, detail)
+                        : null;
+                      return (
+                        <TableRow key={(row.id as string | undefined) ?? idx}>
+                          <TableCell className="text-center text-xs text-muted-foreground tabular-nums">
+                            {idx + 1}
+                          </TableCell>
+                          {visibleCols.map((col) => {
+                            const val = row[col.code];
+                            return (
+                              <TableCell key={col.code} className="text-xs">
+                                {val === null || val === undefined || val === ''
+                                  ? '-'
+                                  : Array.isArray(val)
+                                    ? val.join('、')
+                                    : typeof val === 'boolean'
+                                      ? val
+                                        ? '是'
+                                        : '否'
+                                      : String(val)}
+                              </TableCell>
+                            );
+                          })}
+                          {rowProgressMeta ? (
+                            <TableCell className="text-xs">
+                              {rowProgressMeta.isEmptyPlan ? (
+                                <span className="text-muted-foreground">
+                                  {rowProgressMeta.label}
+                                </span>
+                              ) : (
+                                <Badge variant={rowProgressMeta.variant}>
+                                  {rowProgressMeta.label}
+                                </Badge>
+                              )}
                             </TableCell>
-                          );
-                        })}
-                      </TableRow>
-                    ))
+                          ) : null}
+                        </TableRow>
+                      );
+                    })
                   )}
                 </TableBody>
               </Table>

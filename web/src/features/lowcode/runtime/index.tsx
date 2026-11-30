@@ -20,6 +20,7 @@ import {
   FileSpreadsheet,
   FileWarning,
   Filter,
+  GitBranch,
   History,
   Loader2,
   Paperclip,
@@ -87,6 +88,7 @@ import {
   type RuntimeRecord,
 } from '../api';
 import { ColumnSettingsPopover } from './ColumnSettingsPopover';
+import { DocTraceDrawer } from './DocTraceDrawer';
 import { ExpandedDetailTabs } from './ExpandedDetailTabs';
 import { importApi } from './importAuditApi';
 import { ImportLogsDrawer } from './ImportLogsDrawer';
@@ -100,12 +102,14 @@ import {
   AuditStatusDropdownButton,
   BatchActionResultDialog,
   CustomActionsDropdownButton,
+  OverrideReasonDialog,
   PrintDropdownButton,
   WarningAckDialog,
 } from './RuntimeActionMenus';
 import { RuntimeDetailView } from './RuntimeDetailView';
 import {
   columnsApi,
+  convertDocument,
   deleteRecordsWithPipeline,
   executeBatchAction,
   executeSingleAction,
@@ -127,14 +131,15 @@ import {
   formatSummaryValue,
   getDocStatusMeta,
   getHeaderFieldPermission,
-  getProgressMeta,
   getRecordDocStatus,
   getStatusFieldBadgeProps,
   isBatchActionResult,
+  isConvertResponse,
   isRecordAuditLocked,
   mergeColumnSettings,
   parseSchemeQueryJson,
   resolveActionPromptSpec,
+  resolveRecordProgressMeta,
   resolveRuntimeRoute,
   serializeQuickFilterRows,
   SYSTEM_LIST_COLUMNS,
@@ -426,6 +431,9 @@ function LowCodeRuntimeView({
     keyword: string;
     conditions: RuntimeCondition[];
   } | null>(null);
+  const [noSourceFilter, setNoSourceFilter] = useState<'all' | 'true' | 'false'>(
+    'all',
+  );
   const [manualSchemeKey, setManualSchemeKey] = useState<string | null>(null);
   const [schemeDialogOpen, setSchemeDialogOpen] = useState(false);
 
@@ -466,6 +474,18 @@ function LowCodeRuntimeView({
     forceBatch?: boolean;
     warnings: RuleWarningAckItem[];
     acknowledged: string[];
+  } | null>(null);
+  const [pendingOverrideRetry, setPendingOverrideRetry] = useState<{
+    kind: 'convert' | 'action';
+    action: PageAction;
+    ids: string[];
+    request?: RuntimeActionExecuteRequest;
+    forceBatch?: boolean;
+    message: string;
+  } | null>(null);
+  const [traceTarget, setTraceTarget] = useState<{
+    recordId: string;
+    docNo?: string;
   } | null>(null);
   const [batchResultState, setBatchResultState] = useState<{
     actionLabel: string;
@@ -569,6 +589,16 @@ function LowCodeRuntimeView({
   const effectiveSearch = appliedSearch ?? defaultParsedScheme;
   const appliedKeyword = effectiveSearch.keyword;
   const appliedConditions = effectiveSearch.conditions;
+  const queryConditions = useMemo(() => {
+    const base = appliedConditions.filter((c) => c.field !== 'noSource');
+    if (noSourceFilter === 'true') {
+      return [...base, { field: 'noSource', op: 'eq' as const, value: true }];
+    }
+    if (noSourceFilter === 'false') {
+      return [...base, { field: 'noSource', op: 'eq' as const, value: false }];
+    }
+    return appliedConditions;
+  }, [appliedConditions, noSourceFilter]);
 
   const currentKeyword = draftKeyword ?? effectiveSearch.keyword;
   const currentFilterRows = useMemo(
@@ -596,7 +626,7 @@ function LowCodeRuntimeView({
       page,
       pageSize,
       appliedKeyword,
-      appliedConditions,
+      queryConditions,
       sortBy,
       sortDesc,
       effectiveShowTotalSummary,
@@ -608,8 +638,8 @@ function LowCodeRuntimeView({
         pageSize,
         includeSummary: effectiveShowTotalSummary,
         ...(appliedKeyword ? { keyword: appliedKeyword } : {}),
-        ...(appliedConditions.length > 0
-          ? { conditions: appliedConditions }
+        ...(queryConditions.length > 0
+          ? { conditions: queryConditions }
           : {}),
         ...(sortBy ? { sortBy, sortDesc } : {}),
       }),
@@ -906,6 +936,57 @@ function LowCodeRuntimeView({
     },
   });
 
+  const convertMutation = useMutation({
+    mutationFn: async ({
+      action,
+      sourceId,
+      overrideReason,
+    }: {
+      action: PageAction;
+      sourceId: string;
+      overrideReason?: string;
+    }) =>
+      convertDocument(code, sourceId, {
+        ...(action.transitionRule
+          ? { transitionRule: action.transitionRule }
+          : {}),
+        ...(action.targetPage ? { targetPage: action.targetPage } : {}),
+        ...(overrideReason ? { overrideReason } : {}),
+      }),
+    onSuccess: async (res) => {
+      setPendingOverrideRetry(null);
+      const targetDisplay =
+        res.targetDocNo || `${res.targetPage}#${res.targetId}`;
+      const splitDisplay = res.splitTargetId
+        ? `；已拆分超额单据 ${res.splitTargetDocNo || `${res.splitTargetPage ?? ''}#${res.splitTargetId}`}`
+        : '';
+      toast.success(`下推生成成功：${targetDisplay}${splitDisplay}`);
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'page', code],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'record', code],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'change-logs', code],
+      });
+      navigate(
+        `/lc/${encodeURIComponent(res.targetPage)}/${encodeURIComponent(String(res.targetId))}`,
+      );
+    },
+    onError: (err, vars) => {
+      const extracted = extractSubmitError(err);
+      if (extracted.requiresOverrideReason) {
+        setPendingOverrideRetry({
+          kind: 'convert',
+          action: vars.action,
+          ids: [vars.sourceId],
+          message: extracted.message,
+        });
+      }
+    },
+  });
+
   const actionMutation = useMutation({
     mutationFn: async ({
       action,
@@ -929,14 +1010,7 @@ function LowCodeRuntimeView({
     },
     onSuccess: async (data, vars) => {
       setPendingWarningRetry(null);
-      if (isBatchActionResult(data)) {
-        setBatchResultState({
-          actionLabel: vars.action.label,
-          result: data,
-        });
-      } else {
-        toast.success(`「${vars.action.label}」执行成功`);
-      }
+      setPendingOverrideRetry(null);
       await queryClient.invalidateQueries({
         queryKey: ['lowcode-runtime', 'page', code],
       });
@@ -946,9 +1020,40 @@ function LowCodeRuntimeView({
       await queryClient.invalidateQueries({
         queryKey: ['lowcode-runtime', 'change-logs', code],
       });
+      if (isConvertResponse(data)) {
+        const targetDisplay =
+          data.targetDocNo || `${data.targetPage}#${data.targetId}`;
+        const splitDisplay = data.splitTargetId
+          ? `；已拆分超额单据 ${data.splitTargetDocNo || `${data.splitTargetPage ?? ''}#${data.splitTargetId}`}`
+          : '';
+        toast.success(`下推生成成功：${targetDisplay}${splitDisplay}`);
+        navigate(
+          `/lc/${encodeURIComponent(data.targetPage)}/${encodeURIComponent(String(data.targetId))}`,
+        );
+        return;
+      }
+      if (isBatchActionResult(data)) {
+        setBatchResultState({
+          actionLabel: vars.action.label,
+          result: data,
+        });
+      } else {
+        toast.success(`「${vars.action.label}」执行成功`);
+      }
     },
     onError: (err, vars) => {
       const extracted = extractSubmitError(err);
+      if (extracted.requiresOverrideReason) {
+        setPendingOverrideRetry({
+          kind: 'action',
+          action: vars.action,
+          ids: vars.ids,
+          request: vars.request ?? {},
+          forceBatch: vars.forceBatch,
+          message: extracted.message,
+        });
+        return;
+      }
       if (
         extracted.requireWarningAck &&
         extracted.warnings &&
@@ -1072,12 +1177,34 @@ function LowCodeRuntimeView({
       .map((r) => (r.id !== undefined && r.id !== null ? String(r.id) : ''))
       .filter(Boolean);
 
+    if (action.handler === 'builtin.trace') {
+      if (ids.length === 0) {
+        toast.warning('请先选择要追溯的单据');
+        return;
+      }
+      setTraceTarget({ recordId: ids[0] });
+      return;
+    }
+
     if (action.handler === 'openPage') {
       if (records.length === 0) {
         toast.warning('请先选择要下推的单据');
         return;
       }
       void handleOpenPageFromRecord(action, records[0]);
+      return;
+    }
+
+    if (action.handler === 'convert') {
+      if (ids.length === 0) {
+        toast.warning('请先选择要下推的单据');
+        return;
+      }
+      if (!skipConfirm && action.confirmText && action.confirmText.trim()) {
+        setPendingActionConfirm({ action, ids: [ids[0]], forceBatch });
+        return;
+      }
+      void convertMutation.mutateAsync({ action, sourceId: ids[0] });
       return;
     }
 
@@ -1109,6 +1236,7 @@ function LowCodeRuntimeView({
     setManualSchemeKey('default');
     setDraftKeyword('');
     setDraftFilterRows([]);
+    setNoSourceFilter('all');
     setAppliedSearch({ keyword: '', conditions: [] });
     setPage(1);
   };
@@ -1283,6 +1411,10 @@ function LowCodeRuntimeView({
     () => sortedActions.find((a) => a.handler === 'builtin.flow.unaudit'),
     [sortedActions],
   );
+  const traceActionCfg = useMemo(
+    () => sortedActions.find((a) => a.handler === 'builtin.trace'),
+    [sortedActions],
+  );
 
   const isReservedBuiltinHandler = (handler: string): boolean =>
     handler === 'builtin.new' ||
@@ -1313,6 +1445,7 @@ function LowCodeRuntimeView({
           !isReservedBuiltinHandler(a.handler) &&
           a.handler !== 'openPage' &&
           a.handler !== 'convert' &&
+          a.handler !== 'builtin.trace' &&
           a.handler !== 'builtin.hold' &&
           a.handler !== 'builtin.release' &&
           a.handler !== 'builtin.flow.close' &&
@@ -1329,6 +1462,7 @@ function LowCodeRuntimeView({
           (a.scope === 'toolbar' || a.scope === 'batch') &&
           (a.handler === 'openPage' ||
             a.handler === 'convert' ||
+            a.handler === 'builtin.trace' ||
             a.handler === 'builtin.hold' ||
             a.handler === 'builtin.release' ||
             a.handler === 'builtin.flow.close' ||
@@ -1337,6 +1471,11 @@ function LowCodeRuntimeView({
       ),
     [sortedActions],
   );
+
+  const showBuiltInRowTrace =
+    !rowExtraActions.some((a) => a.handler === 'builtin.trace') &&
+    (!traceActionCfg || traceActionCfg.enabled !== false) &&
+    canPerm(`lc:${code}:select`);
 
   const businessFieldMap = useMemo(
     () => new Map(visibleBusinessFields.map((f) => [f.code, f])),
@@ -1375,7 +1514,11 @@ function LowCodeRuntimeView({
             row.original[field.code],
             labelMap,
           );
-          if (fieldIdx === 0 && !showDocStatusCol && row.original.isHeld) {
+          const showInlineHold =
+            fieldIdx === 0 && !showDocStatusCol && Boolean(row.original.isHeld);
+          const showInlineNoSource =
+            fieldIdx === 0 && !showDocStatusCol && Boolean(row.original.noSource);
+          if (showInlineHold || showInlineNoSource) {
             const holdTitle =
               typeof row.original.holdReason === 'string' &&
               row.original.holdReason.trim()
@@ -1384,9 +1527,14 @@ function LowCodeRuntimeView({
             return (
               <div className="flex flex-wrap items-center gap-1.5">
                 {content}
-                <Badge variant="destructive" title={holdTitle}>
-                  已挂起
-                </Badge>
+                {showInlineHold ? (
+                  <Badge variant="destructive" title={holdTitle}>
+                    已挂起
+                  </Badge>
+                ) : null}
+                {showInlineNoSource ? (
+                  <Badge variant="warning">无源</Badge>
+                ) : null}
               </div>
             );
           }
@@ -1405,6 +1553,7 @@ function LowCodeRuntimeView({
         cell: ({ row }) => {
           const statusMeta = getDocStatusMeta(getRecordDocStatus(row.original));
           const isHeld = Boolean(row.original.isHeld);
+          const isNoSource = Boolean(row.original.noSource);
           const holdTitle =
             typeof row.original.holdReason === 'string' &&
             row.original.holdReason.trim()
@@ -1413,6 +1562,7 @@ function LowCodeRuntimeView({
           return (
             <div className="flex flex-wrap items-center gap-1">
               <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+              {isNoSource ? <Badge variant="warning">无源</Badge> : null}
               {isHeld ? (
                 <Badge variant="destructive" title={holdTitle}>
                   已挂起
@@ -1432,7 +1582,7 @@ function LowCodeRuntimeView({
         size: 100,
         enableSorting: false,
         cell: ({ row }) => {
-          const progressMeta = getProgressMeta(row.original.progress ?? 0);
+          const progressMeta = resolveRecordProgressMeta(row.original, config);
           return (
             <Badge variant={progressMeta.variant}>{progressMeta.label}</Badge>
           );
@@ -1596,6 +1746,22 @@ function LowCodeRuntimeView({
               <History className="h-3.5 w-3.5" />
               变更记录
             </Button>
+
+            {showBuiltInRowTrace ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => {
+                  if (!rowId) return;
+                  setTraceTarget({ recordId: rowId });
+                }}
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                上下游追溯
+              </Button>
+            ) : null}
 
             {rowExtraActions.map((act) => {
               const gate = evaluateActionGate(
@@ -1926,11 +2092,17 @@ function LowCodeRuntimeView({
                 return null;
               }
               const needsSelection =
-                act.scope === 'batch' || act.handler === 'openPage';
+                act.scope === 'batch' ||
+                act.handler === 'openPage' ||
+                act.handler === 'convert' ||
+                act.handler === 'builtin.trace';
               const selectionDisabled =
                 needsSelection && selectedRecords.length === 0;
               const disabled =
-                !gate.enabled || selectionDisabled || actionMutation.isPending;
+                !gate.enabled ||
+                selectionDisabled ||
+                actionMutation.isPending ||
+                convertMutation.isPending;
               const variant =
                 act.style === 'primary'
                   ? 'default'
@@ -2187,17 +2359,41 @@ function LowCodeRuntimeView({
             : undefined
         }
         searchSlot={
-          <QuickFilterBuilder
-            keyword={currentKeyword}
-            onKeywordChange={setDraftKeyword}
-            rows={currentFilterRows}
-            onRowsChange={setDraftFilterRows}
-            filterableFields={filterableFields}
-            fieldOptionMap={fieldOptionMap}
-            onSearch={handleSearch}
-            onReset={handleResetFilters}
-            onOpenSaveScheme={() => setSchemeDialogOpen(true)}
-          />
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-start gap-2">
+              <div className="flex-1">
+                <QuickFilterBuilder
+                  keyword={currentKeyword}
+                  onKeywordChange={setDraftKeyword}
+                  rows={currentFilterRows}
+                  onRowsChange={setDraftFilterRows}
+                  filterableFields={filterableFields}
+                  fieldOptionMap={fieldOptionMap}
+                  onSearch={handleSearch}
+                  onReset={handleResetFilters}
+                  onOpenSaveScheme={() => setSchemeDialogOpen(true)}
+                />
+              </div>
+              {isAuditEnabled && config?.basic.storage !== 'system' ? (
+                <SimpleSelect
+                  aria-label="来源筛选"
+                  value={noSourceFilter}
+                  onValueChange={(val) => {
+                    const next =
+                      val === 'true' || val === 'false' ? val : 'all';
+                    setNoSourceFilter(next);
+                    setPage(1);
+                  }}
+                  className="h-8 w-32 text-xs"
+                  options={[
+                    { label: '来源：全部', value: 'all' },
+                    { label: '仅无源', value: 'true' },
+                    { label: '有源', value: 'false' },
+                  ]}
+                />
+              ) : null}
+            </div>
+          </div>
         }
         actionsSlot={
           <div className="flex flex-wrap items-center gap-3">
@@ -2427,11 +2623,18 @@ function LowCodeRuntimeView({
         confirmText="确认执行"
         cancelText="取消"
         variant="default"
-        loading={actionMutation.isPending}
+        loading={actionMutation.isPending || convertMutation.isPending}
         onConfirm={async () => {
           if (!pendingActionConfirm) return;
           const target = pendingActionConfirm;
           setPendingActionConfirm(null);
+          if (target.action.handler === 'convert' && target.ids.length > 0) {
+            await convertMutation.mutateAsync({
+              action: target.action,
+              sourceId: target.ids[0],
+            });
+            return;
+          }
           await actionMutation.mutateAsync({
             action: target.action,
             ids: target.ids,
@@ -2626,6 +2829,49 @@ function LowCodeRuntimeView({
           if (!next) {
             setChangeLogRecordId(null);
           }
+        }}
+      />
+
+      <DocTraceDrawer
+        open={Boolean(traceTarget)}
+        onOpenChange={(next) => {
+          if (!next) {
+            setTraceTarget(null);
+          }
+        }}
+        pageCode={code}
+        recordId={traceTarget?.recordId ?? null}
+        docNo={traceTarget?.docNo}
+      />
+
+      <OverrideReasonDialog
+        open={Boolean(pendingOverrideRetry)}
+        onOpenChange={(next) => {
+          if (!next) setPendingOverrideRetry(null);
+        }}
+        message={pendingOverrideRetry?.message}
+        loading={actionMutation.isPending || convertMutation.isPending}
+        onSubmit={async (overrideReason) => {
+          if (!pendingOverrideRetry) return;
+          const retry = pendingOverrideRetry;
+          setPendingOverrideRetry(null);
+          if (retry.kind === 'convert' && retry.ids.length > 0) {
+            await convertMutation.mutateAsync({
+              action: retry.action,
+              sourceId: retry.ids[0],
+              overrideReason,
+            });
+            return;
+          }
+          await actionMutation.mutateAsync({
+            action: retry.action,
+            ids: retry.ids,
+            forceBatch: retry.forceBatch,
+            request: {
+              ...retry.request,
+              overrideReason,
+            },
+          });
         }}
       />
     </div>
