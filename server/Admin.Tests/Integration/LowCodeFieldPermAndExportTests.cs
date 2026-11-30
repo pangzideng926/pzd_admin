@@ -484,5 +484,28 @@ public sealed class LowCodeFieldPermAndExportTests
         filteredSummaryRes.StatusCode.Should().Be(HttpStatusCode.OK);
         (await filteredSummaryRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data")
             .GetProperty("total_amount").GetDecimal().Should().Be(500m);
+
+        // 7. POST /api/v1/lc/{code}/page 同步直接返回后端计算的全量 summary（且同样剔除 Hidden 字段）
+        var adminPageRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/sales_order/page", adminToken, new
+        {
+            page = 1,
+            pageSize = 15
+        }));
+        adminPageRes.StatusCode.Should().Be(HttpStatusCode.OK, await adminPageRes.Content.ReadAsStringAsync());
+        var adminPageSummary = (await adminPageRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("summary");
+        adminPageSummary.GetProperty("total_amount").GetDecimal().Should().Be(1500m);
+        adminPageSummary.GetProperty("cost_amount").GetDecimal().Should().Be(450m);
+
+        var clerkPageRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/sales_order/page", clerkToken, new
+        {
+            page = 1,
+            pageSize = 15
+        }));
+        clerkPageRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var clerkPageSummary = (await clerkPageRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("summary");
+        clerkPageSummary.GetProperty("total_amount").GetDecimal().Should().Be(1500m);
+        clerkPageSummary.TryGetProperty("cost_amount", out _).Should().BeFalse();
     }
 }

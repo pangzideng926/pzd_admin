@@ -9,7 +9,7 @@ namespace Admin.Server.Features.LowCode.Runtime;
 /// <summary>
 /// 低代码列表 SQL 聚合汇总计算器（支持 sum / avg / count）。
 /// </summary>
-public sealed class LowCodeSummaryCalculator(ISqlSugarClient db)
+public sealed class LowCodeSummaryCalculator(ISqlSugarClient db) : ILowCodeSummaryService
 {
     /// <summary>
     /// 按给定物理表、WHERE 子句及参数计算可见汇总字段的聚合值。
