@@ -14,6 +14,7 @@ using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.Extensibility;
 using Admin.Server.Features.LowCode.Rules;
 using Admin.Server.Features.LowCode.SystemBinding;
+using Admin.Server.Features.LowCode.Transitions;
 using Admin.Server.Features.System;
 using Admin.Server.Features.System.Outbox;
 using Admin.Server.Features.System.Params;
@@ -49,7 +50,8 @@ public sealed class LowCodeCommandPipeline(
     IEnumerable<ICommandSideEffectHandler> sideEffectHandlers,
     ISystemPageSourceRegistry? systemSourceRegistry = null,
     IOutboxService? outboxService = null,
-    ILowCodeChangeLogRecorder? changeLogRecorder = null)
+    ILowCodeChangeLogRecorder? changeLogRecorder = null,
+    IServiceProvider? serviceProvider = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
@@ -125,8 +127,11 @@ public sealed class LowCodeCommandPipeline(
 
                 var validator = CreateValidator();
                 var failures = new List<ValidationFailure>();
+                var transitionState = TransitionRuntimeExecutionScope.Current;
+                var allowIncompleteDraft = transitionState?.AllowIncompleteDraft == true;
+                var writebackProtectedPaths = await TransitionMetadataHelper.LoadWritebackProtectedPathsAsync(db, pageCode, ct);
 
-                // Step 4a + 5a：空白行剔除、record 保护、类型转换与权限/流水号裁剪
+                // Step 4a + 5a：空白行剔除、record 保护、类型转换与权限/流水号/流转回写槽位裁剪
                 var payload = validator.NormalizeAndCrop(
                     config,
                     body,
@@ -135,10 +140,15 @@ public sealed class LowCodeCommandPipeline(
                     existingDetailsByTable: null,
                     fieldPermissions,
                     failures,
-                    out var headerConversionErrorFields);
+                    out var headerConversionErrorFields,
+                    writebackProtectedPaths,
+                    allowIncompleteDraft);
 
                 // Step 5b：Source.Fill 回填核验
-                await validator.VerifySourceFillAsync(config, payload, ct);
+                if (!allowIncompleteDraft)
+                {
+                    await validator.VerifySourceFillAsync(config, payload, ct);
+                }
 
                 // Step 6：Compute 计算规则
                 var ruleCtx = await validator.BuildRuleEvalContextAsync(
@@ -162,31 +172,35 @@ public sealed class LowCodeCommandPipeline(
                     existingHeaderId: null,
                     headerConversionErrorFields,
                     failures,
-                    ct);
+                    ct,
+                    allowIncompleteDraft);
 
                 // Step 7：validate（400/422/warn）与 requireLinked（422）
-                var evalCtx = await validator.BuildRuleEvalContextAsync(
-                    config,
-                    payload.HeaderValues,
-                    LowCodeRuntimeValidator.BuildDetailDicts(payload),
-                    paramSnapshot,
-                    tenantId,
-                    recordId: null,
-                    docStatus: 0,
-                    userContext,
-                    ct);
-                await EvaluateStageRulesAndLinksAsync(
-                    pageCode,
-                    config,
-                    evalCtx,
-                    stage: "save",
-                    trigger: "save",
-                    options.AcknowledgedWarnings,
-                    options.SourceLink,
-                    tenantId,
-                    userId,
-                    pendingOpLogs,
-                    ct);
+                if (!allowIncompleteDraft)
+                {
+                    var evalCtx = await validator.BuildRuleEvalContextAsync(
+                        config,
+                        payload.HeaderValues,
+                        LowCodeRuntimeValidator.BuildDetailDicts(payload),
+                        paramSnapshot,
+                        tenantId,
+                        recordId: null,
+                        docStatus: 0,
+                        userContext,
+                        ct);
+                    await EvaluateStageRulesAndLinksAsync(
+                        pageCode,
+                        config,
+                        evalCtx,
+                        stage: "save",
+                        trigger: "save",
+                        options.AcknowledgedWarnings,
+                        options.SourceLink,
+                        tenantId,
+                        userId,
+                        pendingOpLogs,
+                        ct);
+                }
 
                 // Step 8：BeforeSaveAsync / 领域门禁
                 var newId = SnowFlakeSingle.Instance.NextId();
@@ -266,7 +280,8 @@ public sealed class LowCodeCommandPipeline(
 
                 // 处理 autoAudit（bool 或 { param: "..." }）
                 var autoAudited = false;
-                if (LowCodeTableSchemaHelper.IsAuditEnabled(config)
+                if (!allowIncompleteDraft
+                    && LowCodeTableSchemaHelper.IsAuditEnabled(config)
                     && await ResolveAutoAuditAsync(config, paramSnapshot, ct))
                 {
                     autoAudited = true;
@@ -341,7 +356,8 @@ public sealed class LowCodeCommandPipeline(
                     PageCode = pageCode,
                     TenantId = tenantId,
                     UserId = userId,
-                    OperatorAccount = currentUser.Account,
+                    OrgId = orgId,
+                    OperatorAccount = currentUser.Account ?? transitionState?.ActorAccount,
                     Page = page,
                     Config = config,
                     Db = db,
@@ -349,11 +365,19 @@ public sealed class LowCodeCommandPipeline(
                     Ids = [createdId],
                     HeaderValues = payload.HeaderValues,
                     DetailRows = detailRowDicts,
+                    FromStatus = autoAudited ? DocStatus.Draft : null,
+                    ToStatus = autoAudited ? DocStatus.Audited : null,
+                    Reason = transitionState?.OverrideReason,
                     SourceLink = options.SourceLink,
                     ParamSnapshot = paramSnapshot
                 };
                 await ExecuteSideEffectsAsync(sideEffectCtx, ct);
                 pendingDiffLogs.AddRange(sideEffectCtx.PendingDiffLogs);
+                if (transitionState is { PendingOpLogs.Count: > 0 })
+                {
+                    pendingOpLogs.AddRange(transitionState.PendingOpLogs);
+                    transitionState.PendingOpLogs.Clear();
+                }
 
                 // Step 11：AfterSaveAsync
                 if (systemWriter is null && pageHandlers.Count > 0)
@@ -558,8 +582,9 @@ public sealed class LowCodeCommandPipeline(
 
                 var validator = CreateValidator();
                 var failures = new List<ValidationFailure>();
+                var writebackProtectedPaths = await TransitionMetadataHelper.LoadWritebackProtectedPathsAsync(db, pageCode, ct);
 
-                // Step 4a + 5a：归一化与权限裁剪
+                // Step 4a + 5a：归一化与权限/流转回写槽位裁剪
                 var payload = validator.NormalizeAndCrop(
                     config,
                     body,
@@ -568,7 +593,8 @@ public sealed class LowCodeCommandPipeline(
                     existingDetailMap,
                     fieldPermissions,
                     failures,
-                    out var headerConversionErrorFields);
+                    out var headerConversionErrorFields,
+                    writebackProtectedPaths);
 
                 foreach (var sf in config.StatusFields ?? [])
                 {
@@ -723,13 +749,15 @@ public sealed class LowCodeCommandPipeline(
                 docNo = ExtractDocNo(config, payload.HeaderValues);
 
                 // Step 10：副作用
+                var updateTransitionState = TransitionRuntimeExecutionScope.Current;
                 var sideEffectCtx = new CommandPipelineContext
                 {
                     CommandType = "update",
                     PageCode = pageCode,
                     TenantId = tenantId,
                     UserId = userId,
-                    OperatorAccount = currentUser.Account,
+                    OrgId = orgId,
+                    OperatorAccount = currentUser.Account ?? updateTransitionState?.ActorAccount,
                     Page = page,
                     Config = config,
                     Db = db,
@@ -740,10 +768,16 @@ public sealed class LowCodeCommandPipeline(
                     DetailRows = detailRowDicts,
                     BeforeDetailRows = existingDetailMap.ToDictionary(
                         k => k.Key, k => k.Value.Values.ToList(), StringComparer.Ordinal),
+                    Reason = updateTransitionState?.OverrideReason,
                     ParamSnapshot = paramSnapshot
                 };
                 await ExecuteSideEffectsAsync(sideEffectCtx, ct);
                 pendingDiffLogs.AddRange(sideEffectCtx.PendingDiffLogs);
+                if (updateTransitionState is { PendingOpLogs.Count: > 0 })
+                {
+                    pendingOpLogs.AddRange(updateTransitionState.PendingOpLogs);
+                    updateTransitionState.PendingOpLogs.Clear();
+                }
 
                 // Step 11：AfterSaveAsync
                 if (systemWriter is null && pageHandlers.Count > 0)
@@ -1184,78 +1218,101 @@ public sealed class LowCodeCommandPipeline(
 
         var pendingDiffLogs = new List<DiffLogEntry>();
         var pendingOpLogs = new List<OpLogEntry>();
+        var pendingOutboxMessages = new List<OutboxEnqueueItem>();
 
-        await ExecuteWithLockAsync(useExistingTransaction: false, async () =>
+        IDisposable? scopeHandle = null;
+        if (TransitionRuntimeExecutionScope.Current is null && (!string.IsNullOrWhiteSpace(request.OverrideReason) || request.Depth is > 0))
         {
-            await dbLockManager.LockRowsAsync(db, headerSchema.PhysicalTable, ids, ct);
-            var records = await LoadRawHeadersByIdsAsync(config, ids, tenantId, userId);
-            if (records.Count != ids.Count)
+            scopeHandle = TransitionRuntimeExecutionScope.Push(new TransitionRuntimeExecutionState
             {
-                throw new BizException("部分待流转单据不存在或无权访问", 404, 404);
-            }
+                OverrideReason = request.OverrideReason,
+                Depth = request.Depth ?? 1
+            });
+        }
 
-            await EnsureNotHeldIfBlockedAsync(pageCode, ids, tenantId, isBlockedWhenHeld: true, ct);
-
-            var firstStatus = ReadIntColumn(records[0], "doc_status", 0);
-            foreach (var rec in records)
+        try
+        {
+            await ExecuteWithLockAsync(useExistingTransaction: false, async () =>
             {
-                if (ReadIntColumn(rec, "doc_status", 0) != firstStatus)
+                await dbLockManager.LockRowsAsync(db, headerSchema.PhysicalTable, ids, ct);
+                var records = await LoadRawHeadersByIdsAsync(config, ids, tenantId, userId);
+                if (records.Count != ids.Count)
                 {
-                    throw new BizException("批量状态流转要求所选单据当前状态一致", 422, 422);
+                    throw new BizException("部分待流转单据不存在或无权访问", 404, 404);
                 }
-            }
 
-            var (handler, actionLabel, stage) = ResolveFlowHandlerFromTransition(firstStatus, request.To, config);
-            if (handler is "builtin.flow.unconfirm" or "builtin.flow.unaudit")
-            {
-                await EnsureActionPermissionAsync(userId, tenantId, pageCode, "unaudit", ct);
-            }
+                await EnsureNotHeldIfBlockedAsync(pageCode, ids, tenantId, isBlockedWhenHeld: true, ct);
 
-            var paramSnapshot = await paramResolver.CreateSnapshotAsync(ct);
-            var validator = CreateValidator();
+                var firstStatus = ReadIntColumn(records[0], "doc_status", 0);
+                foreach (var rec in records)
+                {
+                    if (ReadIntColumn(rec, "doc_status", 0) != firstStatus)
+                    {
+                        throw new BizException("批量状态流转要求所选单据当前状态一致", 422, 422);
+                    }
+                }
 
-            foreach (var rec in records)
-            {
-                var recId = Convert.ToInt64(rec["id"], CultureInfo.InvariantCulture);
-                var typedHeader = ReadTypedHeaderValues(config, rec);
-                var typedDetails = await LoadTypedDetailsAsync(config, recId, tenantId);
-                var evalCtx = await validator.BuildRuleEvalContextAsync(
-                    config, typedHeader, typedDetails, paramSnapshot, tenantId, recId, firstStatus, userContext, ct);
-                await EvaluateStageRulesAndLinksAsync(
-                    pageCode, config, evalCtx, stage, trigger: null, request.AcknowledgedWarnings, null, tenantId, userId, pendingOpLogs, ct);
-            }
+                var (handler, actionLabel, stage) = ResolveFlowHandlerFromTransition(firstStatus, request.To, config);
+                if (handler is "builtin.flow.unconfirm" or "builtin.flow.unaudit")
+                {
+                    await EnsureActionPermissionAsync(userId, tenantId, pageCode, "unaudit", ct);
+                }
 
-            await ApplyStatusTransitionBatchAsync(
-                page,
-                config,
-                headerSchema,
-                records,
-                ids,
-                fromStatus: firstStatus,
-                toStatus: request.To,
-                handler,
-                actionLabel,
-                opinion: request.Opinion ?? request.Reason,
-                paramSnapshot,
-                tenantId,
-                userId,
-                orgId,
-                pendingDiffLogs,
-                pendingOpLogs,
-                ct);
+                var paramSnapshot = await paramResolver.CreateSnapshotAsync(ct);
+                var validator = CreateValidator();
 
-            await SaveIdempotentSnapshotAsync(
-                tenantId,
-                orgId,
-                userId,
-                pageCode,
-                "status",
-                request.IdempotencyKey,
-                request.BizDedupKey,
-                new { ids = ids.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray(), to = request.To },
-                DateTime.UtcNow,
-                ct);
-        }, ct);
+                foreach (var rec in records)
+                {
+                    var recId = Convert.ToInt64(rec["id"], CultureInfo.InvariantCulture);
+                    var typedHeader = ReadTypedHeaderValues(config, rec);
+                    var typedDetails = await LoadTypedDetailsAsync(config, recId, tenantId);
+                    var evalCtx = await validator.BuildRuleEvalContextAsync(
+                        config, typedHeader, typedDetails, paramSnapshot, tenantId, recId, firstStatus, userContext, ct);
+                    await EvaluateStageRulesAndLinksAsync(
+                        pageCode, config, evalCtx, stage, trigger: null, request.AcknowledgedWarnings, null, tenantId, userId, pendingOpLogs, ct);
+                }
+
+                await ApplyStatusTransitionBatchAsync(
+                    page,
+                    config,
+                    headerSchema,
+                    records,
+                    ids,
+                    fromStatus: firstStatus,
+                    toStatus: request.To,
+                    handler,
+                    actionLabel,
+                    commandType: "status",
+                    actionConfig: null,
+                    opinion: request.Opinion ?? request.Reason,
+                    paramSnapshot,
+                    tenantId,
+                    userId,
+                    orgId,
+                    pendingDiffLogs,
+                    pendingOpLogs,
+                    pendingOutboxMessages,
+                    ct);
+
+                await EnqueuePendingOutboxAsync(pendingOutboxMessages, ct);
+
+                await SaveIdempotentSnapshotAsync(
+                    tenantId,
+                    orgId,
+                    userId,
+                    pageCode,
+                    "status",
+                    request.IdempotencyKey,
+                    request.BizDedupKey,
+                    new { ids = ids.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray(), to = request.To },
+                    DateTime.UtcNow,
+                    ct);
+            }, ct);
+        }
+        finally
+        {
+            scopeHandle?.Dispose();
+        }
 
         FlushQueuedLogs(false, null, pendingDiffLogs, pendingOpLogs);
         return new PipelineCommandResult { Data = null, Duplicated = false };
@@ -1359,6 +1416,8 @@ public sealed class LowCodeCommandPipeline(
             AcknowledgedWarnings = request.AcknowledgedWarnings,
             Opinion = request.Opinion,
             Reason = request.Reason,
+            OverrideReason = request.OverrideReason,
+            Depth = request.Depth,
             ResultNote = request.ResultNote,
             DetailCode = request.DetailCode,
             LineId = request.LineId,
@@ -1394,20 +1453,22 @@ public sealed class LowCodeCommandPipeline(
                     }
                 }
 
-                var itemReq = string.IsNullOrWhiteSpace(request.IdempotencyKey)
-                    ? singleReq
-                    : new RuntimeActionExecuteRequest
-                    {
-                        IdempotencyKey = $"{request.IdempotencyKey}:{id}",
-                        BizDedupKey = string.IsNullOrWhiteSpace(request.BizDedupKey) ? null : $"{request.BizDedupKey}:{id}",
-                        AcknowledgedWarnings = request.AcknowledgedWarnings,
-                        Opinion = request.Opinion,
-                        Reason = request.Reason,
-                        ResultNote = request.ResultNote,
-                        DetailCode = request.DetailCode,
-                        LineId = request.LineId,
-                        Payload = request.Payload
-                    };
+                    var itemReq = string.IsNullOrWhiteSpace(request.IdempotencyKey)
+                        ? singleReq
+                        : new RuntimeActionExecuteRequest
+                        {
+                            IdempotencyKey = $"{request.IdempotencyKey}:{id}",
+                            BizDedupKey = string.IsNullOrWhiteSpace(request.BizDedupKey) ? null : $"{request.BizDedupKey}:{id}",
+                            AcknowledgedWarnings = request.AcknowledgedWarnings,
+                            Opinion = request.Opinion,
+                            Reason = request.Reason,
+                            OverrideReason = request.OverrideReason,
+                            Depth = request.Depth,
+                            ResultNote = request.ResultNote,
+                            DetailCode = request.DetailCode,
+                            LineId = request.LineId,
+                            Payload = request.Payload
+                        };
 
                 var res = await RunActionInsidePipelineAsync(
                     page, config, headerSchema, actionConfig, pluginAction, [id], itemReq, userId, tenantId, orgId, userContext, ct);
@@ -1468,270 +1529,309 @@ public sealed class LowCodeCommandPipeline(
         string? docNo = null;
         var pendingDiffLogs = new List<DiffLogEntry>();
         var pendingOpLogs = new List<OpLogEntry>();
+        var pendingOutboxMessages = new List<OutboxEnqueueItem>();
 
-        await ExecuteWithLockAsync(useExistingTransaction: false, async () =>
+        IDisposable? scopeHandle = null;
+        if (TransitionRuntimeExecutionScope.Current is null && (!string.IsNullOrWhiteSpace(request.OverrideReason) || request.Depth is > 0))
         {
-            // Step 2：加锁、加载记录与挂起检查
-            var records = new List<Dictionary<string, object?>>();
-            if (ids.Count > 0)
+            scopeHandle = TransitionRuntimeExecutionScope.Push(new TransitionRuntimeExecutionState
             {
-                await dbLockManager.LockRowsAsync(db, headerSchema.PhysicalTable, ids, ct);
-                records = await LoadRawHeadersByIdsAsync(config, ids, tenantId, userId);
-                if (records.Count != ids.Count)
+                OverrideReason = request.OverrideReason,
+                Depth = request.Depth ?? 1
+            });
+        }
+
+        try
+        {
+            await ExecuteWithLockAsync(useExistingTransaction: false, async () =>
+            {
+                // Step 2：加锁、加载记录与挂起检查
+                var records = new List<Dictionary<string, object?>>();
+                if (ids.Count > 0)
                 {
-                    throw new BizException("部分待操作单据不存在或无权访问", 404, 404);
+                    await dbLockManager.LockRowsAsync(db, headerSchema.PhysicalTable, ids, ct);
+                    records = await LoadRawHeadersByIdsAsync(config, ids, tenantId, userId);
+                    if (records.Count != ids.Count)
+                    {
+                        throw new BizException("部分待操作单据不存在或无权访问", 404, 404);
+                    }
+
+                    docNo = ExtractDocNo(config, ReadTypedHeaderValues(config, records[0]));
+
+                    var blockedWhenHeld = actionConfig.BlockedWhenHeld ??
+                        (FlowHandlers.Contains(actionConfig.Handler) || string.Equals(actionConfig.Handler, "builtin.revokeLine", StringComparison.Ordinal));
+                    if (string.Equals(actionConfig.Handler, "builtin.hold", StringComparison.Ordinal)
+                        || string.Equals(actionConfig.Handler, "builtin.release", StringComparison.Ordinal))
+                    {
+                        blockedWhenHeld = false;
+                    }
+
+                    await EnsureNotHeldIfBlockedAsync(pageCode, ids, tenantId, blockedWhenHeld, ct);
                 }
 
-                docNo = ExtractDocNo(config, ReadTypedHeaderValues(config, records[0]));
+                // Step 3：参数快照
+                var paramSnapshot = await paramResolver.CreateSnapshotAsync(ct);
 
-                var blockedWhenHeld = actionConfig.BlockedWhenHeld ??
-                    (FlowHandlers.Contains(actionConfig.Handler) || string.Equals(actionConfig.Handler, "builtin.revokeLine", StringComparison.Ordinal));
-                if (string.Equals(actionConfig.Handler, "builtin.hold", StringComparison.Ordinal)
-                    || string.Equals(actionConfig.Handler, "builtin.release", StringComparison.Ordinal))
-                {
-                    blockedWhenHeld = false;
-                }
+                // Step 7：按操作所属 stage 执行 validate 与 requireLinked
+                var stage = ResolveStageForAction(actionConfig.Handler);
+                var validator = CreateValidator();
+                var typedHeaders = new List<Dictionary<string, object?>>(records.Count);
+                var typedDetailsList = new List<Dictionary<string, List<Dictionary<string, object?>>>>(records.Count);
 
-                await EnsureNotHeldIfBlockedAsync(pageCode, ids, tenantId, blockedWhenHeld, ct);
-            }
-
-            // Step 3：参数快照
-            var paramSnapshot = await paramResolver.CreateSnapshotAsync(ct);
-
-            // Step 7：按操作所属 stage 执行 validate 与 requireLinked
-            var stage = ResolveStageForAction(actionConfig.Handler);
-            var validator = CreateValidator();
-            var typedHeaders = new List<Dictionary<string, object?>>(records.Count);
-            var typedDetailsList = new List<Dictionary<string, List<Dictionary<string, object?>>>>(records.Count);
-
-            foreach (var rec in records)
-            {
-                var recId = Convert.ToInt64(rec["id"], CultureInfo.InvariantCulture);
-                var th = ReadTypedHeaderValues(config, rec);
-                var td = await LoadTypedDetailsAsync(config, recId, tenantId);
-                typedHeaders.Add(th);
-                typedDetailsList.Add(td);
-
-                var evalCtx = await validator.BuildRuleEvalContextAsync(
-                    config, th, td, paramSnapshot, tenantId, recId, ReadIntColumn(rec, "doc_status", 0), userContext, ct);
-                await EvaluateStageRulesAndLinksAsync(
-                    pageCode, config, evalCtx, stage, trigger: null, request.AcknowledgedWarnings, null, tenantId, userId, pendingOpLogs, ct);
-            }
-
-            var now = DateTime.UtcNow;
-            var handler = actionConfig.Handler;
-            var systemWriter = ResolveSystemWriterIfNeeded(config);
-
-            // Step 8 + 9：分派内置流转、挂起/解挂、撤销明细或系统表操作
-            if (FlowHandlers.Contains(handler))
-            {
-                var firstStatus = records.Count > 0 ? ReadIntColumn(records[0], "doc_status", 0) : 0;
                 foreach (var rec in records)
                 {
-                    if (ReadIntColumn(rec, "doc_status", 0) != firstStatus)
+                    var recId = Convert.ToInt64(rec["id"], CultureInfo.InvariantCulture);
+                    var th = ReadTypedHeaderValues(config, rec);
+                    var td = await LoadTypedDetailsAsync(config, recId, tenantId);
+                    typedHeaders.Add(th);
+                    typedDetailsList.Add(td);
+
+                    var evalCtx = await validator.BuildRuleEvalContextAsync(
+                        config, th, td, paramSnapshot, tenantId, recId, ReadIntColumn(rec, "doc_status", 0), userContext, ct);
+                    await EvaluateStageRulesAndLinksAsync(
+                        pageCode, config, evalCtx, stage, trigger: null, request.AcknowledgedWarnings, null, tenantId, userId, pendingOpLogs, ct);
+                }
+
+                var now = DateTime.UtcNow;
+                var handler = actionConfig.Handler;
+                var systemWriter = ResolveSystemWriterIfNeeded(config);
+                var handledFlowSideEffects = false;
+
+                // Step 8 + 9：分派内置流转、下推、挂起/解挂、撤销明细或系统表操作
+                if (FlowHandlers.Contains(handler))
+                {
+                    var firstStatus = records.Count > 0 ? ReadIntColumn(records[0], "doc_status", 0) : 0;
+                    foreach (var rec in records)
                     {
-                        throw new BizException("所选单据当前状态不一致，无法执行同一流转操作", 422, 422);
+                        if (ReadIntColumn(rec, "doc_status", 0) != firstStatus)
+                        {
+                            throw new BizException("所选单据当前状态不一致，无法执行同一流转操作", 422, 422);
+                        }
                     }
+
+                    var toStatus = ResolveTargetStatusForFlowHandler(handler, firstStatus, config);
+                    await ApplyStatusTransitionBatchAsync(
+                        page,
+                        config,
+                        headerSchema,
+                        records,
+                        ids,
+                        firstStatus,
+                        toStatus,
+                        handler,
+                        actionConfig.Label,
+                        commandType,
+                        actionConfig,
+                        opinion: request.Opinion ?? request.Reason,
+                        paramSnapshot,
+                        tenantId,
+                        userId,
+                        orgId,
+                        pendingDiffLogs,
+                        pendingOpLogs,
+                        pendingOutboxMessages,
+                        ct);
+                    handledFlowSideEffects = true;
+                    actionData = new { ids = ids.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray(), to = toStatus };
+                }
+                else if (string.Equals(handler, "convert", StringComparison.Ordinal))
+                {
+                    if (ids.Count != 1)
+                    {
+                        throw new BizException("下推操作必须指定单张来源单据", 400, 400);
+                    }
+
+                    var transitionExec = serviceProvider?.GetService(typeof(ITransitionExecutionService)) as ITransitionExecutionService
+                        ?? throw new BizException("单据流转执行服务未注册", 500, 500);
+                    actionData = await transitionExec.ConvertFromActionAsync(pageCode, ids[0], actionConfig, request, ct);
+                }
+                else if (string.Equals(handler, "builtin.hold", StringComparison.Ordinal))
+                {
+                    actionData = await ExecuteHoldAsync(pageCode, ids, request.Reason ?? request.Opinion, tenantId, orgId, userId, now, ct);
+                }
+                else if (string.Equals(handler, "builtin.release", StringComparison.Ordinal))
+                {
+                    actionData = await ExecuteReleaseHoldAsync(pageCode, ids, request.ResultNote ?? request.Reason ?? request.Opinion, tenantId, userId, now, ct);
+                }
+                else if (string.Equals(handler, "builtin.revokeLine", StringComparison.Ordinal))
+                {
+                    actionData = await ExecuteRevokeLineAsync(
+                        pageCode, config, records[0], ids[0], request, tenantId, orgId, userId, now, ct);
+                }
+                else if (systemWriter is not null && pluginAction is null)
+                {
+                    actionData = await systemWriter.ExecuteActionAsync(new SystemActionContext
+                    {
+                        PageCode = pageCode,
+                        SourceCode = config.Basic.SystemSource!,
+                        TenantId = tenantId,
+                        UserId = userId,
+                        ActionCode = actionConfig.Code,
+                        Handler = actionConfig.Handler,
+                        ActionConfig = actionConfig,
+                        Payload = request.Payload,
+                        Config = config,
+                        Db = db,
+                        Ids = ids,
+                        Records = records
+                    }, ct);
                 }
 
-                var toStatus = ResolveTargetStatusForFlowHandler(handler, firstStatus, config);
-                await ApplyStatusTransitionBatchAsync(
-                    page,
-                    config,
-                    headerSchema,
-                    records,
-                    ids,
-                    firstStatus,
-                    toStatus,
-                    handler,
-                    actionConfig.Label,
-                    opinion: request.Opinion ?? request.Reason,
-                    paramSnapshot,
-                    tenantId,
-                    userId,
-                    orgId,
-                    pendingDiffLogs,
-                    pendingOpLogs,
-                    ct);
-                actionData = new { ids = ids.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray(), to = toStatus };
-            }
-            else if (string.Equals(handler, "builtin.hold", StringComparison.Ordinal))
-            {
-                actionData = await ExecuteHoldAsync(pageCode, ids, request.Reason ?? request.Opinion, tenantId, orgId, userId, now, ct);
-            }
-            else if (string.Equals(handler, "builtin.release", StringComparison.Ordinal))
-            {
-                actionData = await ExecuteReleaseHoldAsync(pageCode, ids, request.ResultNote ?? request.Reason ?? request.Opinion, tenantId, userId, now, ct);
-            }
-            else if (string.Equals(handler, "builtin.revokeLine", StringComparison.Ordinal))
-            {
-                actionData = await ExecuteRevokeLineAsync(
-                    pageCode, config, records[0], ids[0], request, tenantId, orgId, userId, now, ct);
-            }
-            else if (systemWriter is not null && pluginAction is null)
-            {
-                actionData = await systemWriter.ExecuteActionAsync(new SystemActionContext
+                // Step 9 补充：statusFields By.Action 推进 & record 汇总
+                for (var i = 0; i < records.Count; i++)
                 {
-                    PageCode = pageCode,
-                    SourceCode = config.Basic.SystemSource!,
-                    TenantId = tenantId,
-                    UserId = userId,
-                    ActionCode = actionConfig.Code,
-                    Handler = actionConfig.Handler,
-                    ActionConfig = actionConfig,
-                    Payload = request.Payload,
-                    Config = config,
-                    Db = db,
-                    Ids = ids,
-                    Records = records
-                }, ct);
-            }
+                    var recId = Convert.ToInt64(records[i]["id"], CultureInfo.InvariantCulture);
+                    await EvaluateStatusFieldActionTransitionsAsync(
+                        page, config, headerSchema, recId, actionConfig.Code, handler, tenantId, userId, orgId, typedHeaders[i], pendingOpLogs, ct);
 
-            // Step 9 补充：statusFields By.Action 推进 & record 汇总
-            for (var i = 0; i < records.Count; i++)
-            {
-                var recId = Convert.ToInt64(records[i]["id"], CultureInfo.InvariantCulture);
-                await EvaluateStatusFieldActionTransitionsAsync(
-                    page, config, headerSchema, recId, actionConfig.Code, handler, tenantId, userId, orgId, typedHeaders[i], pendingOpLogs, ct);
-
-                if (systemWriter is null && config.Details.Any(d => string.Equals(d.Kind, "record", StringComparison.Ordinal)))
-                {
-                    await AggregateRecordSlotsAsync(config, headerSchema, recId, tenantId, userId, now);
-                }
-            }
-
-            // Step 10：副作用处理器
-            var firstHeader = typedHeaders.Count > 0 ? typedHeaders[0] : new Dictionary<string, object?>(StringComparer.Ordinal);
-            var firstDetails = typedDetailsList.Count > 0 ? typedDetailsList[0] : new Dictionary<string, List<Dictionary<string, object?>>>(StringComparer.Ordinal);
-            var sideEffectCtx = new CommandPipelineContext
-            {
-                CommandType = commandType,
-                PageCode = pageCode,
-                TenantId = tenantId,
-                UserId = userId,
-                OperatorAccount = currentUser.Account,
-                Page = page,
-                Config = config,
-                Db = db,
-                RecordId = ids.Count > 0 ? ids[0] : 0,
-                Ids = ids,
-                HeaderValues = firstHeader,
-                DetailRows = firstDetails,
-                ActionCode = actionConfig.Code,
-                ActionConfig = actionConfig,
-                Opinion = request.Opinion,
-                Reason = request.Reason,
-                DetailCode = request.DetailCode,
-                LineId = request.LineId,
-                Payload = request.Payload,
-                ParamSnapshot = paramSnapshot,
-                ActionResult = actionData
-            };
-            await ExecuteSideEffectsAsync(sideEffectCtx, ct);
-            pendingDiffLogs.AddRange(sideEffectCtx.PendingDiffLogs);
-
-            // Step 11：IPageAction 插件执行
-            if (pluginAction is not null)
-            {
-                var legacyCfg = new CustomActionConfig
-                {
-                    Code = actionConfig.Code,
-                    Label = actionConfig.Label,
-                    Handler = actionConfig.Handler,
-                    Standalone = actionConfig.Standalone,
-                    ConfirmText = actionConfig.ConfirmText,
-                    VisibleWhen = actionConfig.VisibleWhen
-                };
-
-                actionData = await pluginAction.ExecuteAsync(new PageActionContext
-                {
-                    PageCode = pageCode,
-                    TenantId = tenantId,
-                    UserId = userId,
-                    OperatorAccount = currentUser.Account,
-                    Config = config,
-                    ActionConfig = legacyCfg,
-                    CanonicalActionConfig = actionConfig,
-                    Ids = ids,
-                    Records = records,
-                    Payload = request.Payload,
-                    Db = db,
-                    AddDiffLog = entry => pendingDiffLogs.Add(entry)
-                }, ct);
-
-                if (systemWriter is null && config.Details.Any(d => string.Equals(d.Kind, "record", StringComparison.Ordinal)))
-                {
-                    foreach (var recId in ids)
+                    if (systemWriter is null && config.Details.Any(d => string.Equals(d.Kind, "record", StringComparison.Ordinal)))
                     {
                         await AggregateRecordSlotsAsync(config, headerSchema, recId, tenantId, userId, now);
                     }
                 }
 
-                // Step 12（自定义插件动作字段变更日志，即使无字段改变也记录流水）
-                if (changeLogRecorder is not null && records.Count > 0)
+                // Step 10：副作用处理器（流转处理器已在 ApplyStatusTransitionBatchAsync 内按单逐一执行 Step 10）
+                if (!handledFlowSideEffects)
                 {
-                    var operatorName = await changeLogRecorder.ResolveOperatorNameAsync(userId, currentUser.Account, ct);
-                    var dictLabelMaps = await changeLogRecorder.LoadDictLabelMapsAsync(config, ct);
-                    var afterRecords = await LoadRawHeadersByIdsAsync(config, ids, tenantId, userId);
-                    var afterById = afterRecords.ToDictionary(
-                        r => Convert.ToInt64(r["id"], CultureInfo.InvariantCulture));
-                    var headerFields = config.Header?.Fields ?? [];
-                    var actionChangeLogs = new List<LcChangeLog>(records.Count);
-
-                    for (var i = 0; i < records.Count; i++)
+                    var firstHeader = typedHeaders.Count > 0 ? typedHeaders[0] : new Dictionary<string, object?>(StringComparer.Ordinal);
+                    var firstDetails = typedDetailsList.Count > 0 ? typedDetailsList[0] : new Dictionary<string, List<Dictionary<string, object?>>>(StringComparer.Ordinal);
+                    var sideEffectCtx = new CommandPipelineContext
                     {
-                        var recId = Convert.ToInt64(records[i]["id"], CultureInfo.InvariantCulture);
-                        var afterTyped = afterById.TryGetValue(recId, out var afterRaw)
-                            ? ReadTypedHeaderValues(config, afterRaw)
-                            : typedHeaders[i];
-                        var diffItems = changeLogRecorder.BuildFieldChanges(
-                            headerFields, "header", typedHeaders[i], afterTyped, "Action", dictLabelMaps);
+                        CommandType = commandType,
+                        PageCode = pageCode,
+                        TenantId = tenantId,
+                        UserId = userId,
+                        OrgId = orgId,
+                        OperatorAccount = currentUser.Account ?? TransitionRuntimeExecutionScope.Current?.ActorAccount,
+                        Page = page,
+                        Config = config,
+                        Db = db,
+                        RecordId = ids.Count > 0 ? ids[0] : 0,
+                        Ids = ids,
+                        HeaderValues = firstHeader,
+                        DetailRows = firstDetails,
+                        ActionCode = actionConfig.Code,
+                        ActionConfig = actionConfig,
+                        Opinion = request.Opinion,
+                        Reason = request.Reason ?? request.OverrideReason,
+                        DetailCode = request.DetailCode,
+                        LineId = request.LineId,
+                        Payload = request.Payload,
+                        ParamSnapshot = paramSnapshot,
+                        ActionResult = actionData
+                    };
+                    await ExecuteSideEffectsAsync(sideEffectCtx, ct);
+                    pendingDiffLogs.AddRange(sideEffectCtx.PendingDiffLogs);
+                    pendingOutboxMessages.AddRange(sideEffectCtx.PendingOutboxMessages);
+                }
 
-                        actionChangeLogs.Add(BuildChangeLogEntity(
-                            page, tenantId, recId, Guid.NewGuid().ToString("N"),
-                            "header", "单头", null, actionConfig.Label, "Action",
-                            diffItems, userId, currentUser.Account ?? string.Empty, operatorName, now));
+                // Step 11：IPageAction 插件执行
+                if (pluginAction is not null)
+                {
+                    var legacyCfg = new CustomActionConfig
+                    {
+                        Code = actionConfig.Code,
+                        Label = actionConfig.Label,
+                        Handler = actionConfig.Handler,
+                        Standalone = actionConfig.Standalone,
+                        ConfirmText = actionConfig.ConfirmText,
+                        VisibleWhen = actionConfig.VisibleWhen
+                    };
+
+                    actionData = await pluginAction.ExecuteAsync(new PageActionContext
+                    {
+                        PageCode = pageCode,
+                        TenantId = tenantId,
+                        UserId = userId,
+                        OperatorAccount = currentUser.Account,
+                        Config = config,
+                        ActionConfig = legacyCfg,
+                        CanonicalActionConfig = actionConfig,
+                        Ids = ids,
+                        Records = records,
+                        Payload = request.Payload,
+                        Db = db,
+                        AddDiffLog = entry => pendingDiffLogs.Add(entry)
+                    }, ct);
+
+                    if (systemWriter is null && config.Details.Any(d => string.Equals(d.Kind, "record", StringComparison.Ordinal)))
+                    {
+                        foreach (var recId in ids)
+                        {
+                            await AggregateRecordSlotsAsync(config, headerSchema, recId, tenantId, userId, now);
+                        }
                     }
 
-                    await changeLogRecorder.RecordEntriesAsync(actionChangeLogs, ct);
+                    // Step 12（自定义插件动作字段变更日志，即使无字段改变也记录流水）
+                    if (changeLogRecorder is not null && records.Count > 0)
+                    {
+                        var operatorName = await changeLogRecorder.ResolveOperatorNameAsync(userId, currentUser.Account, ct);
+                        var dictLabelMaps = await changeLogRecorder.LoadDictLabelMapsAsync(config, ct);
+                        var afterRecords = await LoadRawHeadersByIdsAsync(config, ids, tenantId, userId);
+                        var afterById = afterRecords.ToDictionary(
+                            r => Convert.ToInt64(r["id"], CultureInfo.InvariantCulture));
+                        var headerFields = config.Header?.Fields ?? [];
+                        var actionChangeLogs = new List<LcChangeLog>(records.Count);
+
+                        for (var i = 0; i < records.Count; i++)
+                        {
+                            var recId = Convert.ToInt64(records[i]["id"], CultureInfo.InvariantCulture);
+                            var afterTyped = afterById.TryGetValue(recId, out var afterRaw)
+                                ? ReadTypedHeaderValues(config, afterRaw)
+                                : typedHeaders[i];
+                            var diffItems = changeLogRecorder.BuildFieldChanges(
+                                headerFields, "header", typedHeaders[i], afterTyped, "Action", dictLabelMaps);
+
+                            actionChangeLogs.Add(BuildChangeLogEntity(
+                                page, tenantId, recId, Guid.NewGuid().ToString("N"),
+                                "header", "单头", null, actionConfig.Label, "Action",
+                                diffItems, userId, currentUser.Account ?? string.Empty, operatorName, now));
+                        }
+
+                        await changeLogRecorder.RecordEntriesAsync(actionChangeLogs, ct);
+                    }
                 }
-            }
 
-            // Step 12：操作日志与 Outbox
-            pendingOpLogs.Add(new OpLogEntry
-            {
-                Module = $"低代码/{pageCode}",
-                Action = $"执行操作:{actionConfig.Label}({actionConfig.Code})",
-                OperatorId = userId,
-                OperatorAccount = currentUser.Account,
-                TenantId = tenantId,
-                CreatedAt = now
-            });
-
-            foreach (var rec in records)
-            {
-                var rId = Convert.ToInt64(rec["id"], CultureInfo.InvariantCulture);
-                pendingDiffLogs.Add(new DiffLogEntry
+                // Step 12：操作日志与 Outbox
+                pendingOpLogs.Add(new OpLogEntry
                 {
-                    TableName = headerSchema.PhysicalTable,
-                    PrimaryKey = rId.ToString(CultureInfo.InvariantCulture),
-                    DiffType = $"Action:{actionConfig.Code}",
-                    OperatorAccount = currentUser.Account,
-                    BeforeJson = JsonSerializer.Serialize(rec, JsonOptions),
-                    AfterJson = JsonSerializer.Serialize(new { action = actionConfig.Code, label = actionConfig.Label }, JsonOptions),
+                    Module = $"低代码/{pageCode}",
+                    Action = $"执行操作:{actionConfig.Label}({actionConfig.Code})",
                     OperatorId = userId,
+                    OperatorAccount = currentUser.Account ?? TransitionRuntimeExecutionScope.Current?.ActorAccount,
                     TenantId = tenantId,
                     CreatedAt = now
                 });
-            }
 
-            await EnqueuePendingOutboxAsync(sideEffectCtx.PendingOutboxMessages, ct);
+                foreach (var rec in records)
+                {
+                    var rId = Convert.ToInt64(rec["id"], CultureInfo.InvariantCulture);
+                    pendingDiffLogs.Add(new DiffLogEntry
+                    {
+                        TableName = headerSchema.PhysicalTable,
+                        PrimaryKey = rId.ToString(CultureInfo.InvariantCulture),
+                        DiffType = $"Action:{actionConfig.Code}",
+                        OperatorAccount = currentUser.Account,
+                        BeforeJson = JsonSerializer.Serialize(rec, JsonOptions),
+                        AfterJson = JsonSerializer.Serialize(new { action = actionConfig.Code, label = actionConfig.Label }, JsonOptions),
+                        OperatorId = userId,
+                        TenantId = tenantId,
+                        CreatedAt = now
+                    });
+                }
 
-            // Step 13：幂等快照
-            var snapshotObj = actionData ?? new { recordId = ids.Count > 0 ? ids[0].ToString(CultureInfo.InvariantCulture) : null, action = actionConfig.Code };
-            await SaveIdempotentSnapshotAsync(
-                tenantId, orgId, userId, pageCode, commandType, request.IdempotencyKey, request.BizDedupKey, snapshotObj, now, ct);
-        }, ct);
+                await EnqueuePendingOutboxAsync(pendingOutboxMessages, ct);
+
+                // Step 13：幂等快照
+                var snapshotObj = actionData ?? new { recordId = ids.Count > 0 ? ids[0].ToString(CultureInfo.InvariantCulture) : null, action = actionConfig.Code };
+                await SaveIdempotentSnapshotAsync(
+                    tenantId, orgId, userId, pageCode, commandType, request.IdempotencyKey, request.BizDedupKey, snapshotObj, now, ct);
+            }, ct);
+        }
+        finally
+        {
+            scopeHandle?.Dispose();
+        }
 
         FlushQueuedLogs(false, null, pendingDiffLogs, pendingOpLogs);
 
@@ -1756,6 +1856,8 @@ public sealed class LowCodeCommandPipeline(
         int toStatus,
         string handler,
         string actionLabel,
+        string commandType,
+        PageActionConfig? actionConfig,
         string? opinion,
         IParamSnapshot paramSnapshot,
         long tenantId,
@@ -1763,6 +1865,7 @@ public sealed class LowCodeCommandPipeline(
         long orgId,
         List<DiffLogEntry> pendingDiffLogs,
         List<OpLogEntry> pendingOpLogs,
+        List<OutboxEnqueueItem> pendingOutboxMessages,
         CancellationToken ct)
     {
         var pageCode = page.Code;
@@ -1776,9 +1879,15 @@ public sealed class LowCodeCommandPipeline(
             throw new BizException(handler == "builtin.flow.close" ? "关闭单据必须填写关闭原因" : "重新打开单据必须填写原因", 400, 400);
         }
 
-        if (handler is "builtin.flow.unconfirm" or "builtin.flow.unaudit")
+        if (handler is "builtin.flow.unconfirm" or "builtin.flow.unaudit" or "builtin.flow.reject")
         {
-            var actionText = handler == "builtin.flow.unconfirm" ? "取消确认" : "反审核";
+            var actionText = handler switch
+            {
+                "builtin.flow.unconfirm" => "取消确认",
+                "builtin.flow.unaudit" => "反审核",
+                "builtin.flow.reject" => "驳回",
+                _ => "退回"
+            };
             await EnsureNoActiveDownstreamLinksAsync(pageCode, ids, tenantId, actionText, ct);
         }
 
@@ -1895,6 +2004,47 @@ public sealed class LowCodeCommandPipeline(
                 At = now
             }).ToList();
             await db.Insertable(opinions).ExecuteCommandAsync(ct);
+        }
+
+        // Step 10：流转副作用处理器（无源终审权校验、正向回写、反向冲回、自动关闭/重开、自动推单入队）
+        var resolvedActionConfig = actionConfig ?? new PageActionConfig
+        {
+            Code = handler,
+            Label = actionLabel,
+            Handler = handler
+        };
+        foreach (var rec in records)
+        {
+            var recId = Convert.ToInt64(rec["id"], CultureInfo.InvariantCulture);
+            var typedH = ReadTypedHeaderValues(config, rec);
+            var typedD = await LoadTypedDetailsAsync(config, recId, tenantId);
+            var sideEffectCtx = new CommandPipelineContext
+            {
+                CommandType = commandType,
+                PageCode = pageCode,
+                TenantId = tenantId,
+                UserId = userId,
+                OrgId = orgId,
+                OperatorAccount = currentUser.Account ?? TransitionRuntimeExecutionScope.Current?.ActorAccount,
+                Page = page,
+                Config = config,
+                Db = db,
+                RecordId = recId,
+                Ids = [recId],
+                HeaderValues = typedH,
+                BeforeHeaderRow = rec,
+                DetailRows = typedD,
+                ActionCode = resolvedActionConfig.Code,
+                ActionConfig = resolvedActionConfig,
+                FromStatus = (DocStatus)fromStatus,
+                ToStatus = (DocStatus)toStatus,
+                Opinion = opinion,
+                Reason = opinion,
+                ParamSnapshot = paramSnapshot
+            };
+            await ExecuteSideEffectsAsync(sideEffectCtx, ct);
+            pendingDiffLogs.AddRange(sideEffectCtx.PendingDiffLogs);
+            pendingOutboxMessages.AddRange(sideEffectCtx.PendingOutboxMessages);
         }
 
         // Step 11：AfterStatusAsync
@@ -2751,16 +2901,15 @@ public sealed class LowCodeCommandPipeline(
         if (ids.Count == 0)
             return;
 
-        var downstreamIds = await db.Queryable<LcDocLink>()
-            .Where(l => l.TenantId == tenantId && !l.IsDeleted && l.IsActive
+        var links = await db.Queryable<LcDocLink>()
+            .Where(l => l.TenantId == tenantId && !l.IsDeleted && l.IsActive && !l.IsSuperseded
                      && l.FromPage == pageCode && ids.Contains(l.FromId))
-            .Select(l => l.ToId)
-            .Distinct()
             .ToListAsync(ct);
 
-        if (downstreamIds.Count > 0)
+        var distinctCount = links.Select(l => (l.ToPage.ToLowerInvariant(), l.ToId)).Distinct().Count();
+        if (distinctCount > 0)
         {
-            throw new BizException($"单据已被 {downstreamIds.Count} 张下游单据引用，不允许{actionName}", 422, 422);
+            throw new BizException($"已被 {distinctCount} 张下游单据引用，请先处理或删除下游单据", 422, 422);
         }
     }
 
@@ -3636,16 +3785,34 @@ public sealed class LowCodeCommandPipeline(
 
     private async Task<(long UserId, long TenantId, long OrgId, IReadOnlyDictionary<string, object?> UserContext)> RequireAuthContextAsync(CancellationToken ct)
     {
-        if (!currentUser.IsAuthenticated || !currentUser.UserId.HasValue)
-            throw new BizException("未认证或登录状态无效", 401, 401);
+        var transitionState = TransitionRuntimeExecutionScope.Current;
+        long userId;
+        long tenantId;
+        string userName;
+        long orgId;
 
-        var userId = currentUser.UserId.Value;
-        var tenantId = currentTenant.TenantId ?? currentUser.TenantId ?? 0;
+        if (currentUser.IsAuthenticated && currentUser.UserId.HasValue)
+        {
+            userId = currentUser.UserId.Value;
+            tenantId = currentTenant.TenantId ?? currentUser.TenantId ?? 0;
+            userName = currentUser.Account ?? string.Empty;
+            orgId = currentUser.OrgId ?? 0;
+        }
+        else if (transitionState is { ActorUserId: > 0 })
+        {
+            userId = transitionState.ActorUserId.Value;
+            tenantId = transitionState.ActorTenantId ?? currentTenant.TenantId ?? 0;
+            userName = transitionState.ActorAccount ?? "system";
+            orgId = 0;
+        }
+        else
+        {
+            throw new BizException("未认证或登录状态无效", 401, 401);
+        }
+
         if (tenantId <= 0)
             throw new BizException("租户上下文缺失", 400, 400);
 
-        string userName = currentUser.Account ?? string.Empty;
-        long orgId = currentUser.OrgId ?? 0;
         using (db.WithoutTenantFilter())
         using (db.WithoutDataScopeFilter())
         {
@@ -3664,7 +3831,7 @@ public sealed class LowCodeCommandPipeline(
         var userCtx = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["id"] = userId,
-            ["account"] = currentUser.Account ?? string.Empty,
+            ["account"] = currentUser.Account ?? transitionState?.ActorAccount ?? string.Empty,
             ["name"] = userName,
             ["orgId"] = orgId,
             ["tenantId"] = tenantId
@@ -3675,7 +3842,7 @@ public sealed class LowCodeCommandPipeline(
 
     private async Task EnsureActionPermissionAsync(long userId, long tenantId, string pageCode, string action, CancellationToken ct)
     {
-        if (currentUser.IsSuperAdmin || currentUser.IsTenantAdmin)
+        if (currentUser.IsSuperAdmin || currentUser.IsTenantAdmin || TransitionRuntimeExecutionScope.Current?.SkipPermissionCheck == true)
             return;
 
         var perms = await permissionProvider.GetPermissionsAsync(userId, tenantId, ct);

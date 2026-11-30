@@ -6,6 +6,7 @@ using Admin.Server.Features.LowCode.Rules;
 using Admin.Server.Features.LowCode.Runtime;
 using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.LowCode.Transitions;
+using Admin.Server.Features.System.Outbox;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using SqlSugar;
@@ -61,6 +62,15 @@ public static class LowCodeServiceExtensions
         services.TryAddScoped<ITransitionConfigService, TransitionConfigService>();
         services.TryAddScoped<ITransitionQuantityEngine, TransitionQuantityEngine>();
         services.TryAddScoped<ISceneDefaultResolver, DefaultSceneDefaultResolver>();
+        services.TryAddScoped<ITransitionExecutionService, TransitionExecutionService>();
+        services.AddScoped<ICommandSideEffectHandler, TransitionSideEffectHandler>();
+        services.TryAddScoped<TransitionAutoPushOutboxHandler>();
+        services.AddScoped<IOutboxHandler>(sp => sp.GetRequiredService<TransitionAutoPushOutboxHandler>());
+        services.TryAddScoped<ITransitionPushRetryHandler>(sp => sp.GetRequiredService<TransitionAutoPushOutboxHandler>());
+        services.TryAddScoped<TransitionScheduleScanService>();
+        services.TryAddScoped<ITransitionScheduleTrigger>(sp => sp.GetRequiredService<TransitionScheduleScanService>());
+        services.AddSingleton<TransitionScheduleScanJob>();
+        services.AddHostedService(sp => sp.GetRequiredService<TransitionScheduleScanJob>());
 
         return services;
     }

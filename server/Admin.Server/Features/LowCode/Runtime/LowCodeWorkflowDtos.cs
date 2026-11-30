@@ -48,6 +48,12 @@ public sealed class RuntimeStatusChangeRequest
     /// <summary>流转/操作原因（<see cref="Opinion"/> 的别名）。</summary>
     public string? Reason { get; set; }
 
+    /// <summary>超额放行原因（规则开启 <c>overrideWithReason</c> 时使用）。</summary>
+    public string? OverrideReason { get; set; }
+
+    /// <summary>级联流转深度（默认 1）。</summary>
+    public int? Depth { get; set; }
+
     /// <summary>已确认放行的 warn 级校验规则 ID 列表。</summary>
     public List<string>? AcknowledgedWarnings { get; set; }
 }
@@ -71,6 +77,12 @@ public sealed class RuntimeActionExecuteRequest
 
     /// <summary>挂起/撤回等操作原因。</summary>
     public string? Reason { get; set; }
+
+    /// <summary>超额放行原因（下推超额且规则开启 <c>overrideWithReason</c> 时使用）。</summary>
+    public string? OverrideReason { get; set; }
+
+    /// <summary>级联流转深度（默认 1）。</summary>
+    public int? Depth { get; set; }
 
     /// <summary>解挂处理说明（<c>builtin.release</c> 必填）。</summary>
     public string? ResultNote { get; set; }
@@ -107,6 +119,12 @@ public sealed class RuntimeCustomActionRequest
 
     /// <summary>挂起/撤回等操作原因。</summary>
     public string? Reason { get; set; }
+
+    /// <summary>超额放行原因（下推超额且规则开启 <c>overrideWithReason</c> 时使用）。</summary>
+    public string? OverrideReason { get; set; }
+
+    /// <summary>级联流转深度（默认 1）。</summary>
+    public int? Depth { get; set; }
 
     /// <summary>解挂处理说明（<c>builtin.release</c> 必填）。</summary>
     public string? ResultNote { get; set; }
