@@ -25,9 +25,13 @@ import type {
   RuntimeRecord,
 } from '../api';
 import type {
+  PullCandidateItemDto,
   RuntimeActionExecuteRequest,
   SourceLineLinkInput,
   SourceLinkInput,
+  TransitionConvertResponse,
+  TransitionRuleConfig,
+  TransitionRuleDto,
 } from './runtimeApi';
 
 export interface ResolvedRuntimeRoute {
@@ -378,6 +382,8 @@ export function prepareRecordState(
 export interface BuildSubmitPayloadOptions {
   acknowledgedWarnings?: string[];
   sourceLink?: SourceLinkInput | null;
+  overrideReason?: string | null;
+  writebackProtectedPaths?: ReadonlySet<string>;
 }
 
 /** 构造提交到后端的请求体，并返回非空明细行到 UI 行索引的映射（供 400 错误精准定位） */
@@ -396,6 +402,7 @@ export function buildSubmitPayloadWithMeta(
   const payload: Record<string, unknown> = {};
   const detailRowIndexMap: Record<string, number[]> = {};
   const computeTargetsMap = getDetailComputeTargetFields(config);
+  const protectedPaths = options?.writebackProtectedPaths;
 
   if (!isNew && rowVersion !== undefined) {
     payload.version = rowVersion;
@@ -410,9 +417,17 @@ export function buildSubmitPayloadWithMeta(
     payload.sourceLink = options.sourceLink;
   }
 
+  if (options?.overrideReason && options.overrideReason.trim()) {
+    payload.overrideReason = options.overrideReason.trim();
+  }
+
   for (const field of config.header.fields) {
     const perm = getHeaderFieldPermission(field.code, fieldPermissions);
-    if (perm === 'Hidden' || perm === 'ReadOnly') {
+    if (
+      perm === 'Hidden' ||
+      perm === 'ReadOnly' ||
+      isHeaderFieldWritebackProtected(field, protectedPaths)
+    ) {
       continue;
     }
     if (field.control === 'serial' && isNew) {
@@ -450,7 +465,11 @@ export function buildSubmitPayloadWithMeta(
           col.code,
           fieldPermissions,
         );
-        if (colPerm === 'Hidden' || colPerm === 'ReadOnly') {
+        if (
+          colPerm === 'Hidden' ||
+          colPerm === 'ReadOnly' ||
+          isDetailFieldWritebackProtected(detail.code, col, protectedPaths)
+        ) {
           continue;
         }
         if (col.control === 'serial' && !nextRow.id) {
@@ -594,6 +613,7 @@ export interface ExtractedSubmitError {
   errors?: ValidationErrorItem[];
   requireWarningAck?: boolean;
   warnings?: RuleWarningAckItem[];
+  requiresOverrideReason?: boolean;
 }
 
 function readNestedErrors(raw: unknown): ValidationErrorItem[] | undefined {
@@ -639,7 +659,24 @@ function readWarningAckPayload(raw: unknown): {
   return null;
 }
 
-/** 提取接口提交错误详情（兼容 400 errors[] 与 422 requireWarningAck） */
+function isOverrideReasonMessage(message: string, raw?: unknown): boolean {
+  if (raw && typeof raw === 'object') {
+    const rec = raw as Record<string, unknown>;
+    const dataRec =
+      rec.data && typeof rec.data === 'object'
+        ? (rec.data as Record<string, unknown>)
+        : null;
+    if (
+      rec.requiresOverrideReason === true ||
+      dataRec?.requiresOverrideReason === true
+    ) {
+      return true;
+    }
+  }
+  return /超额放行请填写原因|超额放行.*原因|overrideReason/i.test(message);
+}
+
+/** 提取接口提交错误详情（兼容 400 errors[]、422 requireWarningAck 与超额放行原因提示） */
 export function extractSubmitError(error: unknown): ExtractedSubmitError {
   if (error instanceof ApiClientError) {
     const errors = error.errors ?? readNestedErrors(error.raw);
@@ -647,8 +684,13 @@ export function extractSubmitError(error: unknown): ExtractedSubmitError {
       error.httpStatus === 422 || error.code === 422
         ? readWarningAckPayload(error.raw)
         : null;
+    const message = error.message || '保存失败';
+    const requiresOverrideReason =
+      (error.httpStatus === 422 || error.code === 422 || !error.httpStatus) &&
+      !warningAck &&
+      isOverrideReasonMessage(message, error.raw);
     return {
-      message: error.message || '保存失败',
+      message,
       httpStatus: error.httpStatus ?? error.code,
       errors,
       ...(warningAck
@@ -657,6 +699,7 @@ export function extractSubmitError(error: unknown): ExtractedSubmitError {
             warnings: warningAck.warnings,
           }
         : {}),
+      ...(requiresOverrideReason ? { requiresOverrideReason: true } : {}),
     };
   }
   if (error && typeof error === 'object') {
@@ -675,6 +718,8 @@ export function extractSubmitError(error: unknown): ExtractedSubmitError {
       typeof rec.message === 'string' && rec.message.trim()
         ? rec.message
         : '保存失败';
+    const requiresOverrideReason =
+      !warningAck && isOverrideReasonMessage(message, rec);
     return {
       message,
       httpStatus,
@@ -685,6 +730,7 @@ export function extractSubmitError(error: unknown): ExtractedSubmitError {
             warnings: warningAck.warnings,
           }
         : {}),
+      ...(requiresOverrideReason ? { requiresOverrideReason: true } : {}),
     };
   }
   return { message: '保存失败' };
@@ -860,12 +906,30 @@ export function getDocStatusMeta(status: unknown): {
   }
 }
 
-/** 解析单据执行进度展示标签与样式变体（0 未执行 / 1 部分执行 / 2 已执行） */
-export function getProgressMeta(progress: unknown): {
-  value: number;
+/** 判断计划数量是否为空或小于等于 0 */
+export function isInvalidPlanQty(planQty: unknown): boolean {
+  if (planQty === null || planQty === undefined || planQty === '') {
+    return true;
+  }
+  const num = Number(planQty);
+  return !Number.isFinite(num) || num <= 0;
+}
+
+export interface ProgressMetaResult {
+  value: number | null;
   label: string;
   variant: 'secondary' | 'warning' | 'success';
-} {
+  isEmptyPlan?: boolean;
+}
+
+/** 解析单据执行进度展示标签与样式变体（计划为空或 <= 0 显示 "—"，其余 0 未执行 / 1 部分执行 / 2 已执行） */
+export function getProgressMeta(
+  progress: unknown,
+  planQty?: unknown,
+): ProgressMetaResult {
+  if (arguments.length >= 2 && isInvalidPlanQty(planQty)) {
+    return { value: null, label: '—', variant: 'secondary', isEmptyPlan: true };
+  }
   const num = Number(progress ?? 0);
   switch (num) {
     case 1:
@@ -876,6 +940,96 @@ export function getProgressMeta(progress: unknown): {
     default:
       return { value: 0, label: '未执行', variant: 'secondary' };
   }
+}
+
+/** 解析明细行执行进度（若存在 slot === 'plan' 且计划数量为空或 <= 0 则显示 "—"） */
+export function resolveDetailRowProgressMeta(
+  row: RuntimeRecord,
+  detail: DetailTable,
+): ProgressMetaResult {
+  const planFields = detail.fields.filter((f) => f.slot === 'plan');
+  if (planFields.length > 0) {
+    const totalPlan = planFields.reduce((sum, f) => {
+      const val = Number(row[f.code]);
+      return Number.isFinite(val) ? sum + val : sum;
+    }, 0);
+    if (totalPlan <= 0) {
+      return { value: null, label: '—', variant: 'secondary', isEmptyPlan: true };
+    }
+  } else if ('plan' in row && isInvalidPlanQty(row.plan)) {
+    return { value: null, label: '—', variant: 'secondary', isEmptyPlan: true };
+  }
+  return getProgressMeta(row.progress ?? 0);
+}
+
+/** 解析单据整单执行进度（结合单头/明细 slot === 'plan' 判空与 <= 0 显示 "—"） */
+export function resolveRecordProgressMeta(
+  record: RuntimeRecord | undefined | null,
+  config?: PageConfig | null,
+  detailsMap?: Record<string, RuntimeRecord[]>,
+): ProgressMetaResult {
+  if (!record) {
+    return getProgressMeta(0);
+  }
+  const headerPlanFields =
+    config?.header.fields.filter((f) => f.slot === 'plan') ?? [];
+  if (headerPlanFields.length > 0) {
+    const totalHeaderPlan = headerPlanFields.reduce((sum, f) => {
+      const val = Number(record[f.code]);
+      return Number.isFinite(val) ? sum + val : sum;
+    }, 0);
+    if (totalHeaderPlan <= 0) {
+      return { value: null, label: '—', variant: 'secondary', isEmptyPlan: true };
+    }
+  }
+
+  const editDetailsWithPlan = (config?.details ?? []).filter(
+    (d) =>
+      d.kind !== 'record' && d.fields.some((f) => f.slot === 'plan'),
+  );
+  if (editDetailsWithPlan.length > 0) {
+    let checkedAnyRows = false;
+    let totalDetailPlan = 0;
+    for (const d of editDetailsWithPlan) {
+      const rows =
+        detailsMap?.[d.code] ??
+        (Array.isArray(record[d.code])
+          ? (record[d.code] as RuntimeRecord[])
+          : null);
+      if (rows) {
+        checkedAnyRows = true;
+        const planFields = d.fields.filter((f) => f.slot === 'plan');
+        for (const r of rows) {
+          for (const pf of planFields) {
+            const val = Number(r[pf.code]);
+            if (Number.isFinite(val)) {
+              totalDetailPlan += val;
+            }
+          }
+        }
+      }
+    }
+    if (checkedAnyRows && totalDetailPlan <= 0) {
+      return { value: null, label: '—', variant: 'secondary', isEmptyPlan: true };
+    }
+  }
+
+  if (
+    headerPlanFields.length === 0 &&
+    ('plan' in record || 'planQty' in record || 'plan_qty' in record)
+  ) {
+    const explicitPlan =
+      'plan' in record
+        ? record.plan
+        : 'planQty' in record
+          ? record.planQty
+          : record.plan_qty;
+    if (isInvalidPlanQty(explicitPlan)) {
+      return { value: null, label: '—', variant: 'secondary', isEmptyPlan: true };
+    }
+  }
+
+  return getProgressMeta(record.progress ?? 0);
 }
 
 export type BadgeVariantType =
@@ -1689,4 +1843,375 @@ export function resolveActionPromptSpec(
     default:
       return null;
   }
+}
+
+/** 安全解析流转规则 DTO 的配置对象 */
+export function parseTransitionRuleConfig(
+  dto: TransitionRuleDto,
+): TransitionRuleConfig | null {
+  if (dto.config && typeof dto.config === 'object') {
+    return {
+      ...dto.config,
+      enabled: dto.enabled !== false && dto.config.enabled !== false,
+    };
+  }
+  if (dto.configJson && dto.configJson.trim()) {
+    try {
+      const parsed = JSON.parse(dto.configJson) as TransitionRuleConfig;
+      if (parsed && typeof parsed === 'object') {
+        return {
+          ...parsed,
+          enabled: dto.enabled !== false && parsed.enabled !== false,
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** 从页面流转规则列表中筛选目标为当前页面的启用 manualPull 规则 */
+export function extractManualPullRules(
+  rules: readonly TransitionRuleDto[] | undefined,
+  targetPageCode: string,
+): TransitionRuleConfig[] {
+  if (!rules || !targetPageCode) {
+    return [];
+  }
+  const lowerTarget = targetPageCode.trim().toLowerCase();
+  const result: TransitionRuleConfig[] = [];
+  for (const dto of rules) {
+    const cfg = parseTransitionRuleConfig(dto);
+    if (!cfg || !cfg.enabled) {
+      continue;
+    }
+    const cfgTarget = cfg.target?.page?.trim().toLowerCase();
+    const triggerMode = cfg.trigger?.mode?.trim();
+    if (cfgTarget === lowerTarget && triggerMode === 'manualPull') {
+      result.push(cfg);
+    }
+  }
+  return result;
+}
+
+/** 收集流转回写声明为唯一写入方的字段路径（小写 key：header.{field} / details.{detail}.{field}） */
+export function collectWritebackProtectedPaths(
+  rules: readonly TransitionRuleDto[] | undefined,
+  pageCode: string,
+): Set<string> {
+  const protectedPaths = new Set<string>();
+  if (!rules || !pageCode) {
+    return protectedPaths;
+  }
+  const lowerPage = pageCode.trim().toLowerCase();
+  for (const dto of rules) {
+    const cfg = parseTransitionRuleConfig(dto);
+    if (!cfg || !cfg.enabled) {
+      continue;
+    }
+    for (const wb of cfg.writebacks ?? []) {
+      if (wb.page?.trim().toLowerCase() !== lowerPage) {
+        continue;
+      }
+      const detail = wb.detail?.trim().toLowerCase();
+      const field = wb.field?.trim().toLowerCase();
+      if (!field) {
+        continue;
+      }
+      if (detail === 'header') {
+        protectedPaths.add(`header.${field}`);
+      } else if (detail) {
+        protectedPaths.add(`details.${detail}.${field}`);
+      }
+    }
+  }
+  return protectedPaths;
+}
+
+/** 判断单头字段是否受流转唯一写入方回写保护 */
+export function isHeaderFieldWritebackProtected(
+  field: Field,
+  protectedPaths?: ReadonlySet<string>,
+): boolean {
+  if (!protectedPaths || protectedPaths.size === 0) {
+    return false;
+  }
+  if (protectedPaths.has(`header.${field.code.toLowerCase()}`)) {
+    return true;
+  }
+  if (
+    field.slot &&
+    protectedPaths.has(`header.${field.slot.toLowerCase()}`)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** 判断明细字段是否受流转唯一写入方回写保护 */
+export function isDetailFieldWritebackProtected(
+  detailCode: string,
+  field: Field,
+  protectedPaths?: ReadonlySet<string>,
+): boolean {
+  if (!protectedPaths || protectedPaths.size === 0) {
+    return false;
+  }
+  const dLower = detailCode.toLowerCase();
+  if (protectedPaths.has(`details.${dLower}.${field.code.toLowerCase()}`)) {
+    return true;
+  }
+  if (
+    field.slot &&
+    protectedPaths.has(`details.${dLower}.${field.slot.toLowerCase()}`)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** 读取候选来源行的剩余可用数量（兼容 effectiveRemaining 与 remainingQty） */
+export function getCandidateRemainingQty(item: PullCandidateItemDto): number {
+  const raw =
+    item.effectiveRemaining ?? item.remainingQty ?? item.baseRemaining ?? 0;
+  const num = Number(raw);
+  return Number.isFinite(num) ? Math.max(0, num) : 0;
+}
+
+/** 推导候选来源行的总计划数量与已用数量 */
+export function getCandidatePlanAndUsed(
+  item: PullCandidateItemDto,
+  rule?: TransitionRuleConfig | null,
+): { planQty: number | null; usedQty: number | null; remainingQty: number } {
+  const remainingQty = getCandidateRemainingQty(item);
+  const line = item.sourceLine ?? {};
+
+  let planQty: number | null = null;
+  if (rule?.remaining?.plus && rule.remaining.plus.length > 0) {
+    let sum = 0;
+    let found = false;
+    for (const term of rule.remaining.plus) {
+      if (term in line && line[term] !== null && line[term] !== undefined) {
+        const val = Number(line[term]);
+        if (Number.isFinite(val)) {
+          sum += val;
+          found = true;
+        }
+      }
+    }
+    if (found) {
+      planQty = sum;
+    }
+  }
+
+  if (planQty === null) {
+    for (const fallbackKey of ['plan_qty', 'planQty', 'qty', 'plan']) {
+      if (
+        fallbackKey in line &&
+        line[fallbackKey] !== null &&
+        line[fallbackKey] !== undefined
+      ) {
+        const val = Number(line[fallbackKey]);
+        if (Number.isFinite(val)) {
+          planQty = val;
+          break;
+        }
+      }
+    }
+  }
+
+  let usedQty: number | null = null;
+  if (planQty !== null) {
+    const baseRem = Number(item.baseRemaining ?? remainingQty);
+    usedQty = Number.isFinite(baseRem)
+      ? Math.max(0, Math.round((planQty - baseRem) * 10000) / 10000)
+      : Math.max(0, Math.round((planQty - remainingQty) * 10000) / 10000);
+  }
+
+  return { planQty, usedQty, remainingQty };
+}
+
+/** 按选择顺序依次从上到下分摊本次总数量到各选中候选行 */
+export function allocatePullQuantitiesSequentially(
+  orderedItems: readonly PullCandidateItemDto[],
+  totalQty: number,
+  getKey: (item: PullCandidateItemDto) => string,
+): {
+  allocations: Record<string, number>;
+  totalAvailable: number;
+  unallocatedQty: number;
+} {
+  let remainingToAllocate = Math.max(0, totalQty);
+  const allocations: Record<string, number> = {};
+  let totalAvailable = 0;
+
+  orderedItems.forEach((item, idx) => {
+    const available = getCandidateRemainingQty(item);
+    totalAvailable += available;
+    const take =
+      remainingToAllocate > 0
+        ? Math.min(available, remainingToAllocate)
+        : 0;
+    remainingToAllocate =
+      Math.round((remainingToAllocate - take) * 1000000) / 1000000;
+    let finalQty = take;
+    if (idx === orderedItems.length - 1 && remainingToAllocate > 0) {
+      finalQty =
+        Math.round((finalQty + remainingToAllocate) * 1000000) / 1000000;
+    }
+    allocations[getKey(item)] = finalQty;
+  });
+
+  return {
+    allocations,
+    totalAvailable,
+    unallocatedQty: remainingToAllocate,
+  };
+}
+
+/** 根据选单结果与流转规则生成目标表单预填数据及 sourceLink（action: 'pull'） */
+export function buildPullTargetPrefill(
+  rule: TransitionRuleConfig,
+  targetConfig: PageConfig,
+  selectedEntries: ReadonlyArray<{ item: PullCandidateItemDto; qty: number }>,
+  existingRowOffset = 0,
+): {
+  headerPatch: Record<string, unknown>;
+  detailsPatch: Record<string, RuntimeRecord[]>;
+  sourceLink: SourceLinkInput;
+  targetDetailCode: string;
+} {
+  const first = selectedEntries[0]?.item;
+  const headerPatch: Record<string, unknown> = first?.previewHead
+    ? { ...first.previewHead }
+    : {};
+
+  if (first && rule.fieldMap?.head) {
+    for (const [targetKey, expr] of Object.entries(rule.fieldMap.head)) {
+      if (headerPatch[targetKey] !== undefined && headerPatch[targetKey] !== null) {
+        continue;
+      }
+      const resolved = resolveFieldMapExpr(
+        expr,
+        first.sourceHeader ?? {},
+        first.sourceLine ?? {},
+      );
+      if (resolved !== undefined) {
+        headerPatch[targetKey] = resolved;
+      }
+    }
+  }
+
+  const targetDetailCode = rule.target.detail?.trim() || 'header';
+  const targetDetail = targetConfig.details.find(
+    (d) => d.code.toLowerCase() === targetDetailCode.toLowerCase(),
+  );
+  const targetSlot = rule.target.slot?.trim();
+  const targetQtyField = targetDetail?.fields.find(
+    (f) =>
+      (targetSlot && f.slot?.toLowerCase() === targetSlot.toLowerCase()) ||
+      (targetSlot && f.code.toLowerCase() === targetSlot.toLowerCase()),
+  );
+
+  const detailsPatch: Record<string, RuntimeRecord[]> = {};
+  const lineLinks: SourceLineLinkInput[] = [];
+
+  if (targetDetailCode.toLowerCase() === 'header') {
+    const totalQty = selectedEntries.reduce((s, e) => s + e.qty, 0);
+    const headerQtyField = targetConfig.header.fields.find(
+      (f) =>
+        (targetSlot && f.slot?.toLowerCase() === targetSlot.toLowerCase()) ||
+        (targetSlot && f.code.toLowerCase() === targetSlot.toLowerCase()),
+    );
+    if (headerQtyField) {
+      headerPatch[headerQtyField.code] = totalQty;
+    } else if (targetSlot) {
+      headerPatch[targetSlot] = totalQty;
+    }
+    selectedEntries.forEach((entry) => {
+      lineLinks.push({
+        fromId: String(entry.item.sourceId),
+        fromLineId:
+          entry.item.sourceLineId !== undefined &&
+          entry.item.sourceLineId !== null
+            ? String(entry.item.sourceLineId)
+            : null,
+        targetRowIndex: null,
+        qty: entry.qty,
+      });
+    });
+  } else {
+    const mappedRows: RuntimeRecord[] = selectedEntries.map((entry, idx) => {
+      const { item, qty } = entry;
+      const row: RuntimeRecord = item.previewLine ? { ...item.previewLine } : {};
+      if (rule.fieldMap?.line) {
+        for (const [targetKey, expr] of Object.entries(rule.fieldMap.line)) {
+          if (row[targetKey] !== undefined && row[targetKey] !== null) {
+            continue;
+          }
+          const resolved = resolveFieldMapExpr(
+            expr,
+            item.sourceHeader ?? {},
+            item.sourceLine ?? {},
+          );
+          if (resolved !== undefined) {
+            row[targetKey] = resolved;
+          }
+        }
+      }
+      if (targetQtyField) {
+        row[targetQtyField.code] = qty;
+      } else if (targetSlot) {
+        row[targetSlot] = qty;
+      }
+
+      lineLinks.push({
+        fromId: String(item.sourceId),
+        fromLineId:
+          item.sourceLineId !== undefined && item.sourceLineId !== null
+            ? String(item.sourceLineId)
+            : null,
+        targetRowIndex: existingRowOffset + idx,
+        qty,
+      });
+
+      return row;
+    });
+    detailsPatch[targetDetail?.code ?? targetDetailCode] = mappedRows;
+  }
+
+  const totalQty = lineLinks.reduce((s, l) => s + (l.qty ?? 0), 0);
+  const sourceLink: SourceLinkInput = {
+    fromPage: first?.sourcePage ?? '',
+    fromId: first ? String(first.sourceId) : '',
+    fromLineId: lineLinks.length === 1 ? (lineLinks[0].fromLineId ?? null) : null,
+    qty: totalQty,
+    ruleCode: rule.code,
+    action: 'pull',
+    lineLinks,
+  };
+
+  return {
+    headerPatch,
+    detailsPatch,
+    sourceLink,
+    targetDetailCode: targetDetail?.code ?? targetDetailCode,
+  };
+}
+
+/** 判断响应数据是否为服务端下推结果 TransitionConvertResponse */
+export function isConvertResponse(
+  data: unknown,
+): data is TransitionConvertResponse {
+  if (!data || typeof data !== 'object') {
+    return false;
+  }
+  const rec = data as Record<string, unknown>;
+  return (
+    typeof rec.targetPage === 'string' &&
+    rec.targetPage.trim().length > 0 &&
+    (typeof rec.targetId === 'string' || typeof rec.targetId === 'number') &&
+    String(rec.targetId).trim().length > 0
+  );
 }

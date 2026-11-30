@@ -24,6 +24,7 @@ import {
   computeDetailSummary,
   evaluateActionGate,
   getDetailFieldPermission,
+  isDetailFieldWritebackProtected,
 } from './runtimeUtils';
 
 export interface DetailTableEditorProps {
@@ -32,6 +33,7 @@ export interface DetailTableEditorProps {
   headerValues?: Record<string, unknown>;
   detailsMap?: Record<string, RuntimeRecord[]>;
   fieldPermissions?: Record<string, FieldPermissionMode>;
+  writebackProtectedPaths?: ReadonlySet<string>;
   readOnly?: boolean;
   cellErrors?: Record<string, string>;
   onClearCellError?: (rowIndex: number, fieldCode: string) => void;
@@ -49,6 +51,7 @@ export function DetailTableEditor({
   headerValues,
   detailsMap,
   fieldPermissions,
+  writebackProtectedPaths,
   readOnly = false,
   cellErrors,
   onClearCellError,
@@ -145,6 +148,12 @@ export function DetailTableEditor({
         const cellReadOnly =
           effectiveReadOnly ||
           perm === 'ReadOnly' ||
+          Boolean(col.form?.readonly) ||
+          isDetailFieldWritebackProtected(
+            detail.code,
+            col,
+            writebackProtectedPaths,
+          ) ||
           evaluateCondition(col.form?.readonlyWhen, rowEvalData);
         return (
           <FieldControl

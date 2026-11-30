@@ -5,6 +5,8 @@ import {
   AlertCircle,
   ArrowLeft,
   Clock,
+  FilePlus2,
+  GitBranch,
   History,
   Loader2,
   Lock,
@@ -13,6 +15,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuth } from '@/components/Auth';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -48,19 +51,27 @@ import {
   type RuntimeRecord,
 } from '../api';
 import { DetailTableEditor } from './DetailTableEditor';
+import { DocTraceDrawer } from './DocTraceDrawer';
 import { FieldControl } from './FieldControl';
+import {
+  PullCandidatesDialog,
+  type PullCandidatesConfirmPayload,
+} from './PullCandidatesDialog';
 import { RecordChangeLogDrawer } from './RecordChangeLogDrawer';
 import {
   ActionButtonWithTooltip,
   ActionInputDialog,
   AuditStatusDropdownButton,
+  OverrideReasonDialog,
   PrintDropdownButton,
   WarningAckDialog,
 } from './RuntimeActionMenus';
 import {
+  convertDocument,
   createRecordWithPipeline,
   deleteRecordsWithPipeline,
   executeSingleAction,
+  getPageTransitions,
   updateRecordWithPipeline,
   type RuntimeActionExecuteRequest,
   type SourceLinkInput,
@@ -70,17 +81,22 @@ import {
   applySourceFill,
   buildOpenPagePrefill,
   buildSubmitPayloadWithMeta,
+  collectWritebackProtectedPaths,
   evaluateActionGate,
+  extractManualPullRules,
   extractSubmitError,
   getDocStatusMeta,
   getHeaderFieldPermission,
-  getProgressMeta,
   getRecordDocStatus,
   getStatusFieldBadgeProps,
+  isBlankDetailRow,
+  isConvertResponse,
+  isHeaderFieldWritebackProtected,
   isRecordAuditLocked,
   mapValidationErrors,
   prepareRecordState,
   resolveActionPromptSpec,
+  resolveRecordProgressMeta,
   stripBlankDetailRows,
 } from './runtimeUtils';
 
@@ -145,7 +161,25 @@ type PendingWarningRetry =
       acknowledged: string[];
     };
 
-/** 运行时详情编辑视图（支持抽屉/标签页双模式、13步管线、§7.10 错误定位、warn二次确认、三道判断与 openPage 下推） */
+type PendingOverrideRetry =
+  | {
+      kind: 'save';
+      message: string;
+      acknowledgedWarnings?: string[];
+    }
+  | {
+      kind: 'action';
+      action: PageAction;
+      request: RuntimeActionExecuteRequest;
+      message: string;
+    }
+  | {
+      kind: 'convert';
+      action: PageAction;
+      message: string;
+    };
+
+/** 运行时详情编辑视图（支持抽屉/标签页双模式、13步管线、§7.10 错误定位、warn二次确认、三道判断与选单/下推/追溯） */
 export function RuntimeDetailView({
   open,
   mode,
@@ -161,6 +195,7 @@ export function RuntimeDetailView({
   onClose,
   onSaved,
 }: RuntimeDetailViewProps) {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { hasPermission, isSuperAdmin } = useAuth();
   const isNew = !recordId;
@@ -177,6 +212,12 @@ export function RuntimeDetailView({
     header: Record<string, unknown>;
     details: Record<string, RuntimeRecord[]>;
   } | null>(null);
+  const [pulledSourceState, setPulledSourceState] = useState<{
+    key: string;
+    sourceLink: SourceLinkInput;
+  } | null>(null);
+  const [pullDialogOpen, setPullDialogOpen] = useState(false);
+  const [traceDrawerOpen, setTraceDrawerOpen] = useState(false);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [changeLogOpen, setChangeLogOpen] = useState(false);
@@ -193,6 +234,8 @@ export function RuntimeDetailView({
 
   const [pendingWarningRetry, setPendingWarningRetry] =
     useState<PendingWarningRetry | null>(null);
+  const [pendingOverrideRetry, setPendingOverrideRetry] =
+    useState<PendingOverrideRetry | null>(null);
   const [pendingConfirmAction, setPendingConfirmAction] =
     useState<PageAction | null>(null);
   const [pendingInputAction, setPendingInputAction] = useState<{
@@ -225,6 +268,28 @@ export function RuntimeDetailView({
     enabled: open && Boolean(code) && Boolean(recordId),
     staleTime: 0,
   });
+
+  const transitionsQuery = useQuery({
+    queryKey: ['lowcode-runtime', 'transitions', code],
+    queryFn: async () => {
+      try {
+        return await getPageTransitions(code);
+      } catch {
+        return [];
+      }
+    },
+    enabled: open && Boolean(code),
+    staleTime: 30 * 1000,
+  });
+
+  const manualPullRules = useMemo(
+    () => extractManualPullRules(transitionsQuery.data, code),
+    [transitionsQuery.data, code],
+  );
+  const writebackProtectedPaths = useMemo(
+    () => collectWritebackProtectedPaths(transitionsQuery.data, code),
+    [transitionsQuery.data, code],
+  );
 
   const rawRecord = isNew ? undefined : recordQuery.data;
   const docStatus = getRecordDocStatus(rawRecord);
@@ -269,9 +334,14 @@ export function RuntimeDetailView({
   const detailsMap = activeDraft ? activeDraft.details : baseState.details;
   const rowVersion = baseState.rowVersion;
   const isDirty = activeDraft !== null;
+  const effectiveSourceLink =
+    (pulledSourceState && pulledSourceState.key === sessionKey
+      ? pulledSourceState.sourceLink
+      : null) ?? sourceLink;
 
   const statusMeta = getDocStatusMeta(docStatus);
   const isHeld = Boolean(rawRecord?.isHeld);
+  const isNoSource = !isNew && Boolean(rawRecord?.noSource);
   const holdReason =
     rawRecord && typeof rawRecord.holdReason === 'string'
       ? rawRecord.holdReason
@@ -279,8 +349,16 @@ export function RuntimeDetailView({
   const hasProgress =
     rawRecord?.progress !== undefined ||
     Boolean(config.basic.progress) ||
-    config.details.some((d) => d.kind === 'record');
-  const progressMeta = getProgressMeta(rawRecord?.progress ?? 0);
+    config.details.some((d) => d.kind === 'record') ||
+    config.header.fields.some((f) => f.slot === 'plan') ||
+    config.details.some((d) => d.fields.some((f) => f.slot === 'plan'));
+  const progressMeta = resolveRecordProgressMeta(
+    isNew
+      ? headerValues
+      : { ...rawRecord, ...headerValues },
+    config,
+    detailsMap,
+  );
   const updatedByName =
     rawRecord && typeof rawRecord.updatedByName === 'string'
       ? rawRecord.updatedByName
@@ -305,7 +383,10 @@ export function RuntimeDetailView({
   };
 
   const saveMutation = useMutation({
-    mutationFn: async (opts?: { acknowledgedWarnings?: string[] }) => {
+    mutationFn: async (opts?: {
+      acknowledgedWarnings?: string[];
+      overrideReason?: string;
+    }) => {
       const { payload, detailRowIndexMap } = buildSubmitPayloadWithMeta(
         config,
         headerValues,
@@ -315,7 +396,9 @@ export function RuntimeDetailView({
         rowVersion,
         {
           acknowledgedWarnings: opts?.acknowledgedWarnings,
-          sourceLink,
+          sourceLink: effectiveSourceLink,
+          overrideReason: opts?.overrideReason,
+          writebackProtectedPaths,
         },
       );
       lastRowIndexMapRef.current = detailRowIndexMap;
@@ -328,15 +411,25 @@ export function RuntimeDetailView({
     onSuccess: async () => {
       toast.success(isNew ? '新增成功' : '保存成功');
       setDraft(null);
+      setPulledSourceState(null);
       setHeaderErrors({});
       setDetailCellErrors({});
       setSubmitError(null);
       setPendingWarningRetry(null);
+      setPendingOverrideRetry(null);
       await invalidateAllQueries();
       onSaved();
     },
     onError: (err, vars) => {
       const extracted = extractSubmitError(err);
+      if (extracted.requiresOverrideReason) {
+        setPendingOverrideRetry({
+          kind: 'save',
+          message: extracted.message,
+          acknowledgedWarnings: vars?.acknowledgedWarnings,
+        });
+        return;
+      }
       if (
         extracted.requireWarningAck &&
         extracted.warnings &&
@@ -404,6 +497,56 @@ export function RuntimeDetailView({
     },
   });
 
+  const convertMutation = useMutation({
+    mutationFn: async ({
+      action,
+      overrideReason,
+    }: {
+      action: PageAction;
+      overrideReason?: string;
+    }) => {
+      if (!recordId) return null;
+      return convertDocument(code, recordId, {
+        ...(action.transitionRule
+          ? { transitionRule: action.transitionRule }
+          : {}),
+        ...(action.targetPage ? { targetPage: action.targetPage } : {}),
+        ...(overrideReason ? { overrideReason } : {}),
+      });
+    },
+    onSuccess: async (res) => {
+      if (!res) return;
+      setPendingOverrideRetry(null);
+      const targetDisplay = res.targetDocNo || `${res.targetPage}#${res.targetId}`;
+      const splitDisplay = res.splitTargetId
+        ? `；已拆分超额单据 ${res.splitTargetDocNo || `${res.splitTargetPage ?? ''}#${res.splitTargetId}`}`
+        : '';
+      toast.success(`下推生成成功：${targetDisplay}${splitDisplay}`);
+      await invalidateAllQueries();
+      if (mode === 'drawer') {
+        onClose();
+      }
+      navigate(
+        `/lc/${encodeURIComponent(res.targetPage)}/${encodeURIComponent(String(res.targetId))}`,
+      );
+    },
+    onError: (err, vars) => {
+      const extracted = extractSubmitError(err);
+      if (extracted.requiresOverrideReason) {
+        setPendingOverrideRetry({
+          kind: 'convert',
+          action: vars.action,
+          message: extracted.message,
+        });
+        return;
+      }
+      setSubmitError({
+        title: extracted.message,
+        errors: extracted.errors ?? [],
+      });
+    },
+  });
+
   const singleActionMutation = useMutation({
     mutationFn: async ({
       action,
@@ -415,14 +558,39 @@ export function RuntimeDetailView({
       if (!recordId) return null;
       return executeSingleAction(code, recordId, action.code, request);
     },
-    onSuccess: async (_data, vars) => {
-      toast.success(`「${vars.action.label}」执行成功`);
+    onSuccess: async (data, vars) => {
       setPendingWarningRetry(null);
+      setPendingOverrideRetry(null);
       setDraft(null);
       await invalidateAllQueries();
+      if (isConvertResponse(data)) {
+        const targetDisplay =
+          data.targetDocNo || `${data.targetPage}#${data.targetId}`;
+        const splitDisplay = data.splitTargetId
+          ? `；已拆分超额单据 ${data.splitTargetDocNo || `${data.splitTargetPage ?? ''}#${data.splitTargetId}`}`
+          : '';
+        toast.success(`下推生成成功：${targetDisplay}${splitDisplay}`);
+        if (mode === 'drawer') {
+          onClose();
+        }
+        navigate(
+          `/lc/${encodeURIComponent(data.targetPage)}/${encodeURIComponent(String(data.targetId))}`,
+        );
+        return;
+      }
+      toast.success(`「${vars.action.label}」执行成功`);
     },
     onError: (err, vars) => {
       const extracted = extractSubmitError(err);
+      if (extracted.requiresOverrideReason) {
+        setPendingOverrideRetry({
+          kind: 'action',
+          action: vars.action,
+          request: vars.request,
+          message: extracted.message,
+        });
+        return;
+      }
       if (
         extracted.requireWarningAck &&
         extracted.warnings &&
@@ -506,6 +674,7 @@ export function RuntimeDetailView({
       return;
     }
     setDraft(null);
+    setPulledSourceState(null);
     setHeaderErrors({});
     setDetailCellErrors({});
     setSubmitError(null);
@@ -633,10 +802,73 @@ export function RuntimeDetailView({
     }
   };
 
+  const handlePullConfirm = (pullResult: PullCandidatesConfirmPayload) => {
+    const nextHeader = { ...headerValues, ...pullResult.headerPatch };
+    const nextDetails = { ...detailsMap };
+    let finalSourceLink = pullResult.sourceLink;
+
+    if (pullResult.targetDetailCode.toLowerCase() !== 'header') {
+      const dCode = pullResult.targetDetailCode;
+      const targetDetail = config.details.find(
+        (d) => d.code.toLowerCase() === dCode.toLowerCase(),
+      );
+      const existingRows = nextDetails[dCode] ?? [];
+      const nonBlankExisting = targetDetail
+        ? existingRows.filter((r) => !isBlankDetailRow(r, targetDetail))
+        : existingRows;
+      const pulledRows = pullResult.detailsPatch[dCode] ?? [];
+      nextDetails[dCode] = [...nonBlankExisting, ...pulledRows];
+
+      if (nonBlankExisting.length > 0) {
+        const offset = nonBlankExisting.length;
+        const shiftedLinks = (pullResult.sourceLink.lineLinks ?? []).map(
+          (ll, idx) => ({
+            ...ll,
+            targetRowIndex:
+              ll.targetRowIndex !== undefined && ll.targetRowIndex !== null
+                ? ll.targetRowIndex + offset
+                : offset + idx,
+          }),
+        );
+        const prevLinks = effectiveSourceLink?.lineLinks ?? [];
+        const mergedLinks = [...prevLinks, ...shiftedLinks];
+        finalSourceLink = {
+          ...pullResult.sourceLink,
+          qty: mergedLinks.reduce((s, l) => s + (l.qty ?? 0), 0),
+          lineLinks: mergedLinks,
+        };
+      }
+    }
+
+    const computed = applyComputeRulesSafe(config, nextHeader, nextDetails);
+    setDraft({
+      key: sessionKey,
+      header: computed.header,
+      details: computed.details,
+    });
+    setPulledSourceState({
+      key: sessionKey,
+      sourceLink: finalSourceLink,
+    });
+    toast.success(`已从「${pullResult.rule.name || pullResult.rule.code}」带入来源明细`);
+  };
+
   const triggerSingleAction = (action: PageAction) => {
     if (!recordId) return;
+    if (action.handler === 'builtin.trace') {
+      setTraceDrawerOpen(true);
+      return;
+    }
     if (action.handler === 'openPage') {
       void handleOpenPageAction(action);
+      return;
+    }
+    if (action.handler === 'convert') {
+      if (action.confirmText && action.confirmText.trim()) {
+        setPendingConfirmAction(action);
+        return;
+      }
+      void convertMutation.mutateAsync({ action });
       return;
     }
     const promptSpec = resolveActionPromptSpec(action.handler, action.label);
@@ -749,6 +981,10 @@ export function RuntimeDetailView({
     () => sortedActions.find((a) => a.handler === 'builtin.flow.unaudit'),
     [sortedActions],
   );
+  const traceActionCfg = useMemo(
+    () => sortedActions.find((a) => a.handler === 'builtin.trace'),
+    [sortedActions],
+  );
   const revokeLineActionCfg = useMemo(
     () => sortedActions.find((a) => a.handler === 'builtin.revokeLine') ?? null,
     [sortedActions],
@@ -768,6 +1004,16 @@ export function RuntimeDetailView({
       ),
     [sortedActions],
   );
+
+  const hasToolbarTraceAction = detailToolbarExtraActions.some(
+    (a) => a.handler === 'builtin.trace',
+  );
+  const showBuiltInTraceBtn =
+    !isNew &&
+    Boolean(recordId) &&
+    !hasToolbarTraceAction &&
+    (!traceActionCfg || traceActionCfg.enabled !== false) &&
+    canPerm(`lc:${code}:select`);
 
   const deleteGate = useMemo(
     () =>
@@ -856,6 +1102,9 @@ export function RuntimeDetailView({
         {hasProgress && !isNew ? (
           <Badge variant={progressMeta.variant}>{progressMeta.label}</Badge>
         ) : null}
+        {isNoSource ? (
+          <Badge variant="warning">无源</Badge>
+        ) : null}
         {isHeld ? (
           <Badge
             variant="destructive"
@@ -905,8 +1154,22 @@ export function RuntimeDetailView({
     </div>
   );
 
+  const showPullButton = manualPullRules.length > 0 && !isAuditLocked;
+
   const renderToolbarButtons = (includeSave: boolean) => (
     <div className="flex flex-wrap items-center gap-2">
+      {showPullButton ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setPullDialogOpen(true)}
+        >
+          <FilePlus2 className="h-3.5 w-3.5" />
+          选单
+        </Button>
+      ) : null}
+
       {deleteGate.visible ? (
         <ActionButtonWithTooltip
           type="button"
@@ -943,6 +1206,18 @@ export function RuntimeDetailView({
         >
           <History className="h-3.5 w-3.5" />
           变更记录
+        </Button>
+      ) : null}
+
+      {showBuiltInTraceBtn ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setTraceDrawerOpen(true)}
+        >
+          <GitBranch className="h-3.5 w-3.5" />
+          上下游追溯
         </Button>
       ) : null}
 
@@ -987,7 +1262,11 @@ export function RuntimeDetailView({
                 type="button"
                 variant={variant}
                 size="sm"
-                disabled={!gate.enabled || singleActionMutation.isPending}
+                disabled={
+                  !gate.enabled ||
+                  singleActionMutation.isPending ||
+                  convertMutation.isPending
+                }
                 disabledReason={gate.disabledReason}
                 onClick={() => triggerSingleAction(act)}
               >
@@ -1085,9 +1364,15 @@ export function RuntimeDetailView({
                       field.code,
                       fieldPermissions,
                     );
+                    const writebackProtected = isHeaderFieldWritebackProtected(
+                      field,
+                      writebackProtectedPaths,
+                    );
                     const fieldReadOnly =
                       isAuditLocked ||
                       perm === 'ReadOnly' ||
+                      Boolean(field.form?.readonly) ||
+                      writebackProtected ||
                       evaluateCondition(
                         field.form?.readonlyWhen,
                         evalContextData,
@@ -1142,8 +1427,19 @@ export function RuntimeDetailView({
           {/* 多明细表 Tabs */}
           {config.details.length > 0 ? (
             <Card>
-              <CardHeader className="pb-2">
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                 <CardTitle className="text-sm">明细数据</CardTitle>
+                {showPullButton ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setPullDialogOpen(true)}
+                  >
+                    <FilePlus2 className="h-3.5 w-3.5" />
+                    选单
+                  </Button>
+                ) : null}
               </CardHeader>
               <CardContent>
                 <Tabs defaultValue={config.details[0].code} className="w-full">
@@ -1176,6 +1472,7 @@ export function RuntimeDetailView({
                         headerValues={headerValues}
                         detailsMap={detailsMap}
                         fieldPermissions={fieldPermissions}
+                        writebackProtectedPaths={writebackProtectedPaths}
                         readOnly={isAuditLocked}
                         cellErrors={detailCellErrors[detail.code]}
                         onClearCellError={(rowIdx, fieldCode) =>
@@ -1258,11 +1555,15 @@ export function RuntimeDetailView({
         confirmText="确认执行"
         cancelText="取消"
         variant="default"
-        loading={singleActionMutation.isPending}
+        loading={singleActionMutation.isPending || convertMutation.isPending}
         onConfirm={async () => {
           if (!pendingConfirmAction) return;
           const act = pendingConfirmAction;
           setPendingConfirmAction(null);
+          if (act.handler === 'convert') {
+            await convertMutation.mutateAsync({ action: act });
+            return;
+          }
           await singleActionMutation.mutateAsync({ action: act, request: {} });
         }}
       />
@@ -1355,6 +1656,60 @@ export function RuntimeDetailView({
         pageName={pageName}
         recordId={recordId}
         onOpenChange={setChangeLogOpen}
+      />
+
+      <PullCandidatesDialog
+        open={pullDialogOpen}
+        onOpenChange={setPullDialogOpen}
+        targetPageCode={code}
+        targetConfig={config}
+        pullRules={manualPullRules}
+        canOverride={canPerm(`lc:${code}:action:override`)}
+        onConfirm={handlePullConfirm}
+      />
+
+      <DocTraceDrawer
+        open={traceDrawerOpen}
+        onOpenChange={setTraceDrawerOpen}
+        pageCode={code}
+        recordId={recordId}
+      />
+
+      <OverrideReasonDialog
+        open={Boolean(pendingOverrideRetry)}
+        onOpenChange={(next) => {
+          if (!next) setPendingOverrideRetry(null);
+        }}
+        message={pendingOverrideRetry?.message}
+        loading={
+          saveMutation.isPending ||
+          singleActionMutation.isPending ||
+          convertMutation.isPending
+        }
+        onSubmit={async (overrideReason) => {
+          if (!pendingOverrideRetry) return;
+          const retry = pendingOverrideRetry;
+          setPendingOverrideRetry(null);
+          if (retry.kind === 'save') {
+            await saveMutation.mutateAsync({
+              acknowledgedWarnings: retry.acknowledgedWarnings,
+              overrideReason,
+            });
+          } else if (retry.kind === 'convert') {
+            await convertMutation.mutateAsync({
+              action: retry.action,
+              overrideReason,
+            });
+          } else {
+            await singleActionMutation.mutateAsync({
+              action: retry.action,
+              request: {
+                ...retry.request,
+                overrideReason,
+              },
+            });
+          }
+        }}
       />
     </>
   );
