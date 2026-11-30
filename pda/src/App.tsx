@@ -1,0 +1,140 @@
+import { useEffect, type ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { usePdaAuthStore } from '@/core/pdaAuthStore';
+import { registerPdaHttpHandlers } from '@/core/pdaHttp';
+import BarcodeWorkPage from '@/pages/BarcodeWorkPage';
+import ContainerWorkPage from '@/pages/ContainerWorkPage';
+import HomePage from '@/pages/HomePage';
+import InventoryQueryPage from '@/pages/InventoryQueryPage';
+import LoginPage from '@/pages/LoginPage';
+import MoveTransferWorkPage from '@/pages/MoveTransferWorkPage';
+import OtherScrapWorkPage from '@/pages/OtherScrapWorkPage';
+import PurchaseWorkPage from '@/pages/PurchaseWorkPage';
+import SalesWorkPage from '@/pages/SalesWorkPage';
+import ScanResolvePage from '@/pages/ScanResolvePage';
+import StocktakeWorkPage from '@/pages/StocktakeWorkPage';
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: false,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
+function RequirePdaAuth({ children }: { children: ReactNode }) {
+  const accessToken = usePdaAuthStore((s) => s.accessToken);
+  if (!accessToken) {
+    return <Navigate to="/login" replace />;
+  }
+  return <>{children}</>;
+}
+
+function PdaRoutes() {
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    registerPdaHttpHandlers({
+      onLoginRedirect: () => navigate('/login', { replace: true }),
+    });
+  }, [navigate]);
+
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route
+        path="/"
+        element={
+          <RequirePdaAuth>
+            <HomePage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/scan"
+        element={
+          <RequirePdaAuth>
+            <ScanResolvePage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/purchase"
+        element={
+          <RequirePdaAuth>
+            <PurchaseWorkPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/sales"
+        element={
+          <RequirePdaAuth>
+            <SalesWorkPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/move"
+        element={
+          <RequirePdaAuth>
+            <MoveTransferWorkPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/other"
+        element={
+          <RequirePdaAuth>
+            <OtherScrapWorkPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/stocktake"
+        element={
+          <RequirePdaAuth>
+            <StocktakeWorkPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/barcode"
+        element={
+          <RequirePdaAuth>
+            <BarcodeWorkPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/container"
+        element={
+          <RequirePdaAuth>
+            <ContainerWorkPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/query/inventory"
+        element={
+          <RequirePdaAuth>
+            <InventoryQueryPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}
+
+export default function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <PdaRoutes />
+      </BrowserRouter>
+    </QueryClientProvider>
+  );
+}

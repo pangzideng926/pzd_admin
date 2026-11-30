@@ -1,0 +1,342 @@
+import { useCallback, useEffect, useState } from 'react';
+import { PdaScanBar } from '@/components/PdaScanBar';
+import { PdaScannedItemsList } from '@/components/PdaScannedItemsList';
+import { PdaShell } from '@/components/PdaShell';
+import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
+import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
+import { pdaApi } from '@/core/pdaHttp';
+import {
+  buildSubmitPayloadFromEntries,
+  getScannedContainers,
+  mergeScanResultIntoEntries,
+  type ScannedEntry,
+} from '@/core/pdaScanHelpers';
+import { usePdaScanner } from '@/core/pdaScanner';
+import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import type { PdaDocumentDetailDto, PdaTodoDocDto } from '@/core/pdaTypes';
+
+type OtherScrapMode = 'oth_in' | 'oth_out' | 'inv_scrap';
+
+export default function OtherScrapWorkPage() {
+  const [mode, setMode] = useState<OtherScrapMode>('oth_in');
+  const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
+  const [selectedApply, setSelectedApply] = useState<PdaDocumentDetailDto | null>(null);
+  const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>([]);
+  const [warehouseId, setWarehouseId] = useState<number | undefined>();
+  const [locationId, setLocationId] = useState<number | undefined>();
+  const [toWarehouseId, setToWarehouseId] = useState<number | undefined>();
+  const [toLocationId, setToLocationId] = useState<number | undefined>();
+
+  // Scrap fields
+  const [disposalMode, setDisposalMode] = useState<'scrap_out' | 'scrap_transfer_in'>('scrap_out');
+  const [scrapType, setScrapType] = useState('quality_defect');
+  const [reason, setReason] = useState('');
+
+  const submitState = usePdaSubmit({ actionLabel: '其他出入与报废提交' });
+
+  const applyDocType =
+    mode === 'oth_in' ? 'oth_in_apply' : mode === 'oth_out' ? 'oth_out_apply' : 'inv_scrap';
+
+  const loadTodos = useCallback(async (dt: string) => {
+    try {
+      const list = await pdaApi.getTodos(dt);
+      setTodos(Array.isArray(list) ? list : []);
+    } catch {
+      setTodos([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    pdaApi
+      .getTodos(applyDocType)
+      .then((list) => {
+        if (!cancelled) setTodos(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (!cancelled) setTodos([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyDocType]);
+
+  const handleModeSwitch = (nextMode: OtherScrapMode) => {
+    setMode(nextMode);
+    setSelectedApply(null);
+    setScannedEntries([]);
+  };
+
+  const handleSelectTodo = async (todo: PdaTodoDocDto) => {
+    try {
+      const detail = await pdaApi.getDocument(todo.docType || applyDocType, todo.id);
+      setSelectedApply(detail);
+      if (detail.warehouseId) setWarehouseId(detail.warehouseId);
+    } catch (err) {
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '加载单据失败');
+    }
+  };
+
+  const scanner = usePdaScanner({
+    onScan: async (value) => {
+      try {
+        const res = await pdaApi.checkScan({
+          scanValue: value,
+          sourceDocType: selectedApply?.docType,
+          sourceDocId: selectedApply?.id,
+          targetDocType: mode,
+          alreadyScannedContainers: getScannedContainers(scannedEntries),
+        });
+        const merged = mergeScanResultIntoEntries(
+          scannedEntries,
+          res,
+          selectedApply?.lines,
+        );
+        if (!merged.ok) {
+          scanner.setErrorFeedback(merged.error || '扫码校验失败');
+          return;
+        }
+        setScannedEntries(merged.entries);
+        scanner.setSuccessFeedback(`已加入 ${merged.addedCount} 条明细`, value);
+      } catch (err) {
+        scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码失败');
+      }
+    },
+  });
+
+  const handleSubmit = () => {
+    if (mode === 'inv_scrap' && selectedApply && selectedApply.docType === 'inv_scrap') {
+      void submitState.submit(async (key) => {
+        const res = await pdaApi.executeDocumentAction(
+          'inv_scrap',
+          selectedApply.id,
+          'Execute',
+          {
+            expectedVersion: selectedApply.version,
+            reason: reason || undefined,
+            payload: { disposalMode, toWarehouseId, toLocationId },
+          },
+          key,
+        );
+        void loadTodos(applyDocType);
+        return res;
+      }, `报废执行 (${selectedApply.docNo})`);
+      return;
+    }
+
+    if (scannedEntries.length === 0) {
+      scanner.setErrorFeedback('请先扫描条码或容器');
+      return;
+    }
+
+    const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
+      warehouseId,
+      locationId,
+      toWarehouseId: mode === 'inv_scrap' && disposalMode === 'scrap_transfer_in' ? toWarehouseId : undefined,
+      toLocationId: mode === 'inv_scrap' && disposalMode === 'scrap_transfer_in' ? toLocationId : undefined,
+      sourcePage: selectedApply?.docType,
+      sourceId: selectedApply?.id,
+    });
+
+    void submitState.submit(async (key) => {
+      const res = await pdaApi.submitDocument(
+        mode,
+        {
+          sourceDocType: selectedApply?.docType,
+          sourceDocId: selectedApply?.id,
+          warehouseId: warehouseId ?? selectedApply?.warehouseId,
+          toWarehouseId:
+            mode === 'inv_scrap' && disposalMode === 'scrap_transfer_in'
+              ? toWarehouseId
+              : undefined,
+          noSource: !selectedApply,
+          submitAndExecute: true,
+          remark: reason || undefined,
+          extraFields:
+            mode === 'inv_scrap'
+              ? {
+                  disposal_mode: disposalMode,
+                  scrap_type: scrapType,
+                  scrap_reason: reason || 'PDA 现场报废',
+                }
+              : { biz_reason: reason || 'PDA 现场作业' },
+          lines,
+          barcodes,
+        },
+        key,
+      );
+      setScannedEntries([]);
+      void loadTodos(applyDocType);
+      return res;
+    }, mode === 'oth_in' ? '其他入库' : mode === 'oth_out' ? '其他出库' : '报废执行');
+  };
+
+  return (
+    <PdaShell title="其他出入库与报废">
+      <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
+        {(
+          [
+            ['oth_in', '其他入库'],
+            ['oth_out', '其他出库'],
+            ['inv_scrap', '报废执行'],
+          ] as const
+        ).map(([m, label]) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => handleModeSwitch(m)}
+            className={`h-10 rounded-lg text-xs font-bold ${
+              mode === m ? 'bg-orange-600 text-white' : 'bg-slate-100 text-slate-700'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="space-y-1.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
+        <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+          <span>
+            {mode === 'inv_scrap' ? '待执行报废单（或直接扫码新建）' : '可选申请单据（可无源直接作业）'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadTodos(applyDocType)}
+            className="text-orange-700"
+          >
+            刷新
+          </button>
+        </div>
+        {todos.length > 0 ? (
+          <div className="max-h-32 space-y-1 overflow-y-auto">
+            {todos.map((doc) => (
+              <button
+                key={doc.id}
+                type="button"
+                onClick={() => void handleSelectTodo(doc)}
+                className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs ${
+                  selectedApply?.id === doc.id
+                    ? 'border-orange-600 bg-orange-50'
+                    : 'border-slate-200 bg-slate-50'
+                }`}
+              >
+                <span className="font-mono font-bold">{doc.docNo}</span>
+                <span>{selectedApply?.id === doc.id ? '已关联' : '选择'}</span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="text-xs text-slate-400">暂无待办单据，可直接扫码作业</div>
+        )}
+      </div>
+
+      <PdaScanBar
+        value={scanner.inputValue}
+        onChange={scanner.setInputValue}
+        onKeyDown={scanner.handleInputKeyDown}
+        onScanClick={scanner.submitManual}
+        inputRef={scanner.inputRef}
+        scanning={scanner.scanning}
+        feedback={scanner.feedback}
+      />
+
+      <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
+        <PdaWarehouseLocationPicker
+          warehouseId={warehouseId}
+          locationId={locationId}
+          onWarehouseChange={setWarehouseId}
+          onLocationChange={setLocationId}
+          warehouseLabel={mode === 'oth_in' ? '入库仓库' : '作业仓库'}
+          locationLabel={mode === 'oth_in' ? '入库库位' : '作业库位'}
+        />
+
+        {mode === 'inv_scrap' ? (
+          <>
+            <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setDisposalMode('scrap_out')}
+                className={`h-10 rounded-lg font-bold ${
+                  disposalMode === 'scrap_out'
+                    ? 'bg-red-600 text-white'
+                    : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                报废核销 (scrap_out)
+              </button>
+              <button
+                type="button"
+                onClick={() => setDisposalMode('scrap_transfer_in')}
+                className={`h-10 rounded-lg font-bold ${
+                  disposalMode === 'scrap_transfer_in'
+                    ? 'bg-red-600 text-white'
+                    : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                转废品仓 (transfer_in)
+              </button>
+            </div>
+
+            {disposalMode === 'scrap_transfer_in' ? (
+              <PdaWarehouseLocationPicker
+                warehouseId={toWarehouseId}
+                locationId={toLocationId}
+                onWarehouseChange={setToWarehouseId}
+                onLocationChange={setToLocationId}
+                warehouseLabel="目标废品仓"
+                locationLabel="目标废品库位"
+              />
+            ) : null}
+
+            <select
+              aria-label="报废类型"
+              value={scrapType}
+              onChange={(e) => setScrapType(e.target.value)}
+              className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium"
+            >
+              <option value="quality_defect">质量缺陷 (quality_defect)</option>
+              <option value="expired">过期报废 (expired)</option>
+              <option value="damaged">损坏 (damaged)</option>
+              <option value="obsolete">呆滞淘汰 (obsolete)</option>
+              <option value="other">其他原因 (other)</option>
+            </select>
+          </>
+        ) : null}
+
+        <input
+          type="text"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          placeholder={mode === 'inv_scrap' ? '报废原因说明' : '业务原因 / 备注'}
+          className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-xs"
+        />
+      </div>
+
+      <PdaScannedItemsList
+        entries={scannedEntries}
+        onRemove={(key) =>
+          setScannedEntries((prev) => prev.filter((item) => item.key !== key))
+        }
+      />
+
+      <PdaSubmitFooter
+        label={
+          mode === 'oth_in'
+            ? '提交其他入库'
+            : mode === 'oth_out'
+              ? '提交其他出库'
+              : '确认执行报废'
+        }
+        status={submitState.status}
+        isLocked={submitState.isLocked}
+        error={submitState.error}
+        queryMessage={submitState.queryMessage}
+        notFoundConfirmed={submitState.notFoundConfirmed}
+        confirmedFromQuery={submitState.confirmedFromQuery}
+        onSubmit={handleSubmit}
+        onQueryResult={() => void submitState.queryResult()}
+        onConfirmReset={submitState.confirmReset}
+      />
+    </PdaShell>
+  );
+}

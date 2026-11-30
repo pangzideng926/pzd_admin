@@ -1,0 +1,340 @@
+import { useEffect, useState } from 'react';
+import { PdaScanBar } from '@/components/PdaScanBar';
+import { PdaShell } from '@/components/PdaShell';
+import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
+import { pdaApi } from '@/core/pdaHttp';
+import { usePdaScanner } from '@/core/pdaScanner';
+import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import type { LookupMaterialDto } from '@/core/pdaTypes';
+
+type BarcodeTab = 'generate' | 'reprint' | 'split' | 'merge';
+
+export default function BarcodeWorkPage() {
+  const [tab, setTab] = useState<BarcodeTab>('generate');
+  const [materials, setMaterials] = useState<LookupMaterialDto[]>([]);
+
+  // Generate state
+  const [materialId, setMaterialId] = useState<number | ''>('');
+  const [kind, setKind] = useState<'unit' | 'lot'>('lot');
+  const [lotNo, setLotNo] = useState('');
+  const [totalQty, setTotalQty] = useState('10');
+  const [perPackQty, setPerPackQty] = useState('5');
+
+  // Target barcode state for reprint / split / merge
+  const [targetCode, setTargetCode] = useState('');
+  const [copies, setCopies] = useState('1');
+  const [splitQty, setSplitQty] = useState('1');
+  const [mergeCodes, setMergeCodes] = useState<string[]>([]);
+  const [remark, setRemark] = useState('');
+
+  const submitState = usePdaSubmit({ actionLabel: '条码现场作业' });
+
+  useEffect(() => {
+    pdaApi
+      .lookupMaterials()
+      .then((list) => {
+        if (Array.isArray(list)) setMaterials(list);
+      })
+      .catch(() => setMaterials([]));
+  }, []);
+
+  const scanner = usePdaScanner({
+    onScan: (value) => {
+      if (tab === 'merge') {
+        if (!targetCode) {
+          setTargetCode(value);
+          scanner.setSuccessFeedback(`已锁定主条码 ${value}`);
+          return;
+        }
+        if (value === targetCode || mergeCodes.includes(value)) {
+          scanner.setErrorFeedback(`条码「${value}」已在合并清单中`);
+          return;
+        }
+        setMergeCodes((prev) => [...prev, value]);
+        scanner.setSuccessFeedback(`已加入待合并条码 ${value}`);
+        return;
+      }
+      setTargetCode(value);
+      scanner.setSuccessFeedback(`已扫描条码 ${value}`);
+    },
+  });
+
+  const handleSubmit = () => {
+    if (tab === 'generate') {
+      if (!materialId) {
+        scanner.setErrorFeedback('请选择物料');
+        return;
+      }
+      void submitState.submit(
+        (key) =>
+          pdaApi.generateBarcodes(
+            {
+              kind,
+              materialId: Number(materialId),
+              lotNo: lotNo.trim() || undefined,
+              totalQty: Number(totalQty || 0),
+              perPackQty: perPackQty ? Number(perPackQty) : undefined,
+              remark: remark || undefined,
+            },
+            key,
+          ),
+        '现场生成条码',
+      );
+      return;
+    }
+
+    if (!targetCode.trim()) {
+      scanner.setErrorFeedback('请先扫描或输入目标条码');
+      return;
+    }
+
+    if (tab === 'reprint') {
+      void submitState.submit(
+        (key) =>
+          pdaApi.reprintBarcode(
+            targetCode.trim(),
+            { copies: Number(copies || 1), remark: remark || undefined },
+            key,
+          ),
+        `补打条码 (${targetCode.trim()})`,
+      );
+      return;
+    }
+
+    if (tab === 'split') {
+      void submitState.submit(
+        (key) =>
+          pdaApi.splitBarcode(
+            targetCode.trim(),
+            { splitQty: Number(splitQty || 0), remark: remark || undefined },
+            key,
+          ),
+        `拆分条码 (${targetCode.trim()})`,
+      );
+      return;
+    }
+
+    if (mergeCodes.length === 0) {
+      scanner.setErrorFeedback('请至少再扫描 1 个待合并源条码');
+      return;
+    }
+    void submitState.submit(
+      (key) =>
+        pdaApi.mergeBarcodes(
+          targetCode.trim(),
+          { codes: [targetCode.trim(), ...mergeCodes], remark: remark || undefined },
+          key,
+        ),
+      `合并条码 (${targetCode.trim()})`,
+    );
+  };
+
+  return (
+    <PdaShell title="条码现场作业">
+      <div className="grid grid-cols-4 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
+        {(
+          [
+            ['generate', '现场生成'],
+            ['reprint', '补打'],
+            ['split', '拆分'],
+            ['merge', '合并'],
+          ] as const
+        ).map(([t, label]) => (
+          <button
+            key={t}
+            type="button"
+            onClick={() => {
+              setTab(t);
+              scanner.clearFeedback();
+            }}
+            className={`h-10 rounded-lg text-xs font-bold ${
+              tab === t ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'generate' ? (
+        <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
+          <div>
+            <label className="mb-1 block font-semibold text-slate-600">选择物料</label>
+            <select
+              aria-label="选择物料"
+              value={materialId}
+              onChange={(e) => setMaterialId(e.target.value ? Number(e.target.value) : '')}
+              className="h-11 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm"
+            >
+              <option value="">-- 请选择物料 --</option>
+              {materials.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.code} - {m.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setKind('lot')}
+              className={`h-10 rounded-lg font-bold ${
+                kind === 'lot' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700'
+              }`}
+            >
+              批号码 (lot)
+            </button>
+            <button
+              type="button"
+              onClick={() => setKind('unit')}
+              className={`h-10 rounded-lg font-bold ${
+                kind === 'unit' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700'
+              }`}
+            >
+              单品码 (unit)
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="mb-1 block font-semibold text-slate-600">批次号</label>
+              <input
+                type="text"
+                value={lotNo}
+                onChange={(e) => setLotNo(e.target.value)}
+                placeholder="LOT-01"
+                className="h-10 w-full rounded-lg border border-slate-300 px-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-600">总数量</label>
+              <input
+                type="number"
+                value={totalQty}
+                onChange={(e) => setTotalQty(e.target.value)}
+                className="h-10 w-full rounded-lg border border-slate-300 px-2 font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-600">每包数量</label>
+              <input
+                type="number"
+                value={perPackQty}
+                onChange={(e) => setPerPackQty(e.target.value)}
+                disabled={kind === 'unit'}
+                className="h-10 w-full rounded-lg border border-slate-300 px-2 font-mono text-xs disabled:bg-slate-100"
+              />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <PdaScanBar
+            value={scanner.inputValue}
+            onChange={scanner.setInputValue}
+            onKeyDown={scanner.handleInputKeyDown}
+            onScanClick={scanner.submitManual}
+            inputRef={scanner.inputRef}
+            scanning={scanner.scanning}
+            feedback={scanner.feedback}
+            placeholder={
+              tab === 'merge'
+                ? '先扫主条码，再依次扫描待并入条码'
+                : '扫描或输入目标条码编码'
+            }
+          />
+
+          <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
+            <div>
+              <label className="mb-1 block font-semibold text-slate-600">目标条码</label>
+              <input
+                type="text"
+                value={targetCode}
+                onChange={(e) => setTargetCode(e.target.value)}
+                placeholder="BC-..."
+                className="h-10 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-sm"
+              />
+            </div>
+
+            {tab === 'reprint' ? (
+              <div>
+                <label className="mb-1 block font-semibold text-slate-600">补打份数</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={copies}
+                  onChange={(e) => setCopies(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-sm"
+                />
+              </div>
+            ) : null}
+
+            {tab === 'split' ? (
+              <div>
+                <label className="mb-1 block font-semibold text-slate-600">拆出新条码数量</label>
+                <input
+                  type="number"
+                  value={splitQty}
+                  onChange={(e) => setSplitQty(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-sm"
+                />
+              </div>
+            ) : null}
+
+            {tab === 'merge' ? (
+              <div className="space-y-1">
+                <div className="font-semibold text-slate-600">
+                  待并入条码（{mergeCodes.length}）
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {mergeCodes.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setMergeCodes((prev) => prev.filter((x) => x !== c))}
+                      className="rounded-md bg-violet-100 px-2 py-1 font-mono text-xs font-semibold text-violet-900"
+                    >
+                      {c} ×
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </>
+      )}
+
+      <div className="rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
+        <input
+          type="text"
+          value={remark}
+          onChange={(e) => setRemark(e.target.value)}
+          placeholder="操作备注（可选）"
+          className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-xs"
+        />
+      </div>
+
+      <PdaSubmitFooter
+        label={
+          tab === 'generate'
+            ? '确认生成条码'
+            : tab === 'reprint'
+              ? '确认补打标签'
+              : tab === 'split'
+                ? '确认拆分条码'
+                : '确认合并条码'
+        }
+        status={submitState.status}
+        isLocked={submitState.isLocked}
+        error={submitState.error}
+        queryMessage={submitState.queryMessage}
+        notFoundConfirmed={submitState.notFoundConfirmed}
+        confirmedFromQuery={submitState.confirmedFromQuery}
+        onSubmit={handleSubmit}
+        onQueryResult={() => void submitState.queryResult()}
+        onConfirmReset={submitState.confirmReset}
+      />
+    </PdaShell>
+  );
+}

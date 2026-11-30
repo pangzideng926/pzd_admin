@@ -1,0 +1,103 @@
+import { AlertCircle, CheckCircle2, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
+import type { PdaSubmitPhase } from '@/core/pdaSubmitGuard';
+import { usePdaAuthStore } from '@/core/pdaAuthStore';
+
+interface PdaSubmitFooterProps {
+  label: string;
+  status: PdaSubmitPhase;
+  isLocked: boolean;
+  error: string | null;
+  queryMessage: string | null;
+  notFoundConfirmed: boolean;
+  confirmedFromQuery: boolean;
+  disabled?: boolean;
+  onSubmit: () => void;
+  onQueryResult: () => void;
+  onConfirmReset: () => void;
+  successText?: string;
+}
+
+export function PdaSubmitFooter({
+  label,
+  status,
+  isLocked,
+  error,
+  queryMessage,
+  notFoundConfirmed,
+  confirmedFromQuery,
+  disabled = false,
+  onSubmit,
+  onQueryResult,
+  onConfirmReset,
+  successText = '作业提交成功',
+}: PdaSubmitFooterProps) {
+  const isOnline = usePdaAuthStore((s) => s.isOnline);
+
+  return (
+    <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
+      {status === 'pending_confirm' ? (
+        <div
+          role="alert"
+          className="space-y-2 rounded-lg border-2 border-amber-500 bg-amber-50 p-3 text-xs text-amber-950"
+        >
+          <div className="font-bold">状态：待确认（提交按钮已锁定，绝不自动重发）</div>
+          <div>{queryMessage || error || '请点击“查询提交结果”核对服务端是否已执行'}</div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={onQueryResult}
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-amber-600 px-3 text-xs font-bold text-white active:bg-amber-700"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              查询提交结果
+            </button>
+            {notFoundConfirmed ? (
+              <button
+                type="button"
+                onClick={onConfirmReset}
+                className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-red-400 bg-white px-3 text-xs font-bold text-red-700 active:bg-red-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                确认重置以重新提交
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {status === 'error' && error ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 p-2.5 text-xs font-semibold text-red-800"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+          <span>{error}</span>
+        </div>
+      ) : null}
+
+      {status === 'success' ? (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-emerald-300 bg-emerald-50 p-2.5 text-xs font-semibold text-emerald-900"
+        >
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+          <span>{confirmedFromQuery ? `${successText}（来自超时结果查询）` : successText}</span>
+        </div>
+      ) : null}
+
+      <button
+        type="button"
+        disabled={isLocked || !isOnline || disabled}
+        onClick={onSubmit}
+        className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-base font-bold text-white active:bg-slate-800 disabled:bg-slate-300 disabled:text-slate-500"
+      >
+        {status === 'submitting' ? <Loader2 className="h-5 w-5 animate-spin" /> : null}
+        {status === 'pending_confirm'
+          ? '待确认（已锁定）'
+          : !isOnline
+            ? '离线状态禁止提交'
+            : label}
+      </button>
+    </div>
+  );
+}

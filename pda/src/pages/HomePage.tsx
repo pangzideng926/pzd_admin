@@ -1,0 +1,280 @@
+import { useEffect, useState, type ComponentType } from 'react';
+import {
+  ArrowLeftRight,
+  Boxes,
+  ClipboardCheck,
+  PackageCheck,
+  PackageMinus,
+  QrCode,
+  RefreshCw,
+  ScanSearch,
+  Search,
+  Truck,
+} from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { hasPermission } from '@shared/auth/permissions';
+import { PdaScanBar } from '@/components/PdaScanBar';
+import { PdaShell } from '@/components/PdaShell';
+import { usePdaAuthStore } from '@/core/pdaAuthStore';
+import { pdaApi } from '@/core/pdaHttp';
+import { usePdaScanner } from '@/core/pdaScanner';
+
+interface TileEntry {
+  key: string;
+  title: string;
+  subtitle: string;
+  path: string;
+  permission?: string;
+  todoKeys?: string[];
+  colorClass: string;
+  icon: ComponentType<{ className?: string }>;
+}
+
+interface TileGroup {
+  groupTitle: string;
+  items: TileEntry[];
+}
+
+const TILE_GROUPS: TileGroup[] = [
+  {
+    groupTitle: '收发与出入库作业',
+    items: [
+      {
+        key: 'purchase',
+        title: '采购暂收/入库',
+        subtitle: '暂收 · 入库 · 暂收入库 · IQC',
+        path: '/work/purchase',
+        permission: 'lc:pur_receipt:select',
+        todoKeys: ['pur_order', 'pur_receive', 'pur_receipt', 'pur_iqc', 'purchase'],
+        colorClass: 'bg-blue-600 text-white',
+        icon: PackageCheck,
+      },
+      {
+        key: 'sales',
+        title: '销售发货/退货',
+        subtitle: '订单直发 · 发货出库 · 销退',
+        path: '/work/sales',
+        permission: 'lc:sal_delivery:select',
+        todoKeys: ['sal_order', 'sal_delivery', 'sal_return', 'sales'],
+        colorClass: 'bg-indigo-600 text-white',
+        icon: Truck,
+      },
+      {
+        key: 'move',
+        title: '移库与调拨',
+        subtitle: '同仓移库 · 调拨调出 · 调入确认',
+        path: '/work/move',
+        permission: 'lc:inv_move:select',
+        todoKeys: ['inv_move', 'inv_transfer', 'transfer'],
+        colorClass: 'bg-teal-600 text-white',
+        icon: ArrowLeftRight,
+      },
+      {
+        key: 'other',
+        title: '其他出入/报废',
+        subtitle: '其他入库 · 其他出库 · 报废执行',
+        path: '/work/other',
+        permission: 'lc:oth_in:select',
+        todoKeys: ['oth_in_apply', 'oth_out_apply', 'inv_scrap', 'other'],
+        colorClass: 'bg-orange-600 text-white',
+        icon: PackageMinus,
+      },
+    ],
+  },
+  {
+    groupTitle: '盘点、条码与容器',
+    items: [
+      {
+        key: 'stocktake',
+        title: '盘点扫码录入',
+        subtitle: '初盘 · 复盘 · 生成差异单',
+        path: '/work/stocktake',
+        permission: 'lc:stk_plan:select',
+        todoKeys: ['stk_plan', 'stocktake'],
+        colorClass: 'bg-amber-600 text-white',
+        icon: ClipboardCheck,
+      },
+      {
+        key: 'barcode',
+        title: '条码现场作业',
+        subtitle: '生成 · 补打 · 拆分 · 合并',
+        path: '/work/barcode',
+        permission: 'bc:barcode:select',
+        colorClass: 'bg-violet-600 text-white',
+        icon: QrCode,
+      },
+      {
+        key: 'container',
+        title: '容器装拆转箱',
+        subtitle: '装箱 · 拆箱 · 转箱',
+        path: '/work/container',
+        permission: 'bc:container:select',
+        colorClass: 'bg-cyan-700 text-white',
+        icon: Boxes,
+      },
+      {
+        key: 'scan',
+        title: '万能扫码解析',
+        subtitle: '条码 · 容器展开 · 库位 · 单据',
+        path: '/scan',
+        colorClass: 'bg-slate-800 text-white',
+        icon: ScanSearch,
+      },
+    ],
+  },
+  {
+    groupTitle: '现场查询',
+    items: [
+      {
+        key: 'inventory',
+        title: '现存量与履历',
+        subtitle: '可用量检索 · 条码追溯流水',
+        path: '/query/inventory',
+        permission: 'inv:balance:select',
+        colorClass: 'bg-emerald-700 text-white',
+        icon: Search,
+      },
+    ],
+  },
+];
+
+function resolveTodoBadge(
+  todoCounts: Record<string, number>,
+  keys?: string[],
+): number {
+  if (!keys || keys.length === 0) return 0;
+  let sum = 0;
+  for (const k of keys) {
+    const val = todoCounts[k];
+    if (typeof val === 'number' && val > 0) {
+      sum += val;
+    }
+  }
+  return sum;
+}
+
+export default function HomePage() {
+  const navigate = useNavigate();
+  const permissions = usePdaAuthStore((s) => s.permissions);
+  const menus = usePdaAuthStore((s) => s.menus);
+  const todoCounts = usePdaAuthStore((s) => s.todoCounts);
+  const setBootstrap = usePdaAuthStore((s) => s.setBootstrap);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadBootstrap = async () => {
+    setRefreshing(true);
+    try {
+      const boot = await pdaApi.bootstrap();
+      setBootstrap(boot);
+    } catch {
+      // Keep existing store state if offline/unreachable
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    pdaApi
+      .bootstrap()
+      .then((boot) => {
+        if (!cancelled) setBootstrap(boot);
+      })
+      .catch(() => {
+        // Keep existing store state if offline/unreachable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [setBootstrap]);
+
+  const scanner = usePdaScanner({
+    onScan: (value) => {
+      navigate(`/scan?code=${encodeURIComponent(value)}`);
+    },
+  });
+
+  return (
+    <PdaShell title="WMS 作业工作台" hideBackHome>
+      <PdaScanBar
+        value={scanner.inputValue}
+        onChange={scanner.setInputValue}
+        onKeyDown={scanner.handleInputKeyDown}
+        onScanClick={scanner.submitManual}
+        inputRef={scanner.inputRef}
+        scanning={scanner.scanning}
+        feedback={scanner.feedback}
+        label="快速扫码解析"
+        placeholder="扫描任意条码 / 容器 / 物料 / 库位直达详情"
+      />
+
+      <div className="flex items-center justify-between px-1">
+        <span className="text-xs font-bold text-slate-600">
+          移动菜单入口（Mobile / All: {menus.length} 项）
+        </span>
+        <button
+          type="button"
+          onClick={() => void loadBootstrap()}
+          disabled={refreshing}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          刷新待办
+        </button>
+      </div>
+
+      {TILE_GROUPS.map((group) => {
+        const visibleItems = group.items.filter(
+          (item) =>
+            permissions.length === 0 ||
+            hasPermission(permissions, item.permission),
+        );
+        if (visibleItems.length === 0) return null;
+
+        return (
+          <section key={group.groupTitle} className="space-y-2">
+            <h2 className="px-1 text-xs font-bold uppercase tracking-wide text-slate-500">
+              {group.groupTitle}
+            </h2>
+            <div className="grid grid-cols-2 gap-2.5">
+              {visibleItems.map((tile) => {
+                const Icon = tile.icon;
+                const badge = resolveTodoBadge(todoCounts, tile.todoKeys);
+                return (
+                  <button
+                    key={tile.key}
+                    type="button"
+                    onClick={() => navigate(tile.path)}
+                    className="relative flex flex-col items-start gap-2 rounded-xl border border-slate-200 bg-white p-3 text-left shadow-xs transition active:scale-[0.98]"
+                  >
+                    <div className="flex w-full items-center justify-between">
+                      <div
+                        className={`flex h-10 w-10 items-center justify-center rounded-lg ${tile.colorClass}`}
+                      >
+                        <Icon className="h-5 w-5" />
+                      </div>
+                      {badge > 0 ? (
+                        <span
+                          data-testid={`todo-badge-${tile.key}`}
+                          className="rounded-full bg-red-600 px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-white"
+                        >
+                          {badge}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div>
+                      <div className="text-sm font-bold text-slate-900">{tile.title}</div>
+                      <div className="mt-0.5 text-[11px] leading-tight text-slate-500">
+                        {tile.subtitle}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })}
+    </PdaShell>
+  );
+}
