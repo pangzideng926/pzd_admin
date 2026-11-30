@@ -383,7 +383,7 @@ export interface ScanResolveResultDto {
   rawValue: string;
   kind: ScanResolveKind | string;
   barcode?: BcBarcodeDto | null;
-  container?: ContainerDetailDto | null;
+  container?: BcContainerDto | ContainerDetailDto | null;
   expandedBarcodes: BcBarcodeDto[];
   material?: Record<string, unknown> | null;
   location?: Record<string, unknown> | null;

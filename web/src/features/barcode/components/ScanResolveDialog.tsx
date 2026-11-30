@@ -32,7 +32,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { scanApi } from '../api';
-import type { BcBarcodeDto, ScanResolveResultDto } from '../types';
+import type { BcBarcodeDto, BcContainerDto, ScanResolveResultDto } from '../types';
 import {
   BARCODE_FLOW_STATUS_META,
   BARCODE_KIND_META,
@@ -111,12 +111,26 @@ export function ScanResolveDialog({
     resolveMutation.mutate(trimmed);
   };
 
+  const containerRaw = result?.container ?? null;
+  const containerDto: BcContainerDto | null = containerRaw
+    ? 'container' in containerRaw && containerRaw.container
+      ? containerRaw.container
+      : 'code' in containerRaw
+        ? containerRaw
+        : null
+    : null;
+
+  const nestedExpanded =
+    containerRaw &&
+    'expandedBarcodes' in containerRaw &&
+    Array.isArray(containerRaw.expandedBarcodes)
+      ? containerRaw.expandedBarcodes
+      : [];
+
   const expandedList: BcBarcodeDto[] =
     result?.expandedBarcodes && result.expandedBarcodes.length > 0
       ? result.expandedBarcodes
-      : result?.container?.expandedBarcodes ?? [];
-
-  const containerDto = result?.container?.container ?? null;
+      : nestedExpanded;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
