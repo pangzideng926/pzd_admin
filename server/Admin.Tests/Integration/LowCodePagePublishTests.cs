@@ -454,7 +454,7 @@ public sealed class LowCodePagePublishTests
             {
                 var parsedPageId = long.Parse(pageId);
                 var poTable = await db.Queryable<LcTable>()
-                    .FirstAsync(t => t.PageId == parsedPageId && t.TableName == "lc_purchase_order" && !t.IsDeleted);
+                    .FirstAsync(t => t.PageId == parsedPageId && t.PhysicalName == "lc_purchase_order" && !t.IsDeleted);
                 var remarkCol = await db.Queryable<LcColumn>()
                     .FirstAsync(c => c.TableId == poTable.Id && c.Code == "remark" && !c.IsDeleted);
                 remarkCol.Status.Should().Be(LcMetaStatus.Disabled);
