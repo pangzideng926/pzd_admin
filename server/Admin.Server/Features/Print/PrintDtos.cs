@@ -201,6 +201,7 @@ public sealed class PrintRequestDto
     public string RequestId { get; init; } = string.Empty;
     public string TemplateCode { get; init; } = string.Empty;
     public string? TemplateName { get; init; }
+    public string TemplateType { get; init; } = PrintTemplateTypes.Document;
     public string BizType { get; init; } = string.Empty;
     public List<string> BizIds { get; init; } = [];
     public int Copies { get; init; }

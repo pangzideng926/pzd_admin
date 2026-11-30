@@ -103,7 +103,7 @@ public sealed class PrintRequestService(
             throw;
         }
 
-        return await ToSingleDtoAsync(entity, duplicated: false, template.Name, ct);
+        return await ToSingleDtoAsync(entity, duplicated: false, template.Name, template.TemplateType, ct);
     }
 
     public async Task<PrintRequestDto> UpdateStatusAsync(
@@ -256,12 +256,13 @@ public sealed class PrintRequestService(
         PrintRequest entity,
         bool duplicated,
         string templateName,
+        string templateType,
         CancellationToken ct)
     {
         var userNames = await LoadUserNamesAsync([entity.SubmittedBy], ct);
-        return MapDto(entity, userNames, new Dictionary<string, string>(StringComparer.Ordinal)
+        return MapDto(entity, userNames, new Dictionary<string, (string Name, string TemplateType)>(StringComparer.Ordinal)
         {
-            [entity.TemplateCode] = templateName
+            [entity.TemplateCode] = (templateName, templateType)
         }, duplicated);
     }
 
@@ -277,9 +278,9 @@ public sealed class PrintRequestService(
         var templateCodes = items.Select(x => x.TemplateCode).Where(c => !string.IsNullOrEmpty(c)).Distinct().ToList();
 
         var userNames = await LoadUserNamesAsync(userIds, ct);
-        var templateNames = await LoadTemplateNamesAsync(templateCodes, ct);
+        var templateMeta = await LoadTemplateMetaAsync(templateCodes, ct);
 
-        return items.Select(x => MapDto(x, userNames, templateNames, duplicated)).ToList();
+        return items.Select(x => MapDto(x, userNames, templateMeta, duplicated)).ToList();
     }
 
     private async Task<Dictionary<long, string>> LoadUserNamesAsync(
@@ -303,7 +304,7 @@ public sealed class PrintRequestService(
         }
     }
 
-    private async Task<Dictionary<string, string>> LoadTemplateNamesAsync(
+    private async Task<Dictionary<string, (string Name, string TemplateType)>> LoadTemplateMetaAsync(
         IReadOnlyCollection<string> templateCodes,
         CancellationToken ct)
     {
@@ -312,13 +313,15 @@ public sealed class PrintRequestService(
 
         var templates = await db.Queryable<PrintTemplate>()
             .Where(t => templateCodes.Contains(t.Code))
-            .Select(t => new { t.Code, t.Name })
+            .Select(t => new { t.Code, t.Name, t.TemplateType })
             .ToListAsync(ct);
 
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+        var dict = new Dictionary<string, (string Name, string TemplateType)>(StringComparer.Ordinal);
         foreach (var tpl in templates)
         {
-            dict.TryAdd(tpl.Code, tpl.Name);
+            dict.TryAdd(tpl.Code, (
+                tpl.Name,
+                string.IsNullOrWhiteSpace(tpl.TemplateType) ? PrintTemplateTypes.Document : tpl.TemplateType));
         }
         return dict;
     }
@@ -326,18 +329,19 @@ public sealed class PrintRequestService(
     private static PrintRequestDto MapDto(
         PrintRequest entity,
         IReadOnlyDictionary<long, string> userNames,
-        IReadOnlyDictionary<string, string> templateNames,
+        IReadOnlyDictionary<string, (string Name, string TemplateType)> templateMeta,
         bool duplicated)
     {
         userNames.TryGetValue(entity.SubmittedBy, out var submittedByName);
-        templateNames.TryGetValue(entity.TemplateCode, out var templateName);
+        var hasMeta = templateMeta.TryGetValue(entity.TemplateCode, out var meta);
 
         return new PrintRequestDto
         {
             Id = entity.Id,
             RequestId = entity.RequestId,
             TemplateCode = entity.TemplateCode,
-            TemplateName = templateName,
+            TemplateName = hasMeta ? meta.Name : null,
+            TemplateType = hasMeta ? meta.TemplateType : PrintTemplateTypes.Document,
             BizType = entity.BizType,
             BizIds = DeserializeBizIds(entity.BizIdsJson),
             Copies = entity.Copies,
