@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Admin.Server.Features.LowCode.Config;
+using Admin.Server.Features.LowCode.Extensibility;
 using SqlSugar;
 
 namespace Admin.Server.Features.LowCode.SystemBinding;
@@ -21,6 +22,7 @@ public sealed class SystemWriteContext
     public required ISqlSugarClient Db { get; init; }
     public required IDictionary<string, object?> HeaderValues { get; init; }
     public required IDictionary<string, List<Dictionary<string, object?>>> DetailRows { get; init; }
+    public SourceLinkInput? SourceLink { get; init; }
 }
 
 /// <summary>

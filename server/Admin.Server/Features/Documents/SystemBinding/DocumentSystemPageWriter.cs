@@ -323,11 +323,22 @@ public sealed class DocumentSystemPageWriter(
         if (context.DetailRows.TryGetValue("lines", out var lineRows))
         {
             var existingLinesById = existing?.Lines.ToDictionary(l => l.Id) ?? new Dictionary<long, DocumentLine>();
+            var lineLinks = context.SourceLink?.LineLinks;
             for (var i = 0; i < lineRows.Count; i++)
             {
                 var row = lineRows[i];
                 var lineId = ReadNullableLong(row, "id") ?? 0;
                 existingLinesById.TryGetValue(lineId, out var existingLine);
+
+                var matchedLineLink = lineLinks?
+                    .FirstOrDefault(ll => ll.TargetRowIndex == i)
+                    ?? (lineLinks is { Count: > 0 } && lineLinks.Count == lineRows.Count && lineLinks[i].TargetRowIndex is null
+                        ? lineLinks[i]
+                        : null);
+
+                var explicitSourcePage = row.ContainsKey("source_page") ? ReadString(row, "source_page") : null;
+                var explicitSourceId = row.ContainsKey("source_id") ? ReadNullableLong(row, "source_id") : null;
+                var explicitSourceLineId = row.ContainsKey("source_line_id") ? ReadNullableLong(row, "source_line_id") : null;
 
                 var line = new DocumentLine
                 {
@@ -349,9 +360,15 @@ public sealed class DocumentSystemPageWriter(
                     ToWarehouseId = row.ContainsKey("to_warehouse_id") ? ReadNullableLong(row, "to_warehouse_id") : existingLine?.ToWarehouseId,
                     ToLocationId = row.ContainsKey("to_location_id") ? ReadNullableLong(row, "to_location_id") : existingLine?.ToLocationId,
                     LotNo = row.ContainsKey("lot_no") ? ReadString(row, "lot_no") : existingLine?.LotNo,
-                    SourcePage = row.ContainsKey("source_page") ? ReadString(row, "source_page") : existingLine?.SourcePage,
-                    SourceId = row.ContainsKey("source_id") ? ReadNullableLong(row, "source_id") : existingLine?.SourceId,
-                    SourceLineId = row.ContainsKey("source_line_id") ? ReadNullableLong(row, "source_line_id") : existingLine?.SourceLineId,
+                    SourcePage = !string.IsNullOrWhiteSpace(explicitSourcePage)
+                        ? explicitSourcePage
+                        : (existingLine?.SourcePage ?? (string.IsNullOrWhiteSpace(context.SourceLink?.FromPage) ? null : context.SourceLink!.FromPage.Trim())),
+                    SourceId = explicitSourceId is > 0
+                        ? explicitSourceId
+                        : (existingLine?.SourceId ?? (matchedLineLink?.FromId > 0 ? matchedLineLink.FromId : (context.SourceLink?.FromId > 0 ? context.SourceLink.FromId : null))),
+                    SourceLineId = explicitSourceLineId is > 0
+                        ? explicitSourceLineId
+                        : (existingLine?.SourceLineId ?? (matchedLineLink?.FromLineId is > 0 ? matchedLineLink.FromLineId : context.SourceLink?.FromLineId)),
                     InTransitId = row.ContainsKey("in_transit_id") ? ReadNullableLong(row, "in_transit_id") : existingLine?.InTransitId,
                     PostingId = existingLine?.PostingId,
                     Remark = row.ContainsKey("remark") ? ReadString(row, "remark") : existingLine?.Remark

@@ -134,6 +134,9 @@ public sealed class DocumentSystemPageSource : ISystemPageSource
             new("to_warehouse_id", "目标仓库", "string", Length: 32, Control: "lookup", Editable: true, Required: false),
             new("to_location_id", "目标库位", "string", Length: 32, Control: "lookup", Editable: true, Required: false),
             new("lot_no", "批号", "string", Length: 64, Control: "input", Editable: true, Required: false, Filterable: true),
+            new("source_page", "来源页面", "string", Length: 64, Control: "input", Editable: true, Required: false),
+            new("source_id", "来源单据ID", "string", Length: 32, Control: "input", Editable: true, Required: false),
+            new("source_line_id", "来源明细ID", "string", Length: 32, Control: "input", Editable: true, Required: false),
             new("remark", "备注", "string", Length: 500, Control: "input", Editable: true, Required: false)
         };
 

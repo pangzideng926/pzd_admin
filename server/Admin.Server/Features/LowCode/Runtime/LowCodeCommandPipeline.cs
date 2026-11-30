@@ -220,7 +220,8 @@ public sealed class LowCodeCommandPipeline(
                         Config = config,
                         Db = db,
                         HeaderValues = payload.HeaderValues,
-                        DetailRows = detailRowDicts
+                        DetailRows = detailRowDicts,
+                        SourceLink = options.SourceLink
                     }, ct);
                 }
                 else
@@ -262,7 +263,8 @@ public sealed class LowCodeCommandPipeline(
                         Config = config,
                         Db = db,
                         HeaderValues = payload.HeaderValues,
-                        DetailRows = detailRowDicts
+                        DetailRows = detailRowDicts,
+                        SourceLink = options.SourceLink
                     }, ct);
 
                     await PersistSystemExtensionColumnsAsync(config, createdId, tenantId, payload);
