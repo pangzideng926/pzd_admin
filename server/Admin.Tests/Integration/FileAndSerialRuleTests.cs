@@ -742,6 +742,15 @@ public sealed class FileAndSerialRuleTests
                 }).ExecuteCommandAsync();
             }
 
+            int baselineRuleCount;
+            int baselineCounterCount;
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                baselineRuleCount = await db.Queryable<SysSerialRule>().Where(r => !r.IsDeleted).CountAsync();
+                baselineCounterCount = await db.Queryable<SysSerialCounter>().Where(c => !c.IsDeleted).CountAsync();
+            }
+
             // First migration
             await SerialRuleMigrator.MigrateAsync(db);
 
@@ -752,8 +761,10 @@ public sealed class FileAndSerialRuleTests
             {
                 ruleCountAfter1 = await db.Queryable<SysSerialRule>().Where(r => !r.IsDeleted).CountAsync();
                 counterCountAfter1 = await db.Queryable<SysSerialCounter>().Where(c => !c.IsDeleted).CountAsync();
-                ruleCountAfter1.Should().Be(1);
-                counterCountAfter1.Should().Be(1);
+                ruleCountAfter1.Should().Be(baselineRuleCount + 1);
+                counterCountAfter1.Should().Be(baselineCounterCount + 1);
+                var migCode = SerialRuleCodeHelper.BuildLowCodeRuleCode("mig_po", "order_no");
+                (await db.Queryable<SysSerialRule>().Where(r => !r.IsDeleted && r.Code == migCode).CountAsync()).Should().Be(1);
             }
 
             // Second migration: 100% idempotent

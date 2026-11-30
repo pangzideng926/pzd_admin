@@ -109,10 +109,11 @@ public static class BarcodeSeeder
         var recordButtons = new (string Title, string PermissionCode, int Sort)[]
         {
             ("补打条码", "barcode:barcode:other", 1),
-            ("作废条码", "lc:barcode:action:void", 2),
-            ("拆分条码", "lc:barcode:action:split", 3),
-            ("合并条码", "lc:barcode:action:merge", 4),
-            ("换码", "lc:barcode:action:replace", 5)
+            ("更多功能", "lc:barcode:other", 2),
+            ("作废条码", "lc:barcode:action:void", 3),
+            ("拆分条码", "lc:barcode:action:split", 4),
+            ("合并条码", "lc:barcode:action:merge", 5),
+            ("换码", "lc:barcode:action:replace", 6)
         };
 
         foreach (var (title, permCode, sort) in recordButtons)
@@ -129,7 +130,7 @@ public static class BarcodeSeeder
             path: "/barcode/containers",
             component: "barcode/containers",
             icon: "InboxOutlined",
-            permissionCode: "barcode:barcode:select",
+            permissionCode: "barcode:container:select",
             sort: 3,
             visible: true,
             client: MenuClient.All,
