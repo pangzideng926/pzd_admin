@@ -228,7 +228,9 @@ public sealed class LowCodeImportService(
         var fieldPermissions = await fieldPermissionProvider.GetFieldPermissionsAsync(page.Id, userId, tenantId, ct);
 
         var options = ParseExecuteOptions(optionsJson);
-        var mode = NormalizeImportMode(options.Mode);
+        var isMasterDataPage = IsMasterDataPage(code, config);
+        var mode = NormalizeImportMode(options.Mode, isMasterDataPage);
+        var isRollbackMode = mode is "rollback" or "strict";
         var parsed = await ParseImportFileAsync(file, ct);
         if (parsed.Rows.Count == 0)
             throw new BizException("导入文件没有可导入的数据行");
@@ -309,72 +311,71 @@ public sealed class LowCodeImportService(
             }
         }
 
-        // 3. 写入数据库（partial 逐组提交，rollback 整体事务或遇错全回滚）
-        if (mode == "rollback")
+        // 3. 写入数据库（partial 逐组提交；rollback / strict / 主数据模式在事务内全量校验所有行并收集全部错误，遇错全回滚）
+        if (isRollbackMode)
         {
-            if (rowErrors.Count == 0)
+            var batchDiffLogs = new List<DiffLogEntry>();
+            await db.Ado.BeginTranAsync();
+            try
             {
-                var rolledBack = false;
-                var batchDiffLogs = new List<DiffLogEntry>();
-                await db.Ado.BeginTranAsync();
-                try
+                for (var gIdx = 0; gIdx < preparedGroups.Count; gIdx++)
                 {
-                    foreach (var (group, body) in preparedGroups)
+                    var (group, body) = preparedGroups[gIdx];
+                    var savepointName = $"sp_imp_{gIdx}";
+                    await CreateImportSavepointAsync(savepointName);
+                    try
                     {
-                        try
-                        {
-                            await runtimeService.CreateWithOptionsAsync(
-                                code,
-                                body,
-                                new RuntimeCreateOptions
-                                {
-                                    ActionName = "导入",
-                                    UseExistingTransaction = true,
-                                    SkipPermissionCheck = true,
-                                    ExternalDiffLogs = batchDiffLogs
-                                },
-                                ct);
-                            successRows += group.Rows.Count;
-                        }
-                        catch (Exception ex) when (ex is ValidationException or BizException or SqliteException)
-                        {
-                            rowErrors.AddRange(MapCreateExceptionToRowErrors(group, mapping.DetailConfig?.Code, ex));
-                            rolledBack = true;
-                            break;
-                        }
-                    }
-
-                    if (rolledBack || rowErrors.Count > 0)
-                    {
-                        if (db.Ado.Transaction is not null)
-                        {
-                            await db.Ado.RollbackTranAsync();
-                        }
-                        successRows = 0;
-                    }
-                    else
-                    {
-                        if (db.Ado.Transaction is not null)
-                        {
-                            await db.Ado.CommitTranAsync();
-                        }
-                        if (logQueue is not null)
-                        {
-                            foreach (var diffEntry in batchDiffLogs)
+                        await runtimeService.CreateWithOptionsAsync(
+                            code,
+                            body,
+                            new RuntimeCreateOptions
                             {
-                                logQueue.Enqueue(diffEntry);
-                            }
-                        }
+                                ActionName = "导入",
+                                UseExistingTransaction = true,
+                                SkipPermissionCheck = true,
+                                ExternalDiffLogs = batchDiffLogs
+                            },
+                            ct);
+                        await ReleaseImportSavepointAsync(savepointName);
+                        successRows += group.Rows.Count;
+                    }
+                    catch (Exception ex) when (ex is ValidationException or BizException or SqliteException)
+                    {
+                        await RollbackToImportSavepointAsync(savepointName);
+                        rowErrors.AddRange(MapCreateExceptionToRowErrors(group, mapping.DetailConfig?.Code, ex));
                     }
                 }
-                catch
+
+                if (rowErrors.Count > 0)
                 {
                     if (db.Ado.Transaction is not null)
                     {
                         await db.Ado.RollbackTranAsync();
                     }
-                    throw;
+                    successRows = 0;
                 }
+                else
+                {
+                    if (db.Ado.Transaction is not null)
+                    {
+                        await db.Ado.CommitTranAsync();
+                    }
+                    if (logQueue is not null)
+                    {
+                        foreach (var diffEntry in batchDiffLogs)
+                        {
+                            logQueue.Enqueue(diffEntry);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                if (db.Ado.Transaction is not null)
+                {
+                    await db.Ado.RollbackTranAsync();
+                }
+                throw;
             }
         }
         else
@@ -408,7 +409,7 @@ public sealed class LowCodeImportService(
 
         int failedRows;
         string status;
-        if (mode == "rollback" && orderedErrors.Count > 0)
+        if (isRollbackMode && orderedErrors.Count > 0)
         {
             successRows = 0;
             failedRows = totalRows;
@@ -1071,14 +1072,52 @@ public sealed class LowCodeImportService(
         }
     }
 
-    private static string NormalizeImportMode(string? mode)
+    private static bool IsMasterDataPage(string code, PageConfig config)
+        => string.Equals(config.Basic?.Category, "master", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(config.Basic?.Category, "quality", StringComparison.OrdinalIgnoreCase)
+           || code.StartsWith("md_", StringComparison.OrdinalIgnoreCase)
+           || code.StartsWith("qm_", StringComparison.OrdinalIgnoreCase);
+
+    private static string NormalizeImportMode(string? mode, bool isMasterDataPage)
     {
         var m = string.IsNullOrWhiteSpace(mode) ? "partial" : mode.Trim().ToLowerInvariant();
         return m switch
         {
-            "partial" or "rollback" => m,
-            _ => throw new BizException($"不支持的导入模式 '{mode}'，仅支持 partial 或 rollback")
+            "partial" => isMasterDataPage ? "rollback" : "partial",
+            "rollback" => "rollback",
+            "strict" => "strict",
+            _ => throw new BizException($"不支持的导入模式 '{mode}'，仅支持 partial、rollback 或 strict")
         };
+    }
+
+    private async Task CreateImportSavepointAsync(string savepointName)
+    {
+        var dbType = db.CurrentConnectionConfig.DbType;
+        var sql = dbType == SqlSugar.DbType.SqlServer
+            ? $"SAVE TRANSACTION {savepointName}"
+            : $"SAVEPOINT {savepointName}";
+        await db.Ado.ExecuteCommandAsync(sql);
+    }
+
+    private async Task ReleaseImportSavepointAsync(string savepointName)
+    {
+        if (db.CurrentConnectionConfig.DbType != SqlSugar.DbType.SqlServer)
+        {
+            await db.Ado.ExecuteCommandAsync($"RELEASE SAVEPOINT {savepointName}");
+        }
+    }
+
+    private async Task RollbackToImportSavepointAsync(string savepointName)
+    {
+        if (db.CurrentConnectionConfig.DbType == SqlSugar.DbType.SqlServer)
+        {
+            await db.Ado.ExecuteCommandAsync($"ROLLBACK TRANSACTION {savepointName}");
+        }
+        else
+        {
+            await db.Ado.ExecuteCommandAsync($"ROLLBACK TO SAVEPOINT {savepointName}");
+            await db.Ado.ExecuteCommandAsync($"RELEASE SAVEPOINT {savepointName}");
+        }
     }
 
     private static ValidatedMapping ValidateAndResolveMapping(
@@ -1674,7 +1713,7 @@ public sealed class LowCodeImportService(
             var generalMessages = new List<string>();
             Regex? detailIndexRegex = string.IsNullOrEmpty(detailCode)
                 ? null
-                : new Regex($"^{Regex.Escape(detailCode)}\\[(\\d+)\\](?:\\.|$)", RegexOptions.Compiled);
+                : new Regex($"^(?:details\\.)?{Regex.Escape(detailCode)}\\[(\\d+)\\](?:\\.|$)", RegexOptions.Compiled);
 
             foreach (var failure in vex.Errors)
             {
@@ -1710,19 +1749,32 @@ public sealed class LowCodeImportService(
                     .ToList();
             }
 
-            var combinedReason = string.Join(
-                "；",
-                generalMessages.Concat(byRowIndex.Values.SelectMany(v => v)).Distinct(StringComparer.Ordinal));
+            var results = new List<ImportRowErrorDto>();
+            var row0Messages = new List<string>(generalMessages);
+            if (byRowIndex.TryGetValue(0, out var row0DetailErrs))
+            {
+                row0Messages.AddRange(row0DetailErrs);
+            }
 
-            return
-            [
-                new ImportRowErrorDto
+            var row0Reason = string.Join("；", row0Messages.Distinct(StringComparer.Ordinal));
+            results.Add(new ImportRowErrorDto
+            {
+                RowNumber = group.Rows[0].RowNumber,
+                Reason = string.IsNullOrWhiteSpace(row0Reason) ? "数据校验失败" : row0Reason,
+                RawRow = group.Rows[0].Cells
+            });
+
+            foreach (var kv in byRowIndex.Where(kv => kv.Key > 0).OrderBy(kv => kv.Key))
+            {
+                results.Add(new ImportRowErrorDto
                 {
-                    RowNumber = group.Rows[0].RowNumber,
-                    Reason = string.IsNullOrWhiteSpace(combinedReason) ? "数据校验失败" : combinedReason,
-                    RawRow = group.Rows[0].Cells
-                }
-            ];
+                    RowNumber = group.Rows[kv.Key].RowNumber,
+                    Reason = string.Join("；", kv.Value.Distinct(StringComparer.Ordinal)),
+                    RawRow = group.Rows[kv.Key].Cells
+                });
+            }
+
+            return results;
         }
 
         var message = ex switch
