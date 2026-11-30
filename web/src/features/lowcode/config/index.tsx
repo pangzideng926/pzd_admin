@@ -2,17 +2,12 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
-  Eye,
-  FileCode2,
   Menu as MenuIconLucide,
   Plus,
-  Printer,
   Rocket,
   Save,
   Search,
   Settings2,
-  ShieldCheck,
-  Sliders,
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -49,6 +44,7 @@ import {
   type DetailTable,
   type DrawerPlacement,
   type Field,
+  type FieldPermissionMode,
   type MenuClientType,
   type OpenMode,
   type PageConfig,
@@ -57,8 +53,13 @@ import {
   type PageValidationError,
 } from '@/shared/lowcode';
 import { lowcodePagesApi } from '../api';
+import { ActionsTab } from './ActionsTab';
 import { FieldEditor } from './FieldEditor';
+import { FieldPermMatrixSection } from './FieldPermMatrixSection';
+import { PreviewTab } from './PreviewTab';
+import { PrintsTab } from './PrintsTab';
 import { PublishDialog } from './PublishDialog';
+import { RulesTab } from './RulesTab';
 import { SortableList } from './SortableList';
 import {
   buildPreviewPermissionCodes,
@@ -86,31 +87,6 @@ function mapMenuTreeNodes(nodes: readonly MenuTreeNode[]): TreeNodeData[] {
   return result;
 }
 
-function Step2Placeholder({
-  icon: Icon,
-  title,
-  description,
-}: {
-  icon: typeof Sliders;
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-muted/20 px-6 py-14 text-center">
-      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
-        <Icon className="h-5 w-5" />
-      </div>
-      <div className="space-y-1">
-        <h3 className="text-sm font-semibold text-foreground">{title}</h3>
-        <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
-          {description}
-        </p>
-      </div>
-      <Badge variant="outline">阶段二 Step 2.3 预留</Badge>
-    </div>
-  );
-}
-
 /** 低代码页面配置面板 */
 export default function LowCodeConfigPage() {
   const queryClient = useQueryClient();
@@ -122,6 +98,9 @@ export default function LowCodeConfigPage() {
   const [config, setConfig] = useState<PageConfig>(() => createDefaultPageConfig());
   const [dirty, setDirty] = useState(false);
   const [validationErrors, setValidationErrors] = useState<PageValidationError[]>([]);
+  const [draftFieldPermMatrix, setDraftFieldPermMatrix] = useState<
+    Record<string, Record<string, FieldPermissionMode>>
+  >({});
 
   const [activeTab, setActiveTab] = useState('basic');
   const [selectedHeaderFieldIdx, setSelectedHeaderFieldIdx] = useState<number>(0);
@@ -175,6 +154,7 @@ export default function LowCodeConfigPage() {
     setConfig(parseDraftConfig(item));
     setDirty(false);
     setValidationErrors([]);
+    setDraftFieldPermMatrix({});
     setSelectedHeaderFieldIdx(0);
     setSelectedDetailIdx(0);
     setSelectedDetailFieldIdx(0);
@@ -186,6 +166,7 @@ export default function LowCodeConfigPage() {
     setConfig(createDefaultPageConfig());
     setDirty(true);
     setValidationErrors([]);
+    setDraftFieldPermMatrix({});
     setActiveTab('basic');
     setSelectedHeaderFieldIdx(0);
     setSelectedDetailIdx(0);
@@ -573,10 +554,16 @@ export default function LowCodeConfigPage() {
                     <TabsTrigger value="details">
                       单身 ({config.details.length})
                     </TabsTrigger>
+                    <TabsTrigger value="actions">
+                      操作 ({config.actions.custom.length})
+                    </TabsTrigger>
+                    <TabsTrigger value="prints">
+                      打印 ({config.prints.length})
+                    </TabsTrigger>
+                    <TabsTrigger value="rules">
+                      校验规则 ({config.rules.length})
+                    </TabsTrigger>
                     <TabsTrigger value="menu">菜单与权限</TabsTrigger>
-                    <TabsTrigger value="actions">操作</TabsTrigger>
-                    <TabsTrigger value="prints">打印</TabsTrigger>
-                    <TabsTrigger value="rules">校验规则</TabsTrigger>
                     <TabsTrigger value="preview">预览</TabsTrigger>
                   </TabsList>
 
@@ -1489,48 +1476,44 @@ export default function LowCodeConfigPage() {
                         ))}
                       </div>
                     </div>
+
+                    <FieldPermMatrixSection
+                      selectedPageId={selectedPageId}
+                      isCreatingNew={isCreatingNew}
+                      dirtyConfig={dirty}
+                      draftMatrix={draftFieldPermMatrix}
+                      onDraftMatrixChange={setDraftFieldPermMatrix}
+                    />
                   </TabsContent>
 
-                  {/* Tab 5..8: Step 2.3 占位 */}
+                  {/* Tab 4: 操作 */}
                   <TabsContent value="actions">
-                    <Step2Placeholder
-                      icon={Sliders}
-                      title="页面操作配置"
-                      description="自定义按钮、确认弹窗、可见性表达式及内置操作开关将在阶段二 Step 2.3 提供完整可视化配置。"
-                    />
+                    <ActionsTab config={config} onChange={updateConfigState} />
                   </TabsContent>
 
+                  {/* Tab 5: 打印 */}
                   <TabsContent value="prints">
-                    <Step2Placeholder
-                      icon={Printer}
-                      title="打印模板绑定"
-                      description="绑定默认套打模板与多模板切换策略将在阶段二 Step 2.3 提供配置。"
+                    <PrintsTab
+                      selectedPageId={selectedPageId}
+                      config={config}
+                      onChange={updateConfigState}
                     />
                   </TabsContent>
 
+                  {/* Tab 6: 校验规则 */}
                   <TabsContent value="rules">
-                    <Step2Placeholder
-                      icon={ShieldCheck}
-                      title="计算与校验规则"
-                      description="基于 JSON Logic 的单头汇总计算、行内公式及保存校验规则将在阶段二 Step 2.3 开放可视化编排。"
-                    />
+                    <RulesTab config={config} onChange={updateConfigState} />
                   </TabsContent>
 
-                  <TabsContent value="preview" className="space-y-3">
-                    <Step2Placeholder
-                      icon={Eye}
-                      title="实时表单与列表预览"
-                      description="交互式实时预览将在阶段二 Step 2.3 上线，下方可查看当前 PageConfig 结构快照。"
+                  {/* Tab 8: 预览 */}
+                  <TabsContent value="preview">
+                    <PreviewTab
+                      key={selectedPageId ?? (isCreatingNew ? 'new' : 'empty')}
+                      selectedPageId={selectedPageId}
+                      isCreatingNew={isCreatingNew}
+                      config={config}
+                      draftMatrix={draftFieldPermMatrix}
                     />
-                    <div className="space-y-1.5">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                        <FileCode2 className="h-3.5 w-3.5" />
-                        <span>当前配置 JSON 快照（只读）</span>
-                      </div>
-                      <pre className="max-h-64 overflow-auto rounded-lg border border-border bg-muted/30 p-3 font-mono text-xs text-foreground">
-                        {JSON.stringify(config, null, 2)}
-                      </pre>
-                    </div>
                   </TabsContent>
                 </Tabs>
               </CardContent>

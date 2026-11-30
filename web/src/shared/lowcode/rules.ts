@@ -161,6 +161,15 @@ export function roundHalfAwayFromZero(value: unknown, digits?: unknown): number 
   return Number(`${sign < 0 ? '-' : ''}${formatBigIntDecimal(kept, n)}`);
 }
 
+function formatSignedBigIntDecimal(total: bigint, scale: number): number {
+  if (total === 0n) {
+    return 0;
+  }
+  const isNeg = total < 0n;
+  const absTotal = isNeg ? -total : total;
+  return Number(`${isNeg ? '-' : ''}${formatBigIntDecimal(absTotal, scale)}`);
+}
+
 /**
  * 使用 BigInt 定点缩放进行十进制求和，消除 IEEE-754 浮点误差（如 0.1 + 0.2 === 0.3）
  */
@@ -188,13 +197,65 @@ function sumDecimalValues(values: unknown[]): number {
     total += sign < 0 ? -scaled : scaled;
   }
 
-  if (total === 0n) {
+  return formatSignedBigIntDecimal(total, maxScale);
+}
+
+function toBigIntParts(value: unknown): { val: bigint; scale: number } | null {
+  const parsed = parseDecimalParts(value === null || value === undefined ? 0 : value);
+  if (!parsed) {
+    return null;
+  }
+  const raw = BigInt(parsed.digits);
+  return {
+    val: parsed.sign < 0 ? -raw : raw,
+    scale: parsed.scale,
+  };
+}
+
+function subDecimalValues(a: unknown, b: unknown): number {
+  const pa = toBigIntParts(a);
+  const pb = toBigIntParts(b);
+  if (!pa || !pb) {
+    return Number(a) - Number(b);
+  }
+  const maxScale = Math.max(pa.scale, pb.scale);
+  const left = pa.val * 10n ** BigInt(maxScale - pa.scale);
+  const right = pb.val * 10n ** BigInt(maxScale - pb.scale);
+  return formatSignedBigIntDecimal(left - right, maxScale);
+}
+
+function mulDecimalValues(values: unknown[]): number {
+  if (values.length === 0) {
     return 0;
   }
+  let acc = 1n;
+  let totalScale = 0;
+  for (const item of values) {
+    const part = toBigIntParts(item);
+    if (!part) {
+      return Number.NaN;
+    }
+    acc *= part.val;
+    totalScale += part.scale;
+  }
+  return formatSignedBigIntDecimal(acc, totalScale);
+}
 
-  const isNeg = total < 0n;
-  const absTotal = isNeg ? -total : total;
-  return Number(`${isNeg ? '-' : ''}${formatBigIntDecimal(absTotal, maxScale)}`);
+function divDecimalValues(a: unknown, b: unknown): number {
+  const pa = toBigIntParts(a);
+  const pb = toBigIntParts(b);
+  if (!pa || !pb) {
+    return Number(a) / Number(b);
+  }
+  if (pb.val === 0n) {
+    return Number(a) / 0;
+  }
+  // 将被除数对齐并放大 18 位十进制小数再整除，避免 0.3 / 0.1 浮点误差
+  const precision = 18;
+  const maxScale = Math.max(pa.scale, pb.scale);
+  const numerator = pa.val * 10n ** BigInt(maxScale - pa.scale + precision);
+  const denominator = pb.val * 10n ** BigInt(maxScale - pb.scale);
+  return formatSignedBigIntDecimal(numerator / denominator, precision);
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -216,6 +277,33 @@ function resolveDetailRows(data: unknown, rawDetailCode: string): unknown[] {
 }
 
 function registerCustomOperations(): void {
+  // 覆盖四则运算以消除 IEEE-754 浮点误差（与后端 .NET decimal 对齐）
+  jsonLogic.add_operation('+', (...args: unknown[]) => {
+    if (args.length === 0) {
+      return 0;
+    }
+    if (args.length === 1) {
+      const parsed = toBigIntParts(args[0]);
+      return parsed ? formatSignedBigIntDecimal(parsed.val, parsed.scale) : Number(args[0]);
+    }
+    return sumDecimalValues(args);
+  });
+
+  jsonLogic.add_operation('-', (...args: unknown[]) => {
+    if (args.length === 0) {
+      return 0;
+    }
+    if (args.length === 1) {
+      const parsed = toBigIntParts(args[0]);
+      return parsed ? formatSignedBigIntDecimal(-parsed.val, parsed.scale) : -Number(args[0]);
+    }
+    return subDecimalValues(args[0], args[1]);
+  });
+
+  jsonLogic.add_operation('*', (...args: unknown[]) => mulDecimalValues(args));
+
+  jsonLogic.add_operation('/', (a: unknown, b: unknown) => divDecimalValues(a, b));
+
   jsonLogic.add_operation('round', (value: unknown, digits?: unknown) =>
     roundHalfAwayFromZero(value, digits),
   );

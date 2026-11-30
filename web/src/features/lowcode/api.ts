@@ -158,3 +158,187 @@ export const lowcodeRuntimeApi = {
     return http.post<RuntimeOptionsResponse>('/lc/options', req);
   },
 };
+
+/** SQL 数据源详情 DTO */
+export interface SqlDatasourceDto {
+  id: string;
+  code: string;
+  name: string;
+  sqlText: string;
+  params: string[];
+  valueField: string;
+  labelField: string;
+  maxRows: number;
+  description?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** 新增或更新 SQL 数据源请求 */
+export interface SaveSqlDatasourceRequest {
+  code: string;
+  name: string;
+  sqlText: string;
+  params?: string[];
+  valueField: string;
+  labelField: string;
+  maxRows: number;
+  description?: string;
+}
+
+/** 临时 SQL 数据源试运行请求 */
+export interface TestSqlDatasourceRequest {
+  sqlText: string;
+  params?: string[];
+  valueField: string;
+  labelField: string;
+  maxRows: number;
+  keyword?: string;
+  page?: number;
+  pageSize?: number;
+  paramValues?: Record<string, unknown>;
+}
+
+/** 已保存 SQL 数据源试运行请求 */
+export interface TestSavedSqlDatasourceRequest {
+  keyword?: string;
+  page?: number;
+  pageSize?: number;
+  params?: Record<string, unknown>;
+}
+
+/** SQL 数据源试运行响应 */
+export interface SqlDatasourceTestResult {
+  items: RuntimeOptionItem[];
+  total: number;
+  columns: string[];
+}
+
+/** 低代码平台级 SQL 数据源管理接口 */
+export const lowcodeDatasourcesApi = {
+  page(query?: PageQuery): Promise<PagedResult<SqlDatasourceDto>> {
+    return http.get<PagedResult<SqlDatasourceDto>>('/lc/datasources', {
+      params: query,
+    });
+  },
+  all(): Promise<SqlDatasourceDto[]> {
+    return http.get<SqlDatasourceDto[]>('/lc/datasources/all');
+  },
+  get(id: string): Promise<SqlDatasourceDto> {
+    return http.get<SqlDatasourceDto>(
+      `/lc/datasources/${encodeURIComponent(id)}`,
+    );
+  },
+  create(data: SaveSqlDatasourceRequest): Promise<SqlDatasourceDto> {
+    return http.post<SqlDatasourceDto>('/lc/datasources', data);
+  },
+  update(id: string, data: SaveSqlDatasourceRequest): Promise<SqlDatasourceDto> {
+    return http.put<SqlDatasourceDto>(
+      `/lc/datasources/${encodeURIComponent(id)}`,
+      data,
+    );
+  },
+  remove(id: string): Promise<void> {
+    return http.delete<void>(`/lc/datasources/${encodeURIComponent(id)}`);
+  },
+  testAdhoc(data: TestSqlDatasourceRequest): Promise<SqlDatasourceTestResult> {
+    return http.post<SqlDatasourceTestResult>('/lc/datasources/test', data);
+  },
+  testById(
+    id: string,
+    data?: TestSavedSqlDatasourceRequest,
+  ): Promise<SqlDatasourceTestResult> {
+    return http.post<SqlDatasourceTestResult>(
+      `/lc/datasources/${encodeURIComponent(id)}/test`,
+      data ?? {},
+    );
+  },
+};
+
+/** 已注册页面生命周期处理器元信息 */
+export interface PageHandlerDescriptor {
+  pageCode: string;
+  description: string;
+}
+
+/** 已注册自定义操作处理器元信息 */
+export interface PageActionDescriptor {
+  code: string;
+  label: string;
+  pageCode: string;
+  description: string;
+}
+
+/** 低代码扩展点元数据响应 DTO */
+export interface ExtensibilityCatalogDto {
+  handlers: PageHandlerDescriptor[];
+  actions: PageActionDescriptor[];
+}
+
+/** 低代码扩展点目录查询接口 */
+export const lowcodeExtensibilityApi = {
+  list(): Promise<ExtensibilityCatalogDto> {
+    return http.get<ExtensibilityCatalogDto>('/lc/extensibility');
+  },
+};
+
+/** 页面角色×字段权限矩阵中的角色摘要 DTO */
+export interface PageFieldPermRoleDto {
+  roleId: string;
+  roleCode: string;
+  roleName: string;
+}
+
+/** 页面字段权限单项 DTO */
+export interface PageFieldPermItemDto {
+  fieldPath: string;
+  code: string;
+  label: string;
+  dataType: string;
+  mode: FieldPermissionMode;
+}
+
+/** 页面字段权限分组 DTO */
+export interface PageFieldPermGroupDto {
+  tableCode: string;
+  tableName: string;
+  role: number;
+  fields: PageFieldPermItemDto[];
+}
+
+/** 页面维度“角色 × 字段”权限矩阵 DTO */
+export interface PageFieldPermMatrixDto {
+  pageId: string;
+  pageCode: string;
+  pageName: string;
+  roles: PageFieldPermRoleDto[];
+  groups: PageFieldPermGroupDto[];
+  matrix: Record<string, Record<string, FieldPermissionMode>>;
+}
+
+/** 保存页面字段权限矩阵的单项配置 */
+export interface SavePageFieldPermItem {
+  roleId: string;
+  fieldPath: string;
+  mode: FieldPermissionMode;
+}
+
+/** 保存页面“角色 × 字段”权限矩阵请求 */
+export interface SavePageFieldPermsRequest {
+  items: SavePageFieldPermItem[];
+}
+
+/** 页面维度“角色 × 字段”权限矩阵接口 */
+export const lowcodeFieldPermMatrixApi = {
+  get(pageId: string): Promise<PageFieldPermMatrixDto> {
+    return http.get<PageFieldPermMatrixDto>(
+      `/lc/pages/${encodeURIComponent(pageId)}/field-perms`,
+    );
+  },
+  save(pageId: string, data: SavePageFieldPermsRequest): Promise<void> {
+    return http.put<void>(
+      `/lc/pages/${encodeURIComponent(pageId)}/field-perms`,
+      data,
+    );
+  },
+};

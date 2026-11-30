@@ -1,0 +1,565 @@
+import type { ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { Toaster } from 'sonner';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAuthStore } from '@/app/stores/authStore';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { MenuClient, MenuType } from '@/shared/api/types';
+import { PageStatus, type PageConfig, type PageDto } from '@/shared/lowcode';
+import LowCodeConfigPage from './index';
+
+const mocks = vi.hoisted(() => ({
+  page: vi.fn(),
+  create: vi.fn(),
+  update: vi.fn(),
+  remove: vi.fn(),
+  publishPreview: vi.fn(),
+  publish: vi.fn(),
+  menuTree: vi.fn(),
+  authMe: vi.fn(),
+  dsAll: vi.fn(),
+  extList: vi.fn(),
+  permMatrixGet: vi.fn(),
+  permMatrixSave: vi.fn(),
+  printPage: vi.fn(),
+}));
+
+vi.mock('../api', () => ({
+  lowcodePagesApi: {
+    page: mocks.page,
+    create: mocks.create,
+    update: mocks.update,
+    remove: mocks.remove,
+    publishPreview: mocks.publishPreview,
+    publish: mocks.publish,
+  },
+  lowcodeDatasourcesApi: {
+    all: mocks.dsAll,
+  },
+  lowcodeExtensibilityApi: {
+    list: mocks.extList,
+  },
+  lowcodeFieldPermMatrixApi: {
+    get: mocks.permMatrixGet,
+    save: mocks.permMatrixSave,
+  },
+}));
+
+vi.mock('@/features/print/api', () => ({
+  printTemplatesApi: {
+    page: mocks.printPage,
+  },
+}));
+
+vi.mock('@/app/http', () => ({
+  menuApi: {
+    tree: mocks.menuTree,
+  },
+  authApi: {
+    me: mocks.authMe,
+  },
+}));
+
+beforeAll(() => {
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    globalThis.ResizeObserver = class ResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+
+  window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  window.getComputedStyle = ((elt: Element) => {
+    void elt;
+    return {
+      getPropertyValue: () => '',
+    } as unknown as CSSStyleDeclaration;
+  }) as typeof window.getComputedStyle;
+});
+
+function renderConfig(ui: ReactNode) {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider delayDuration={200}>
+        {ui}
+        <Toaster />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function makeOrderConfig(): PageConfig {
+  return {
+    basic: {
+      code: 'purchase_order',
+      name: '采购订单',
+      layout: 'masterDetail',
+      audit: 'confirmAudit',
+      openMode: 'tab',
+    },
+    header: {
+      columns: 2,
+      groups: [],
+      fields: [
+        {
+          code: 'order_no',
+          label: '订单号',
+          dataType: 'string',
+          length: 64,
+          control: 'serial',
+          required: true,
+          default: { type: 'serial' },
+          list: { show: true },
+        },
+        {
+          code: 'supplier_id',
+          label: '供应商',
+          dataType: 'string',
+          length: 64,
+          control: 'select',
+          source: { type: 'sql', datasourceCode: '' },
+          list: { show: true },
+        },
+        {
+          code: 'total_amount',
+          label: '总金额',
+          dataType: 'decimal',
+          precision: 18,
+          scale: 2,
+          control: 'money',
+          list: { show: true, summary: 'sum' },
+        },
+      ],
+    },
+    details: [
+      {
+        code: 'items',
+        title: '采购明细',
+        allowAdd: true,
+        allowDelete: true,
+        fields: [
+          {
+            code: 'qty',
+            label: '数量',
+            dataType: 'decimal',
+            precision: 12,
+            scale: 2,
+            control: 'decimal',
+          },
+          {
+            code: 'price',
+            label: '单价',
+            dataType: 'decimal',
+            precision: 12,
+            scale: 2,
+            control: 'money',
+          },
+          {
+            code: 'amount',
+            label: '金额',
+            dataType: 'decimal',
+            precision: 18,
+            scale: 2,
+            control: 'money',
+          },
+        ],
+      },
+    ],
+    actions: {
+      builtin: {
+        add: true,
+        edit: true,
+        delete: true,
+        export: true,
+        print: true,
+        confirm: true,
+        audit: true,
+      },
+      custom: [],
+    },
+    prints: [],
+    rules: [
+      {
+        id: 'calc_line_amount',
+        type: 'compute',
+        scope: { detail: 'items' },
+        target: 'amount',
+        logic: { '*': [{ var: 'qty' }, { var: 'price' }] },
+      },
+      {
+        id: 'calc_total_amount',
+        type: 'compute',
+        scope: 'header',
+        target: 'total_amount',
+        logic: { sum: 'items.amount' },
+      },
+    ],
+    menu: {
+      parentId: '10',
+      icon: 'TableOutlined',
+      sort: 10,
+      client: 'Web',
+    },
+  };
+}
+
+describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
+  const poPage: PageDto = {
+    id: 'p-po',
+    code: 'purchase_order',
+    name: '采购订单',
+    status: PageStatus.Published,
+    publishedVersion: 1,
+    draftJson: JSON.stringify(makeOrderConfig()),
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useAuthStore.getState().clearAuth();
+    useAuthStore.setState({
+      permissions: [
+        'lowcode:page:view',
+        'lowcode:page:add',
+        'lowcode:page:edit',
+        'lowcode:page:delete',
+        'lowcode:page:publish',
+      ],
+      user: {
+        id: 'u1',
+        tenantId: 't1',
+        account: 'admin',
+        name: '管理员',
+        status: 1,
+        isSuperAdmin: false,
+        isTenantAdmin: true,
+      },
+    });
+
+    mocks.page.mockResolvedValue({
+      items: [poPage],
+      total: 1,
+      page: 1,
+      pageSize: 100,
+    });
+
+    mocks.menuTree.mockResolvedValue([
+      {
+        id: '10',
+        type: MenuType.Directory,
+        title: '低代码平台',
+        path: '/lc',
+        sort: 10,
+        visible: true,
+        client: MenuClient.Web,
+      },
+    ]);
+
+    mocks.extList.mockResolvedValue({
+      handlers: [{ pageCode: 'purchase_order', description: '采购订单生命周期处理器' }],
+      actions: [
+        {
+          code: 'recalculate',
+          label: '重算金额',
+          pageCode: '*',
+          description: '重算当前单据明细与总金额',
+        },
+        {
+          code: 'mark_urgent',
+          label: '标记加急',
+          pageCode: '*',
+          description: '标记订单为加急处理',
+        },
+      ],
+    });
+
+    mocks.printPage.mockResolvedValue({
+      items: [
+        {
+          id: 'tpl-1',
+          code: 'po_default',
+          name: '采购订单标准模板',
+          paperType: 'A4',
+          width: 210,
+          height: 297,
+          orientation: 'portrait',
+          templateJson: '{}',
+          lowCodeFormId: 'p-po',
+          status: 1,
+        },
+        {
+          id: 'tpl-2',
+          code: 'po_compact',
+          name: '采购订单简洁模板',
+          paperType: 'A5',
+          width: 148,
+          height: 210,
+          orientation: 'landscape',
+          templateJson: '{}',
+          status: 1,
+        },
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 200,
+    });
+
+    mocks.dsAll.mockResolvedValue([
+      {
+        id: 'ds-1',
+        code: 'active_suppliers',
+        name: '启用供应商列表',
+        sqlText: 'SELECT id, name FROM lc_supplier WHERE tenant_id = @tenant_id AND region = @region',
+        params: ['region'],
+        valueField: 'id',
+        labelField: 'name',
+        maxRows: 100,
+      },
+    ]);
+
+    mocks.permMatrixGet.mockResolvedValue({
+      pageId: 'p-po',
+      pageCode: 'purchase_order',
+      pageName: '采购订单',
+      roles: [
+        { roleId: 'r-buyer', roleCode: 'buyer', roleName: '采购员' },
+        { roleId: 'r-viewer', roleCode: 'viewer', roleName: '财务审计' },
+      ],
+      groups: [
+        {
+          tableCode: 'purchase_order',
+          tableName: '采购订单',
+          role: 1,
+          fields: [
+            {
+              fieldPath: 'header.order_no',
+              code: 'order_no',
+              label: '订单号',
+              dataType: 'string',
+              mode: 'Editable',
+            },
+            {
+              fieldPath: 'header.total_amount',
+              code: 'total_amount',
+              label: '总金额',
+              dataType: 'decimal',
+              mode: 'Editable',
+            },
+          ],
+        },
+      ],
+      matrix: {
+        'r-buyer': {
+          'header.order_no': 'Editable',
+          'header.total_amount': 'ReadOnly',
+        },
+        'r-viewer': {
+          'header.order_no': 'ReadOnly',
+          'header.total_amount': 'Hidden',
+        },
+      },
+    });
+    mocks.permMatrixSave.mockResolvedValue(undefined);
+  });
+
+  it('按规格顺序展示全部 8 个 Tab 并支持 SQL 数据源下拉选择', async () => {
+    const user = userEvent.setup();
+    renderConfig(<LowCodeConfigPage />);
+
+    await user.click(await screen.findByText('采购订单'));
+
+    const tabs = screen.getAllByRole('tab');
+    const tabLabels = tabs.map((t) => t.textContent?.trim());
+    expect(tabLabels).toEqual([
+      '基本信息',
+      '单头 (3)',
+      '单身 (1)',
+      '操作 (0)',
+      '打印 (0)',
+      '校验规则 (2)',
+      '菜单与权限',
+      '预览',
+    ]);
+
+    // 进入单头，选择供应商 SQL 字段并从平台数据源下拉中选择
+    await user.click(screen.getByRole('tab', { name: '单头 (3)' }));
+    await user.click(screen.getByText('供应商'));
+
+    const dsTrigger = await screen.findByLabelText('SQL 数据源');
+    await user.click(dsTrigger);
+    await user.click(await screen.findByText('启用供应商列表 (active_suppliers)'));
+
+    expect(await screen.findByText('@region')).toBeInTheDocument();
+  });
+
+  it('支持 Tab 4 操作配置：内置审核开关依赖提示 + 从扩展点下拉选择 handler', async () => {
+    const user = userEvent.setup();
+    renderConfig(<LowCodeConfigPage />);
+
+    await user.click(await screen.findByText('采购订单'));
+    await user.click(screen.getByRole('tab', { name: /操作 \(0\)/ }));
+
+    expect(
+      screen.getByText(/purchase_order · 采购订单生命周期处理器/),
+    ).toBeInTheDocument();
+
+    // 添加自定义操作并从 /lc/extensibility 下拉选择 handler
+    await user.type(screen.getByLabelText('新增自定义操作名称'), '重算金额');
+    await user.click(screen.getByRole('button', { name: /添加操作/ }));
+
+    expect(screen.getByRole('tab', { name: /操作 \(1\)/ })).toBeInTheDocument();
+    const handlerSelect = screen.getByLabelText('后端动作处理器');
+    await user.click(handlerSelect);
+    await user.click(
+      await screen.findByText('标记加急 (mark_urgent · 全局)'),
+    );
+
+    // 切换到无审核模式后，确认/审核开关置灰并显示依赖提示
+    await user.click(screen.getByRole('tab', { name: '基本信息' }));
+    await user.click(screen.getByLabelText('审核模式'));
+    await user.click(await screen.findByText('无审核流程 (none)'));
+
+    await user.click(screen.getByRole('tab', { name: /操作 \(1\)/ }));
+    expect(screen.getByText('“确认”与“审核”按钮依赖审核模式')).toBeInTheDocument();
+    expect(screen.getByLabelText('内置操作-确认 / 取消确认')).toBeDisabled();
+    expect(screen.getByLabelText('内置操作-审核 / 反审核')).toBeDisabled();
+  });
+
+  it('支持 Tab 5 打印绑定与唯一默认模板切换', async () => {
+    const user = userEvent.setup();
+    renderConfig(<LowCodeConfigPage />);
+
+    await user.click(await screen.findByText('采购订单'));
+    await user.click(screen.getByRole('tab', { name: /打印 \(0\)/ }));
+
+    expect(await screen.findByText('采购订单标准模板')).toBeInTheDocument();
+    const bindButtons = screen.getAllByRole('button', { name: /绑定/ });
+    await user.click(bindButtons[0]);
+    expect(screen.getByRole('tab', { name: /打印 \(1\)/ })).toBeInTheDocument();
+    expect(screen.getByText('默认模板')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /绑定/ }));
+    expect(screen.getByRole('tab', { name: /打印 \(2\)/ })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /设为默认/ }));
+    expect(screen.getAllByText('默认模板')).toHaveLength(1);
+  });
+
+  it('支持 Tab 6 规则编排、JSON源码切换及循环依赖实时预警', async () => {
+    const user = userEvent.setup();
+    renderConfig(<LowCodeConfigPage />);
+
+    await user.click(await screen.findByText('采购订单'));
+    await user.click(screen.getByRole('tab', { name: /校验规则 \(2\)/ }));
+
+    expect(screen.getByText('规则列表 (2)')).toBeInTheDocument();
+
+    // 添加一条自环计算规则，验证 detectRuleCycles 实时弹窗报警
+    await user.click(screen.getByRole('button', { name: /添加计算规则/ }));
+    expect(screen.getByRole('tab', { name: /校验规则 \(3\)/ })).toBeInTheDocument();
+
+    expect(
+      await screen.findByText(/检测到计算规则存在循环依赖/),
+    ).toBeInTheDocument();
+
+    // 切换到 JSON 源码模式修改表达式
+    await user.click(screen.getByRole('tab', { name: /JSON源码/ }));
+    const rawJson = screen.getByLabelText('规则 JSON 源码');
+    await user.clear(rawJson);
+    await user.type(rawJson, '100');
+    await user.tab();
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText(/检测到计算规则存在循环依赖/),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it('支持 Tab 7 角色×字段权限矩阵保存，并在 Tab 8 实时联动预览计算与权限隐藏', async () => {
+    const user = userEvent.setup();
+    renderConfig(<LowCodeConfigPage />);
+
+    await user.click(await screen.findByText('采购订单'));
+
+    // Tab 7: 加载并修改矩阵后保存
+    await user.click(screen.getByRole('tab', { name: '菜单与权限' }));
+    const matrixTable = await screen.findByRole('table', { name: '角色字段权限矩阵' });
+    expect(within(matrixTable).getByText('采购员')).toBeInTheDocument();
+    expect(within(matrixTable).getByText('财务审计')).toBeInTheDocument();
+
+    // 将“采购员 - 订单号”修改为只读（未保存草稿态），验证 Tab 8 立即反映
+    const cellSelect = screen.getByLabelText('采购员-订单号-权限');
+    await user.click(cellSelect);
+    await user.click(await screen.findByRole('option', { name: '只读' }));
+
+    // 保存权限矩阵
+    await user.click(screen.getByRole('button', { name: /保存权限矩阵/ }));
+    await waitFor(() => {
+      expect(mocks.permMatrixSave).toHaveBeenCalledWith(
+        'p-po',
+        expect.objectContaining({
+          items: expect.arrayContaining([
+            expect.objectContaining({
+              roleId: 'r-buyer',
+              fieldPath: 'header.order_no',
+              mode: 'ReadOnly',
+            }),
+          ]),
+        }),
+      );
+    });
+
+    // Tab 8: 实时预览自动计算 qty * price -> amount, sum -> total_amount
+    await user.click(screen.getByRole('tab', { name: '预览' }));
+    const totalInput = screen.getByLabelText('预览-总金额') as HTMLInputElement;
+    // 默认生成 2 行：行1 qty=2,price=50 => 100；行2 qty=3,price=75 => 225；合计 325
+    expect(Number(totalInput.value)).toBe(325);
+
+    // 修改第一行数量 2 -> 4，金额变为 200，总金额联动变为 425
+    const row0Qty = screen.getByLabelText('预览-items-0-数量') as HTMLInputElement;
+    await user.clear(row0Qty);
+    await user.type(row0Qty, '4');
+    await waitFor(() => {
+      expect(Number((screen.getByLabelText('预览-总金额') as HTMLInputElement).value)).toBe(425);
+    });
+
+    // 切换模拟角色为“财务审计 (viewer)”，其中 total_amount 为 Hidden
+    await user.click(screen.getByLabelText('模拟角色'));
+    await user.click(await screen.findByText('角色：财务审计 (viewer)'));
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText('预览-总金额')).not.toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('预览-订单号')).toBeDisabled();
+
+    // 切换到列表预览，确认 Hidden 字段在列表中也被隐藏
+    await user.click(screen.getByRole('tab', { name: /列表预览/ }));
+    const listPreviewTable = screen.getByRole('table', { name: '列表预览表格' });
+    expect(within(listPreviewTable).queryByText('总金额')).not.toBeInTheDocument();
+    expect(within(listPreviewTable).getByText('订单号')).toBeInTheDocument();
+  });
+});

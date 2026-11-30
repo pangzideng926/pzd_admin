@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Plus, Sparkles, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -8,6 +9,7 @@ import { SimpleSelect } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
+import { lowcodeDatasourcesApi } from '../api';
 import {
   SELECTION_CONTROLS,
   suggestFieldCode,
@@ -206,6 +208,41 @@ export function FieldEditor({
   groups = [],
   onChange,
 }: FieldEditorProps) {
+  const [dsSearch, setDsSearch] = useState('');
+  const [manualSqlInput, setManualSqlInput] = useState(false);
+
+  const datasourcesQuery = useQuery({
+    queryKey: ['lowcode-datasources', 'all'],
+    queryFn: () => lowcodeDatasourcesApi.all(),
+    enabled: field.source?.type === 'sql',
+    staleTime: 60 * 1000,
+  });
+
+  const sqlDatasources = useMemo(
+    () => datasourcesQuery.data ?? [],
+    [datasourcesQuery.data],
+  );
+
+  const filteredSqlDatasources = useMemo(() => {
+    const kw = dsSearch.trim().toLowerCase();
+    if (!kw) return sqlDatasources;
+    return sqlDatasources.filter(
+      (ds) =>
+        ds.code.toLowerCase().includes(kw) ||
+        ds.name.toLowerCase().includes(kw),
+    );
+  }, [sqlDatasources, dsSearch]);
+
+  const currentSqlCode =
+    field.source?.type === 'sql' ? field.source.datasourceCode : '';
+
+  const selectedSqlDatasource = useMemo(() => {
+    if (!currentSqlCode) {
+      return null;
+    }
+    return sqlDatasources.find((ds) => ds.code === currentSqlCode) ?? null;
+  }, [currentSqlCode, sqlDatasources]);
+
   const compatible = isControlCompatible(field.dataType, field.control);
   const needsSource = SELECTION_CONTROLS.has(field.control);
 
@@ -733,12 +770,23 @@ export function FieldEditor({
 
           {field.source?.type === 'sql' ? (
             <div className="space-y-2">
-              <div className="space-y-1">
+              <div className="flex items-center justify-between">
                 <Label htmlFor="field-source-sql-code" className="text-xs">
-                  数据源编码 (datasourceCode)
+                  选择 SQL 数据源 (datasourceCode)
                 </Label>
+                <button
+                  type="button"
+                  className="cursor-pointer text-[11px] text-primary hover:underline"
+                  onClick={() => setManualSqlInput((v) => !v)}
+                >
+                  {manualSqlInput ? '切换下拉选择' : '手动输入编码'}
+                </button>
+              </div>
+
+              {manualSqlInput ? (
                 <Input
                   id="field-source-sql-code"
+                  aria-label="数据源编码"
                   value={field.source.datasourceCode}
                   placeholder="例如：active_suppliers"
                   onChange={(e) => {
@@ -749,7 +797,98 @@ export function FieldEditor({
                     });
                   }}
                 />
-              </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {sqlDatasources.length > 5 ? (
+                    <Input
+                      aria-label="筛选 SQL 数据源"
+                      placeholder="按名称或编码筛选..."
+                      className="h-7 text-xs"
+                      value={dsSearch}
+                      onChange={(e) => setDsSearch(e.target.value)}
+                    />
+                  ) : null}
+                  <SimpleSelect
+                    id="field-source-sql-code"
+                    aria-label="SQL 数据源"
+                    value={field.source.datasourceCode}
+                    placeholder={
+                      datasourcesQuery.isLoading
+                        ? '正在加载 SQL 数据源...'
+                        : '请选择平台 SQL 数据源'
+                    }
+                    onValueChange={(val) => {
+                      if (field.source?.type !== 'sql') return;
+                      updateSource({
+                        ...field.source,
+                        datasourceCode: val,
+                      });
+                    }}
+                    options={[
+                      ...(currentSqlCode &&
+                      !filteredSqlDatasources.some(
+                        (d) => d.code === currentSqlCode,
+                      )
+                        ? [
+                            {
+                              label: currentSqlCode,
+                              value: currentSqlCode,
+                            },
+                          ]
+                        : []),
+                      ...filteredSqlDatasources.map((ds) => ({
+                        label: `${ds.name} (${ds.code})`,
+                        value: ds.code,
+                      })),
+                    ]}
+                  />
+                </div>
+              )}
+
+              {selectedSqlDatasource ? (
+                <div className="space-y-1.5 rounded-md border border-border bg-muted/30 p-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="font-medium text-foreground">
+                      值字段：<code className="font-mono">{selectedSqlDatasource.valueField}</code>
+                      {' · '}
+                      显示字段：<code className="font-mono">{selectedSqlDatasource.labelField}</code>
+                      {' · '}
+                      上限 {selectedSqlDatasource.maxRows} 行
+                    </span>
+                    {selectedSqlDatasource.params.length > 0 ? (
+                      <button
+                        type="button"
+                        className="cursor-pointer text-primary hover:underline"
+                        onClick={() => {
+                          if (field.source?.type !== 'sql') return;
+                          const nextParams = { ...(field.source.params ?? {}) };
+                          for (const p of selectedSqlDatasource.params) {
+                            if (!(p in nextParams)) {
+                              nextParams[p] = '';
+                            }
+                          }
+                          updateSource({ ...field.source, params: nextParams });
+                        }}
+                      >
+                        填充声明参数
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-muted-foreground">声明参数：</span>
+                    {selectedSqlDatasource.params.length === 0 ? (
+                      <span className="text-muted-foreground">无自定义参数（仅系统参数）</span>
+                    ) : (
+                      selectedSqlDatasource.params.map((p) => (
+                        <Badge key={p} variant="outline" className="px-1.5 py-0 font-mono text-[10px]">
+                          @{p}
+                        </Badge>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ) : null}
+
               <KeyValueMapEditor
                 title="查询参数绑定 (params)"
                 keyPlaceholder="SQL 参数名"
