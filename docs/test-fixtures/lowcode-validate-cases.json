@@ -1,0 +1,744 @@
+{
+  "cases": [
+    {
+      "name": "valid_single_page",
+      "config": {
+        "basic": {
+          "code": "customer_info",
+          "name": "客户档案",
+          "layout": "single",
+          "audit": "none",
+          "openMode": "drawer",
+          "drawer": {
+            "placement": "right",
+            "size": 60
+          },
+          "description": "单表客户档案配置"
+        },
+        "header": {
+          "columns": 2,
+          "groups": [
+            { "code": "base", "title": "基本信息" },
+            { "code": "finance", "title": "财务信息" }
+          ],
+          "fields": [
+            {
+              "code": "cust_no",
+              "label": "客户编号",
+              "dataType": "string",
+              "length": 64,
+              "control": "serial",
+              "required": true,
+              "unique": true,
+              "default": { "type": "serial", "value": "KH{yyMMdd}{seq:4}" },
+              "form": { "span": 1, "group": "base" },
+              "list": { "show": true, "width": 160, "sortable": true, "quickFilter": true }
+            },
+            {
+              "code": "cust_name",
+              "label": "客户名称",
+              "dataType": "string",
+              "length": 120,
+              "control": "input",
+              "required": true,
+              "form": { "span": 1, "group": "base" },
+              "list": { "show": true, "width": 200, "condition": true }
+            },
+            {
+              "code": "level",
+              "label": "客户等级",
+              "dataType": "string",
+              "length": 32,
+              "control": "select",
+              "source": {
+                "type": "options",
+                "options": [
+                  { "value": "A", "label": "核心客户" },
+                  { "value": "B", "label": "普通客户" }
+                ]
+              },
+              "list": { "show": true, "columnFilter": true }
+            },
+            {
+              "code": "credit_limit",
+              "label": "信用额度",
+              "dataType": "decimal",
+              "precision": 18,
+              "scale": 2,
+              "control": "money",
+              "form": { "group": "finance" },
+              "list": { "show": true, "summary": "sum" }
+            },
+            {
+              "code": "owner_id",
+              "label": "负责人",
+              "dataType": "int",
+              "control": "currentUser",
+              "default": { "type": "currentUser" },
+              "list": { "show": true }
+            },
+            {
+              "code": "is_vip",
+              "label": "重点客户",
+              "dataType": "bool",
+              "control": "switch",
+              "default": { "type": "const", "value": false },
+              "list": { "show": true }
+            },
+            {
+              "code": "register_date",
+              "label": "建档日期",
+              "dataType": "date",
+              "control": "date",
+              "default": { "type": "today" },
+              "list": { "show": true }
+            },
+            {
+              "code": "remark",
+              "label": "备注",
+              "dataType": "text",
+              "control": "textarea",
+              "list": { "show": false }
+            }
+          ]
+        },
+        "details": [],
+        "actions": {
+          "builtin": {
+            "add": true,
+            "edit": true,
+            "delete": true,
+            "export": true,
+            "print": true,
+            "confirm": false,
+            "audit": false
+          },
+          "custom": []
+        },
+        "prints": [],
+        "rules": [
+          {
+            "id": "r_credit_positive",
+            "type": "validate",
+            "scope": "header",
+            "logic": { ">=": [{ "var": "credit_limit" }, 0] },
+            "message": "信用额度不能为负数",
+            "trigger": "save"
+          }
+        ],
+        "menu": {
+          "parentId": "0",
+          "icon": "UserOutlined",
+          "sort": 10,
+          "client": "Web"
+        }
+      },
+      "expectedValid": true,
+      "expectedErrorCodes": []
+    },
+    {
+      "name": "valid_master_detail_confirm_audit",
+      "config": {
+        "basic": {
+          "code": "purchase_order",
+          "name": "采购订单",
+          "layout": "masterDetail",
+          "audit": "confirmAudit",
+          "openMode": "tab",
+          "description": "主从采购订单"
+        },
+        "header": {
+          "columns": 3,
+          "fields": [
+            {
+              "code": "order_no",
+              "label": "订单号",
+              "dataType": "string",
+              "length": 64,
+              "control": "serial",
+              "required": true,
+              "unique": true,
+              "list": { "show": true, "sortable": true, "quickFilter": true }
+            },
+            {
+              "code": "order_date",
+              "label": "订单日期",
+              "dataType": "date",
+              "control": "date",
+              "required": true,
+              "list": { "show": true }
+            },
+            {
+              "code": "delivery_date",
+              "label": "交货日期",
+              "dataType": "date",
+              "control": "date",
+              "list": { "show": true }
+            },
+            {
+              "code": "status",
+              "label": "业务状态",
+              "dataType": "string",
+              "length": 32,
+              "control": "radio",
+              "source": { "type": "dict", "dictCode": "po_status" },
+              "list": { "show": true }
+            },
+            {
+              "code": "total_amount",
+              "label": "订单总额",
+              "dataType": "decimal",
+              "precision": 18,
+              "scale": 2,
+              "control": "decimal",
+              "list": { "show": true, "summary": "sum" }
+            },
+            {
+              "code": "buyer_org",
+              "label": "采购部门",
+              "dataType": "string",
+              "length": 64,
+              "control": "currentOrg",
+              "list": { "show": false }
+            }
+          ]
+        },
+        "details": [
+          {
+            "code": "items",
+            "title": "采购明细",
+            "minRows": 1,
+            "allowAdd": true,
+            "allowDelete": true,
+            "uniqueBy": ["sku_code"],
+            "fields": [
+              {
+                "code": "sku_code",
+                "label": "物料编码",
+                "dataType": "string",
+                "length": 64,
+                "control": "lookup",
+                "required": true,
+                "source": {
+                  "type": "page",
+                  "pageCode": "material",
+                  "valueField": "code",
+                  "labelField": "name"
+                },
+                "list": { "show": true }
+              },
+              {
+                "code": "qty",
+                "label": "数量",
+                "dataType": "int",
+                "control": "int",
+                "required": true,
+                "list": { "show": true }
+              },
+              {
+                "code": "price",
+                "label": "单价",
+                "dataType": "decimal",
+                "precision": 12,
+                "scale": 4,
+                "control": "decimal",
+                "required": true,
+                "list": { "show": true }
+              },
+              {
+                "code": "amount",
+                "label": "金额",
+                "dataType": "decimal",
+                "precision": 18,
+                "scale": 2,
+                "control": "money",
+                "list": { "show": true, "summary": "sum" }
+              }
+            ]
+          }
+        ],
+        "actions": {
+          "builtin": {
+            "add": true,
+            "edit": true,
+            "delete": true,
+            "export": true,
+            "print": true,
+            "confirm": true,
+            "audit": true
+          },
+          "custom": [
+            {
+              "code": "close_order",
+              "label": "关闭订单",
+              "position": "toolbar",
+              "handler": "CloseOrderHandler",
+              "multiple": true
+            }
+          ]
+        },
+        "prints": [
+          { "templateCode": "po_standard", "isDefault": true }
+        ],
+        "rules": [
+          {
+            "id": "r_line_amount",
+            "type": "compute",
+            "scope": { "detail": "items" },
+            "target": "amount",
+            "logic": { "*": [{ "var": "qty" }, { "var": "price" }] },
+            "trigger": "change"
+          },
+          {
+            "id": "r_header_total",
+            "type": "compute",
+            "scope": "header",
+            "target": "total_amount",
+            "logic": { "sum": [{ "var": "details.items.amount" }] },
+            "trigger": "change"
+          },
+          {
+            "id": "r_qty_gt_zero",
+            "type": "validate",
+            "scope": { "detail": "items" },
+            "logic": { ">": [{ "var": "qty" }, 0] },
+            "message": "采购数量必须大于0",
+            "trigger": "save"
+          },
+          {
+            "id": "r_delivery_date",
+            "type": "validate",
+            "scope": "header",
+            "logic": { ">=": [{ "var": "delivery_date" }, { "var": "order_date" }] },
+            "message": "交货日期不能早于订单日期",
+            "trigger": "save"
+          }
+        ],
+        "menu": {
+          "parentId": "0",
+          "icon": "ShoppingCartOutlined",
+          "sort": 20,
+          "client": "All"
+        }
+      },
+      "expectedValid": true,
+      "expectedErrorCodes": []
+    },
+    {
+      "name": "invalid_page_code",
+      "config": {
+        "basic": {
+          "code": "123_BadCode",
+          "name": "非法编码页面",
+          "layout": "single",
+          "audit": "none",
+          "openMode": "drawer",
+          "drawer": { "placement": "right", "size": 50 }
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "title", "label": "标题", "dataType": "string", "length": 100, "control": "input" }
+          ]
+        },
+        "details": [],
+        "actions": { "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false }, "custom": [] },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["INVALID_CODE"]
+    },
+    {
+      "name": "invalid_nested_codes",
+      "config": {
+        "basic": {
+          "code": "valid_page",
+          "name": "嵌套编码异常",
+          "layout": "masterDetail",
+          "audit": "none",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "groups": [{ "code": "BadGroup", "title": "分组" }],
+          "fields": [
+            { "code": "BadField", "label": "标题", "dataType": "string", "length": 100, "control": "input" }
+          ]
+        },
+        "details": [
+          {
+            "code": "BadDetail",
+            "title": "明细",
+            "allowAdd": true,
+            "allowDelete": true,
+            "fields": [
+              { "code": "9_col", "label": "列", "dataType": "string", "length": 50, "control": "input" }
+            ]
+          }
+        ],
+        "actions": {
+          "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false },
+          "custom": [
+            { "code": "bad-action", "label": "非法操作", "position": "row" }
+          ]
+        },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["INVALID_CODE"]
+    },
+    {
+      "name": "duplicate_codes",
+      "config": {
+        "basic": {
+          "code": "dup_page",
+          "name": "重复编码页面",
+          "layout": "masterDetail",
+          "audit": "none",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "groups": [
+            { "code": "grp", "title": "分组1" },
+            { "code": "grp", "title": "分组2" }
+          ],
+          "fields": [
+            { "code": "title", "label": "标题1", "dataType": "string", "length": 100, "control": "input" },
+            { "code": "title", "label": "标题2", "dataType": "string", "length": 100, "control": "input" }
+          ]
+        },
+        "details": [
+          {
+            "code": "items",
+            "title": "明细1",
+            "allowAdd": true,
+            "allowDelete": true,
+            "fields": [
+              { "code": "sku", "label": "编码1", "dataType": "string", "length": 50, "control": "input" },
+              { "code": "sku", "label": "编码2", "dataType": "string", "length": 50, "control": "input" }
+            ]
+          },
+          {
+            "code": "items",
+            "title": "明细2",
+            "allowAdd": true,
+            "allowDelete": true,
+            "fields": [
+              { "code": "note", "label": "说明", "dataType": "string", "length": 50, "control": "input" }
+            ]
+          }
+        ],
+        "actions": {
+          "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false },
+          "custom": [
+            { "code": "approve", "label": "操作1", "position": "row" },
+            { "code": "approve", "label": "操作2", "position": "toolbar" }
+          ]
+        },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["DUPLICATE_CODE"]
+    },
+    {
+      "name": "reserved_column_names",
+      "config": {
+        "basic": {
+          "code": "reserved_test",
+          "name": "保留字段检测",
+          "layout": "masterDetail",
+          "audit": "confirmAudit",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "tenant_id", "label": "租户", "dataType": "int", "control": "int" },
+            { "code": "row_version", "label": "版本", "dataType": "int", "control": "int" },
+            { "code": "doc_status", "label": "单据状态", "dataType": "int", "control": "int" }
+          ]
+        },
+        "details": [
+          {
+            "code": "items",
+            "title": "明细",
+            "allowAdd": true,
+            "allowDelete": true,
+            "fields": [
+              { "code": "header_id", "label": "主表ID", "dataType": "int", "control": "int" },
+              { "code": "sort", "label": "排序", "dataType": "int", "control": "int" }
+            ]
+          }
+        ],
+        "actions": { "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": true, "audit": true }, "custom": [] },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["RESERVED_COLUMN"]
+    },
+    {
+      "name": "control_datatype_mismatch",
+      "config": {
+        "basic": {
+          "code": "mismatch_test",
+          "name": "控件类型不匹配",
+          "layout": "single",
+          "audit": "none",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "f_int_switch", "label": "整数开关", "dataType": "int", "control": "switch" },
+            { "code": "f_decimal_input", "label": "小数输入", "dataType": "decimal", "precision": 10, "scale": 2, "control": "input" },
+            { "code": "f_date_datetime", "label": "日期时间", "dataType": "date", "control": "datetime" },
+            { "code": "f_bool_input", "label": "布尔输入", "dataType": "bool", "control": "input" }
+          ]
+        },
+        "details": [],
+        "actions": { "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false }, "custom": [] },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["CONTROL_DATATYPE_MISMATCH"]
+    },
+    {
+      "name": "missing_source_for_selection_controls",
+      "config": {
+        "basic": {
+          "code": "missing_source_test",
+          "name": "选择控件缺少数据源",
+          "layout": "single",
+          "audit": "none",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "f_select", "label": "下拉", "dataType": "string", "length": 32, "control": "select" },
+            { "code": "f_multi", "label": "多选", "dataType": "string", "length": 200, "control": "multiSelect" },
+            { "code": "f_radio", "label": "单选", "dataType": "string", "length": 32, "control": "radio" },
+            { "code": "f_lookup", "label": "弹窗选择", "dataType": "string", "length": 64, "control": "lookup" }
+          ]
+        },
+        "details": [],
+        "actions": { "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false }, "custom": [] },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["MISSING_SOURCE"]
+    },
+    {
+      "name": "invalid_decimal_bounds",
+      "config": {
+        "basic": {
+          "code": "decimal_bounds",
+          "name": "小数精度超限",
+          "layout": "single",
+          "audit": "none",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "too_big", "label": "超大精度", "dataType": "decimal", "precision": 39, "scale": 2, "control": "decimal" },
+            { "code": "scale_gt_p", "label": "小数超精度", "dataType": "decimal", "precision": 10, "scale": 12, "control": "money" }
+          ]
+        },
+        "details": [],
+        "actions": { "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false }, "custom": [] },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["INVALID_DECIMAL"]
+    },
+    {
+      "name": "invalid_string_length",
+      "config": {
+        "basic": {
+          "code": "string_length",
+          "name": "字符串长度超限",
+          "layout": "single",
+          "audit": "none",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "zero_len", "label": "零长度", "dataType": "string", "length": 0, "control": "input" },
+            { "code": "over_len", "label": "超长字段", "dataType": "string", "length": 4001, "control": "input" }
+          ]
+        },
+        "details": [],
+        "actions": { "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false }, "custom": [] },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["INVALID_LENGTH"]
+    },
+    {
+      "name": "missing_detail_table_in_master_detail",
+      "config": {
+        "basic": {
+          "code": "missing_detail",
+          "name": "主从缺少明细表",
+          "layout": "masterDetail",
+          "audit": "none",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "title", "label": "标题", "dataType": "string", "length": 100, "control": "input" }
+          ]
+        },
+        "details": [],
+        "actions": { "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false }, "custom": [] },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["MISSING_DETAIL_TABLE"]
+    },
+    {
+      "name": "invalid_drawer_size",
+      "config": {
+        "basic": {
+          "code": "bad_drawer",
+          "name": "抽屉尺寸超限",
+          "layout": "single",
+          "audit": "none",
+          "openMode": "drawer",
+          "drawer": { "placement": "right", "size": 5 }
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "title", "label": "标题", "dataType": "string", "length": 100, "control": "input" }
+          ]
+        },
+        "details": [],
+        "actions": { "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false }, "custom": [] },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["INVALID_DRAWER_SIZE"]
+    },
+    {
+      "name": "invalid_rule_target_and_unknown_field_ref",
+      "config": {
+        "basic": {
+          "code": "bad_rules",
+          "name": "规则引用异常",
+          "layout": "masterDetail",
+          "audit": "none",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "total", "label": "总额", "dataType": "decimal", "precision": 12, "scale": 2, "control": "decimal" }
+          ]
+        },
+        "details": [
+          {
+            "code": "items",
+            "title": "明细",
+            "allowAdd": true,
+            "allowDelete": true,
+            "fields": [
+              { "code": "qty", "label": "数量", "dataType": "int", "control": "int" }
+            ]
+          }
+        ],
+        "actions": { "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false }, "custom": [] },
+        "prints": [],
+        "rules": [
+          {
+            "id": "r1",
+            "type": "compute",
+            "scope": "header",
+            "target": "missing_target",
+            "logic": { "+": [1, 2] },
+            "trigger": "change"
+          },
+          {
+            "id": "r2",
+            "type": "validate",
+            "scope": "header",
+            "logic": { ">": [{ "var": "ghost_field" }, 0] },
+            "message": "引用不存在字段",
+            "trigger": "save"
+          },
+          {
+            "id": "r3",
+            "type": "validate",
+            "scope": { "detail": "items" },
+            "logic": { ">": [{ "var": "unknown_detail_col" }, 0] },
+            "message": "明细引用不存在字段",
+            "trigger": "save"
+          }
+        ],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["INVALID_RULE_TARGET", "UNKNOWN_FIELD_REF"]
+    },
+    {
+      "name": "invalid_unique_by_column",
+      "config": {
+        "basic": {
+          "code": "bad_unique_by",
+          "name": "明细唯一键不存在",
+          "layout": "masterDetail",
+          "audit": "none",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "title", "label": "标题", "dataType": "string", "length": 100, "control": "input" }
+          ]
+        },
+        "details": [
+          {
+            "code": "items",
+            "title": "明细",
+            "allowAdd": true,
+            "allowDelete": true,
+            "uniqueBy": ["not_in_fields"],
+            "fields": [
+              { "code": "sku", "label": "编码", "dataType": "string", "length": 50, "control": "input" }
+            ]
+          }
+        ],
+        "actions": { "builtin": { "add": true, "edit": true, "delete": true, "export": false, "print": false, "confirm": false, "audit": false }, "custom": [] },
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["INVALID_UNIQUE_BY"]
+    }
+  ]
+}
