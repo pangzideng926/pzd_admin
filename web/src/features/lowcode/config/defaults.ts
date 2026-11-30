@@ -163,6 +163,7 @@ export function createDefaultPageConfig(): PageConfig {
         edit: true,
         delete: true,
         export: true,
+        import: true,
         print: true,
         confirm: false,
         audit: false,
@@ -228,6 +229,7 @@ export function normalizePageConfig(
         edit: rawConfig.actions?.builtin?.edit ?? true,
         delete: rawConfig.actions?.builtin?.delete ?? true,
         export: rawConfig.actions?.builtin?.export ?? true,
+        import: rawConfig.actions?.builtin?.import ?? true,
         print: rawConfig.actions?.builtin?.print ?? true,
         confirm: rawConfig.actions?.builtin?.confirm ?? false,
         audit: rawConfig.actions?.builtin?.audit ?? false,
@@ -290,6 +292,7 @@ export function buildPreviewPermissionCodes(
   if (builtin.edit) list.push({ code: `lc:${pageCode}:edit`, label: '编辑' });
   if (builtin.delete) list.push({ code: `lc:${pageCode}:delete`, label: '删除' });
   if (builtin.export) list.push({ code: `lc:${pageCode}:export`, label: '导出' });
+  if (builtin.import !== false) list.push({ code: `lc:${pageCode}:import`, label: '导入' });
   if (builtin.print) list.push({ code: `lc:${pageCode}:print`, label: '打印' });
   if (auditEnabled && builtin.confirm) {
     list.push({ code: `lc:${pageCode}:confirm`, label: '确认' });

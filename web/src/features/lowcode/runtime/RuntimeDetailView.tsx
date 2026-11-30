@@ -5,6 +5,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Clock,
+  History,
   Loader2,
   Lock,
   Save,
@@ -46,6 +47,7 @@ import {
 } from '../api';
 import { DetailTableEditor } from './DetailTableEditor';
 import { FieldControl } from './FieldControl';
+import { RecordChangeLogDrawer } from './RecordChangeLogDrawer';
 import {
   AuditStatusDropdownButton,
   CustomActionsDropdownButton,
@@ -135,6 +137,7 @@ export function RuntimeDetailView({
   } | null>(null);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [changeLogOpen, setChangeLogOpen] = useState(false);
   const [submitError, setSubmitError] = useState<{
     message: string;
     errors?: ValidationErrorItem[];
@@ -210,6 +213,9 @@ export function RuntimeDetailView({
       await queryClient.invalidateQueries({
         queryKey: ['lowcode-runtime', 'record', code],
       });
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'change-logs', code],
+      });
       onSaved();
     },
     onError: (err) => {
@@ -230,6 +236,9 @@ export function RuntimeDetailView({
       await queryClient.invalidateQueries({
         queryKey: ['lowcode-runtime', 'page', code],
       });
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'change-logs', code],
+      });
       onSaved();
     },
   });
@@ -246,6 +255,9 @@ export function RuntimeDetailView({
       });
       await queryClient.invalidateQueries({
         queryKey: ['lowcode-runtime', 'page', code],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'change-logs', code],
       });
     },
   });
@@ -267,6 +279,9 @@ export function RuntimeDetailView({
       });
       await queryClient.invalidateQueries({
         queryKey: ['lowcode-runtime', 'page', code],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'change-logs', code],
       });
     },
   });
@@ -475,6 +490,18 @@ export function RuntimeDetailView({
           selectedIds={recordId ? [recordId] : []}
           size="sm"
         />
+      ) : null}
+
+      {!isNew && recordId ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setChangeLogOpen(true)}
+        >
+          <History className="h-3.5 w-3.5" />
+          变更记录
+        </Button>
       ) : null}
 
       {!isNew && isAuditEnabled ? (
@@ -728,6 +755,14 @@ export function RuntimeDetailView({
         onConfirm={async () => {
           await deleteMutation.mutateAsync();
         }}
+      />
+
+      <RecordChangeLogDrawer
+        open={changeLogOpen}
+        code={code}
+        pageName={pageName}
+        recordId={recordId}
+        onOpenChange={setChangeLogOpen}
       />
     </>
   );

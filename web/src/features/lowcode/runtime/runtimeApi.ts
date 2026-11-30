@@ -18,13 +18,14 @@ export interface RuntimePageWithSummaryResult {
   summary: Record<string, number | null>;
 }
 
-/** 运行时导出 CSV 请求 */
+/** 运行时导出请求（支持 Excel / CSV） */
 export interface RuntimeExportRequest {
   keyword?: string;
   conditions?: RuntimeCondition[];
   sortBy?: string;
   sortDesc?: boolean;
   ids?: string[];
+  format?: 'csv' | 'xlsx';
 }
 
 /** 用户查询方案 DTO */
@@ -175,9 +176,18 @@ export const runtimeStep2Api = {
     );
   },
   exportCsv(code: string, body: RuntimeExportRequest): Promise<Blob> {
-    return http.post<Blob>(`/lc/${encodeURIComponent(code)}/export`, body, {
-      responseType: 'blob',
-    });
+    return http.post<Blob>(
+      `/lc/${encodeURIComponent(code)}/export`,
+      { ...body, format: body.format ?? 'csv' },
+      { responseType: 'blob' },
+    );
+  },
+  exportExcel(code: string, body: RuntimeExportRequest): Promise<Blob> {
+    return http.post<Blob>(
+      `/lc/${encodeURIComponent(code)}/export`,
+      { ...body, format: 'xlsx' },
+      { responseType: 'blob' },
+    );
   },
   getPrintData(code: string, ids: string[]): Promise<PrintDataRecord[]> {
     return http.post<PrintDataRecord[]>(
