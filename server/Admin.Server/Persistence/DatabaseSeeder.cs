@@ -171,9 +171,14 @@ public static class DatabaseSeeder
             ("导出日志", "system:log:export", 1),
             ("清理日志", "system:log:clean", 2));
 
-        // LowCode Placeholder
+        // LowCode
         var lowCodeDir = await EnsureMenu(0, MenuType.Directory, "低代码平台", "/lowcode", null, "AppstoreOutlined", null, 20);
-        await EnsureMenu(lowCodeDir.Id, MenuType.Menu, "表单设计", "/lowcode/forms", "lowcode/forms", "FormOutlined", "lowcode:form:view", 1);
+        var lowCodeFormsMenu = await EnsureMenu(lowCodeDir.Id, MenuType.Menu, "表单设计", "/lowcode/forms", "lowcode/forms", "FormOutlined", "lowcode:form:view", 1);
+        await EnsureButtons(lowCodeFormsMenu.Id,
+            ("新增表单", "lowcode:form:add", 1),
+            ("编辑表单", "lowcode:form:edit", 2),
+            ("删除表单", "lowcode:form:delete", 3),
+            ("发布表单", "lowcode:form:publish", 4));
 
         // Print Placeholder
         var printDir = await EnsureMenu(0, MenuType.Directory, "打印管理", "/print", null, "PrinterOutlined", null, 30);

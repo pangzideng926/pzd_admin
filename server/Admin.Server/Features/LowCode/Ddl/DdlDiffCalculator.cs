@@ -1,0 +1,500 @@
+using Admin.Server.Features.LowCode.Designs;
+using Admin.Server.Features.LowCode.Entities;
+
+namespace Admin.Server.Features.LowCode.Ddl;
+
+public static class DdlChangeTypes
+{
+    public const string AddTable = "AddTable";
+    public const string RemoveTable = "RemoveTable";
+    public const string AddColumn = "AddColumn";
+    public const string RemoveColumn = "RemoveColumn";
+    public const string ChangeDataType = "ChangeDataType";
+    public const string WidenLength = "WidenLength";
+    public const string NarrowLength = "NarrowLength";
+    public const string WidenDecimal = "WidenDecimal";
+    public const string NarrowDecimal = "NarrowDecimal";
+    public const string RelaxRequired = "RelaxRequired";
+    public const string TightenRequired = "TightenRequired";
+    public const string DropUnique = "DropUnique";
+    public const string AddUnique = "AddUnique";
+}
+
+public sealed record DdlChangeItem(
+    string TableCode,
+    string TableName,
+    string PhysicalName,
+    string? ColumnCode,
+    string? ColumnName,
+    string ChangeType,
+    bool IsDestructive,
+    string Description,
+    string? OldValue = null,
+    string? NewValue = null);
+
+public enum TableDdlAction
+{
+    None,
+    CreateTable,
+    AlterTable,
+    DisableTable
+}
+
+public enum ColumnDdlAction
+{
+    None,
+    Add,
+    Alter,
+    ReEnable,
+    Disable
+}
+
+public sealed record ColumnDdlPlan(
+    CompiledColumnMeta? Target,
+    LcColumn? Existing,
+    ColumnDdlAction Action,
+    bool RequiresColumnRebuild,
+    bool AddUniqueIndex,
+    bool DropUniqueIndex);
+
+public sealed record TableDdlPlan(
+    TableDdlAction Action,
+    int Role,
+    string Code,
+    string PhysicalName,
+    string Name,
+    int Sort,
+    LcTable? ExistingTable,
+    IReadOnlyList<ColumnDdlPlan> Columns);
+
+public sealed record DdlDiffResult(
+    bool HasDestructiveChanges,
+    IReadOnlyList<DdlChangeItem> Changes,
+    IReadOnlyList<TableDdlPlan> TablePlans);
+
+public static class DdlDiffCalculator
+{
+    public static DdlDiffResult Calculate(
+        CompiledFormMeta target,
+        IReadOnlyList<LcTable> existingTables,
+        IReadOnlyList<LcColumn> existingColumns)
+    {
+        var changes = new List<DdlChangeItem>();
+        var tablePlans = new List<TableDdlPlan>();
+
+        var columnsByTableId = existingColumns
+            .GroupBy(c => c.TableId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var existingMain = existingTables.FirstOrDefault(t => t.Role == LcTableRole.Main);
+        var existingDetailsByCode = existingTables
+            .Where(t => t.Role == LcTableRole.Detail)
+            .ToDictionary(t => t.Code, StringComparer.OrdinalIgnoreCase);
+
+        // 1. Main table
+        tablePlans.Add(BuildTablePlan(
+            target.MainTable,
+            existingMain,
+            existingMain is not null && columnsByTableId.TryGetValue(existingMain.Id, out var mainCols)
+                ? mainCols
+                : [],
+            changes));
+
+        // 2. Target detail tables
+        var targetDetailCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var targetDetail in target.DetailTables)
+        {
+            targetDetailCodes.Add(targetDetail.Code);
+            existingDetailsByCode.TryGetValue(targetDetail.Code, out var existingDetail);
+            var existingDetailCols = existingDetail is not null && columnsByTableId.TryGetValue(existingDetail.Id, out var cols)
+                ? cols
+                : [];
+
+            tablePlans.Add(BuildTablePlan(targetDetail, existingDetail, existingDetailCols, changes));
+        }
+
+        // 3. Removed detail tables (currently Active in metadata, absent in new design)
+        foreach (var existingDetail in existingTables.Where(t => t.Role == LcTableRole.Detail && t.Status == LcMetaStatus.Active))
+        {
+            if (targetDetailCodes.Contains(existingDetail.Code))
+                continue;
+
+            changes.Add(new DdlChangeItem(
+                TableCode: existingDetail.Code,
+                TableName: existingDetail.Name,
+                PhysicalName: existingDetail.PhysicalName,
+                ColumnCode: null,
+                ColumnName: null,
+                ChangeType: DdlChangeTypes.RemoveTable,
+                IsDestructive: true,
+                Description: $"删除子表 '{existingDetail.Name}' ({existingDetail.PhysicalName})（将标记禁用并保留物理表）"));
+
+            var existingCols = columnsByTableId.TryGetValue(existingDetail.Id, out var cols)
+                ? cols
+                : [];
+
+            tablePlans.Add(new TableDdlPlan(
+                Action: TableDdlAction.DisableTable,
+                Role: existingDetail.Role,
+                Code: existingDetail.Code,
+                PhysicalName: existingDetail.PhysicalName,
+                Name: existingDetail.Name,
+                Sort: existingDetail.Sort,
+                ExistingTable: existingDetail,
+                Columns: existingCols.Select(c => new ColumnDdlPlan(
+                    Target: null,
+                    Existing: c,
+                    Action: c.Status == LcMetaStatus.Active ? ColumnDdlAction.Disable : ColumnDdlAction.None,
+                    RequiresColumnRebuild: false,
+                    AddUniqueIndex: false,
+                    DropUniqueIndex: false)).ToArray()));
+        }
+
+        return new DdlDiffResult(
+            HasDestructiveChanges: changes.Any(c => c.IsDestructive),
+            Changes: changes,
+            TablePlans: tablePlans);
+    }
+
+    private static TableDdlPlan BuildTablePlan(
+        CompiledTableMeta targetTable,
+        LcTable? existingTable,
+        IReadOnlyList<LcColumn> existingColumns,
+        List<DdlChangeItem> changes)
+    {
+        if (existingTable is null)
+        {
+            changes.Add(new DdlChangeItem(
+                TableCode: targetTable.Code,
+                TableName: targetTable.Name,
+                PhysicalName: targetTable.PhysicalName,
+                ColumnCode: null,
+                ColumnName: null,
+                ChangeType: DdlChangeTypes.AddTable,
+                IsDestructive: false,
+                Description: $"新增{(targetTable.Role == LcTableRole.Main ? "主表" : "子表")} '{targetTable.Name}' ({targetTable.PhysicalName})"));
+
+            var colPlans = targetTable.Columns
+                .Select(c => new ColumnDdlPlan(
+                    Target: c,
+                    Existing: null,
+                    Action: ColumnDdlAction.Add,
+                    RequiresColumnRebuild: false,
+                    AddUniqueIndex: c.Unique,
+                    DropUniqueIndex: false))
+                .ToArray();
+
+            return new TableDdlPlan(
+                Action: TableDdlAction.CreateTable,
+                Role: targetTable.Role,
+                Code: targetTable.Code,
+                PhysicalName: targetTable.PhysicalName,
+                Name: targetTable.Name,
+                Sort: targetTable.Sort,
+                ExistingTable: null,
+                Columns: colPlans);
+        }
+
+        if (existingTable.Status == LcMetaStatus.Disabled)
+        {
+            changes.Add(new DdlChangeItem(
+                TableCode: targetTable.Code,
+                TableName: targetTable.Name,
+                PhysicalName: existingTable.PhysicalName,
+                ColumnCode: null,
+                ColumnName: null,
+                ChangeType: DdlChangeTypes.AddTable,
+                IsDestructive: false,
+                Description: $"恢复子表 '{targetTable.Name}' ({existingTable.PhysicalName})"));
+        }
+
+        var existingByCode = existingColumns.ToDictionary(c => c.Code, StringComparer.OrdinalIgnoreCase);
+        var columnPlans = new List<ColumnDdlPlan>();
+        var targetCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var anyStructuralAlter = false;
+
+        foreach (var targetCol in targetTable.Columns)
+        {
+            targetCodes.Add(targetCol.Code);
+
+            if (!existingByCode.TryGetValue(targetCol.Code, out var existingCol))
+            {
+                changes.Add(new DdlChangeItem(
+                    TableCode: targetTable.Code,
+                    TableName: targetTable.Name,
+                    PhysicalName: existingTable.PhysicalName,
+                    ColumnCode: targetCol.Code,
+                    ColumnName: targetCol.Name,
+                    ChangeType: DdlChangeTypes.AddColumn,
+                    IsDestructive: false,
+                    Description: $"表 '{targetTable.Name}' 新增字段 '{targetCol.Name}' ({targetCol.Code})"));
+
+                columnPlans.Add(new ColumnDdlPlan(
+                    Target: targetCol,
+                    Existing: null,
+                    Action: ColumnDdlAction.Add,
+                    RequiresColumnRebuild: false,
+                    AddUniqueIndex: targetCol.Unique,
+                    DropUniqueIndex: false));
+                anyStructuralAlter = true;
+                continue;
+            }
+
+            if (existingCol.Status == LcMetaStatus.Disabled)
+            {
+                changes.Add(new DdlChangeItem(
+                    TableCode: targetTable.Code,
+                    TableName: targetTable.Name,
+                    PhysicalName: existingTable.PhysicalName,
+                    ColumnCode: targetCol.Code,
+                    ColumnName: targetCol.Name,
+                    ChangeType: DdlChangeTypes.AddColumn,
+                    IsDestructive: false,
+                    Description: $"表 '{targetTable.Name}' 恢复字段 '{targetCol.Name}' ({targetCol.Code})"));
+            }
+
+            // Diff existing column vs target column
+            var rebuildNeeded = DiffExistingColumn(
+                targetTable,
+                existingTable.PhysicalName,
+                targetCol,
+                existingCol,
+                changes,
+                out var addUnique,
+                out var dropUnique);
+
+            var action = existingCol.Status == LcMetaStatus.Disabled
+                ? ColumnDdlAction.ReEnable
+                : (rebuildNeeded || addUnique || dropUnique ? ColumnDdlAction.Alter : ColumnDdlAction.None);
+
+            if (action != ColumnDdlAction.None)
+                anyStructuralAlter = true;
+
+            columnPlans.Add(new ColumnDdlPlan(
+                Target: targetCol,
+                Existing: existingCol,
+                Action: action,
+                RequiresColumnRebuild: rebuildNeeded,
+                AddUniqueIndex: addUnique,
+                DropUniqueIndex: dropUnique));
+        }
+
+        // Columns removed from active table -> keep physical column, mark Disabled
+        foreach (var existingCol in existingColumns)
+        {
+            if (targetCodes.Contains(existingCol.Code))
+                continue;
+
+            if (existingCol.Status == LcMetaStatus.Active)
+            {
+                changes.Add(new DdlChangeItem(
+                    TableCode: targetTable.Code,
+                    TableName: targetTable.Name,
+                    PhysicalName: existingTable.PhysicalName,
+                    ColumnCode: existingCol.Code,
+                    ColumnName: existingCol.Name,
+                    ChangeType: DdlChangeTypes.RemoveColumn,
+                    IsDestructive: true,
+                    Description: $"表 '{targetTable.Name}' 删除字段 '{existingCol.Name}' ({existingCol.Code})（将标记禁用并保留物理列）"));
+
+                // If the disabled column was previously NOT NULL or UNIQUE, relax physical constraints
+                // so future runtime inserts that omit the disabled column will not fail.
+                var requiresRelaxRebuild = existingCol.Required;
+                var dropUniqueOnDisable = existingCol.Unique;
+                if (requiresRelaxRebuild || dropUniqueOnDisable)
+                    anyStructuralAlter = true;
+
+                columnPlans.Add(new ColumnDdlPlan(
+                    Target: null,
+                    Existing: existingCol,
+                    Action: ColumnDdlAction.Disable,
+                    RequiresColumnRebuild: requiresRelaxRebuild,
+                    AddUniqueIndex: false,
+                    DropUniqueIndex: dropUniqueOnDisable));
+            }
+            else
+            {
+                // Already disabled physical column: keep in plan as None so SQLite table rebuild preserves it
+                columnPlans.Add(new ColumnDdlPlan(
+                    Target: null,
+                    Existing: existingCol,
+                    Action: ColumnDdlAction.None,
+                    RequiresColumnRebuild: false,
+                    AddUniqueIndex: false,
+                    DropUniqueIndex: false));
+            }
+        }
+
+        return new TableDdlPlan(
+            Action: anyStructuralAlter ? TableDdlAction.AlterTable : TableDdlAction.None,
+            Role: targetTable.Role,
+            Code: targetTable.Code,
+            PhysicalName: existingTable.PhysicalName,
+            Name: targetTable.Name,
+            Sort: targetTable.Sort,
+            ExistingTable: existingTable,
+            Columns: columnPlans);
+    }
+
+    private static bool DiffExistingColumn(
+        CompiledTableMeta targetTable,
+        string physicalName,
+        CompiledColumnMeta targetCol,
+        LcColumn existingCol,
+        List<DdlChangeItem> changes,
+        out bool addUnique,
+        out bool dropUnique)
+    {
+        var requiresRebuild = false;
+        addUnique = false;
+        dropUnique = false;
+
+        if (!string.Equals(existingCol.DataType, targetCol.DataType, StringComparison.Ordinal))
+        {
+            requiresRebuild = true;
+            changes.Add(new DdlChangeItem(
+                TableCode: targetTable.Code,
+                TableName: targetTable.Name,
+                PhysicalName: physicalName,
+                ColumnCode: targetCol.Code,
+                ColumnName: targetCol.Name,
+                ChangeType: DdlChangeTypes.ChangeDataType,
+                IsDestructive: true,
+                Description: $"字段 '{targetCol.Name}' ({targetCol.Code}) 类型变更: {existingCol.DataType} -> {targetCol.DataType}",
+                OldValue: existingCol.DataType,
+                NewValue: targetCol.DataType));
+        }
+        else if (targetCol.DataType == "string")
+        {
+            var oldLen = existingCol.Length ?? 200;
+            var newLen = targetCol.Length ?? 200;
+            if (newLen > oldLen)
+            {
+                requiresRebuild = true;
+                changes.Add(new DdlChangeItem(
+                    TableCode: targetTable.Code,
+                    TableName: targetTable.Name,
+                    PhysicalName: physicalName,
+                    ColumnCode: targetCol.Code,
+                    ColumnName: targetCol.Name,
+                    ChangeType: DdlChangeTypes.WidenLength,
+                    IsDestructive: false,
+                    Description: $"字段 '{targetCol.Name}' ({targetCol.Code}) 长度扩大: {oldLen} -> {newLen}",
+                    OldValue: oldLen.ToString(),
+                    NewValue: newLen.ToString()));
+            }
+            else if (newLen < oldLen)
+            {
+                requiresRebuild = true;
+                changes.Add(new DdlChangeItem(
+                    TableCode: targetTable.Code,
+                    TableName: targetTable.Name,
+                    PhysicalName: physicalName,
+                    ColumnCode: targetCol.Code,
+                    ColumnName: targetCol.Name,
+                    ChangeType: DdlChangeTypes.NarrowLength,
+                    IsDestructive: true,
+                    Description: $"字段 '{targetCol.Name}' ({targetCol.Code}) 长度缩短: {oldLen} -> {newLen}",
+                    OldValue: oldLen.ToString(),
+                    NewValue: newLen.ToString()));
+            }
+        }
+        else if (targetCol.DataType == "decimal")
+        {
+            var oldP = existingCol.Precision ?? 18;
+            var oldS = existingCol.Scale ?? 2;
+            var newP = targetCol.Precision ?? 18;
+            var newS = targetCol.Scale ?? 2;
+
+            if (newP != oldP || newS != oldS)
+            {
+                requiresRebuild = true;
+                var isSafeWiden = newP >= oldP
+                    && newS >= oldS
+                    && (newP - newS) >= (oldP - oldS);
+
+                changes.Add(new DdlChangeItem(
+                    TableCode: targetTable.Code,
+                    TableName: targetTable.Name,
+                    PhysicalName: physicalName,
+                    ColumnCode: targetCol.Code,
+                    ColumnName: targetCol.Name,
+                    ChangeType: isSafeWiden ? DdlChangeTypes.WidenDecimal : DdlChangeTypes.NarrowDecimal,
+                    IsDestructive: !isSafeWiden,
+                    Description: isSafeWiden
+                        ? $"字段 '{targetCol.Name}' ({targetCol.Code}) 精度扩大: ({oldP},{oldS}) -> ({newP},{newS})"
+                        : $"字段 '{targetCol.Name}' ({targetCol.Code}) 精度缩小: ({oldP},{oldS}) -> ({newP},{newS})",
+                    OldValue: $"({oldP},{oldS})",
+                    NewValue: $"({newP},{newS})"));
+            }
+        }
+
+        // Disabled columns had their physical NOT NULL relaxed when disabled;
+        // compare effective physical required state for disabled columns vs target.
+        var effectiveOldRequired = existingCol.Status == LcMetaStatus.Active && existingCol.Required;
+        if (effectiveOldRequired && !targetCol.Required)
+        {
+            requiresRebuild = true;
+            changes.Add(new DdlChangeItem(
+                TableCode: targetTable.Code,
+                TableName: targetTable.Name,
+                PhysicalName: physicalName,
+                ColumnCode: targetCol.Code,
+                ColumnName: targetCol.Name,
+                ChangeType: DdlChangeTypes.RelaxRequired,
+                IsDestructive: false,
+                Description: $"字段 '{targetCol.Name}' ({targetCol.Code}) 取消必填限制",
+                OldValue: "true",
+                NewValue: "false"));
+        }
+        else if (!effectiveOldRequired && targetCol.Required)
+        {
+            requiresRebuild = true;
+            changes.Add(new DdlChangeItem(
+                TableCode: targetTable.Code,
+                TableName: targetTable.Name,
+                PhysicalName: physicalName,
+                ColumnCode: targetCol.Code,
+                ColumnName: targetCol.Name,
+                ChangeType: DdlChangeTypes.TightenRequired,
+                IsDestructive: true,
+                Description: $"字段 '{targetCol.Name}' ({targetCol.Code}) 变更为必填",
+                OldValue: "false",
+                NewValue: "true"));
+        }
+
+        var effectiveOldUnique = existingCol.Status == LcMetaStatus.Active && existingCol.Unique;
+        if (effectiveOldUnique && !targetCol.Unique)
+        {
+            dropUnique = true;
+            changes.Add(new DdlChangeItem(
+                TableCode: targetTable.Code,
+                TableName: targetTable.Name,
+                PhysicalName: physicalName,
+                ColumnCode: targetCol.Code,
+                ColumnName: targetCol.Name,
+                ChangeType: DdlChangeTypes.DropUnique,
+                IsDestructive: false,
+                Description: $"字段 '{targetCol.Name}' ({targetCol.Code}) 取消唯一约束",
+                OldValue: "true",
+                NewValue: "false"));
+        }
+        else if (!effectiveOldUnique && targetCol.Unique)
+        {
+            addUnique = true;
+            changes.Add(new DdlChangeItem(
+                TableCode: targetTable.Code,
+                TableName: targetTable.Name,
+                PhysicalName: physicalName,
+                ColumnCode: targetCol.Code,
+                ColumnName: targetCol.Name,
+                ChangeType: DdlChangeTypes.AddUnique,
+                IsDestructive: true,
+                Description: $"字段 '{targetCol.Name}' ({targetCol.Code}) 新增唯一约束",
+                OldValue: "false",
+                NewValue: "true"));
+        }
+
+        return requiresRebuild;
+    }
+}
