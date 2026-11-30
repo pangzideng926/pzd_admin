@@ -415,7 +415,7 @@ public sealed class LowCodeAuditAndHandlerTests
             freight = 10m,
             items = new[] { new { sku = "M1", qty = 2, price = 50m } }
         }));
-        badDateRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        badDateRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
 
         // 2. 实体数据源存在性校验：不存在的 buyer_user_id 被拒绝
         var badEntityRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/audit_order", adminToken, new
@@ -585,7 +585,7 @@ public sealed class LowCodeAuditAndHandlerTests
             ids = new[] { orderId },
             to = 2
         }));
-        skipConfirmRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        skipConfirmRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
 
         // 3. 确认 0 -> 1（auditorOnly 有 audit 权限，有权确认）
         var confirmRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/audit_order/status", auditorOnlyToken, new
@@ -612,12 +612,12 @@ public sealed class LowCodeAuditAndHandlerTests
             freight = 0m,
             items = new[] { new { sku = "S1", qty = 2, price = 100m } }
         }));
-        editConfirmedRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        editConfirmedRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
         (await editConfirmedRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString()
-            .Should().Be("当前单据已确认或已审核，禁止编辑");
+            .Should().Be("仅待确认（草稿）状态的单据允许修改，请先取消确认或反审核");
 
         var delConfirmedRes = await client.SendAsync(Authorized(HttpMethod.Delete, "/api/v1/lc/audit_order", adminToken, new { ids = new[] { orderId } }));
-        delConfirmedRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        delConfirmedRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
 
         // 5. auditorOnly 审核 1 -> 2 放行，但无 unaudit 权限尝试反审核 2 -> 1 必须返回 403
         (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/audit_order/status", auditorOnlyToken, new
@@ -660,7 +660,7 @@ public sealed class LowCodeAuditAndHandlerTests
         {
             ids = new[] { orderId },
             to = 0
-        }))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        }))).StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
 
         // 9. 反审核 2 -> 1，再取消确认 1 -> 0，之后允许编辑与删除
         (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/audit_order/status", adminToken, new

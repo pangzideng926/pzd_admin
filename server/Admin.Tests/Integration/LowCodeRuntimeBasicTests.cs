@@ -577,8 +577,8 @@ public sealed class LowCodeRuntimeBasicTests
         {
             var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
             await db.Ado.ExecuteCommandAsync(
-                $"INSERT INTO lc_purchase_order_payments (id, tenant_id, org_id, created_by, created_at, updated_by, updated_at, is_deleted, row_version, header_id, sort, stage_no, pay_amount, pay_method) " +
-                $"VALUES (999001, {defaultTenantId}, 1, 1, '2026-01-01', 1, '2026-01-01', 0, 1, 888, 1, 2, 10, 'cash')");
+                $"INSERT INTO lc_purchase_order_payments (id, tenant_id, org_id, created_by, created_at, updated_by, updated_at, is_deleted, version, progress, header_id, sort, stage_no, pay_amount, pay_method) " +
+                $"VALUES (999001, {defaultTenantId}, 1, 1, '2026-01-01', 1, '2026-01-01', 0, 1, 0, 888, 1, 2, 10, 'cash')");
         }
 
         var txFailRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/purchase_order", adminToken, txRollbackPayload));
@@ -965,6 +965,7 @@ public sealed class LowCodeRuntimeBasicTests
                     new FieldConfig { Code = "contact", Label = "联系人", DataType = "string", Length = 50, Control = "input", List = new FieldListConfig { Show = true } }
                 ]
             },
+            Actions = new PageActionsConfig { Builtin = new BuiltinActionsConfig { Add = true, Edit = true, Delete = true } },
             Menu = new PageMenuConfig { ParentId = "0", Sort = 5, Client = "All" }
         };
 
@@ -986,6 +987,7 @@ public sealed class LowCodeRuntimeBasicTests
                     new FieldConfig { Code = "name", Label = "名称", DataType = "string", Length = 100, Control = "input", Required = true, List = new FieldListConfig { Show = true, QuickFilter = true } }
                 ]
             },
+            Actions = new PageActionsConfig { Builtin = new BuiltinActionsConfig { Add = true, Edit = true, Delete = true } },
             Menu = new PageMenuConfig { ParentId = "0", Sort = 6, Client = "All" }
         };
         await CreateAndPublishAsync(client, demoAdminToken, demoSupplierCfg);
@@ -1078,8 +1080,8 @@ public sealed class LowCodeRuntimeBasicTests
         {
             var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
             await db.Ado.ExecuteCommandAsync(
-                $"INSERT INTO lc_supplier (id, tenant_id, org_id, created_by, created_at, updated_by, updated_at, is_deleted, row_version, code, name, contact) " +
-                $"VALUES (888001, {demoTenantId}, 1, 1, '2026-01-01', 1, '2026-01-01', 0, 1, 'SUP-OTHER-TENANT', '其他租户供应商', '隐身')");
+                $"INSERT INTO lc_supplier (id, tenant_id, org_id, created_by, created_at, updated_by, updated_at, is_deleted, version, progress, code, name, contact) " +
+                $"VALUES (888001, {demoTenantId}, 1, 1, '2026-01-01', 1, '2026-01-01', 0, 1, 0, 'SUP-OTHER-TENANT', '其他租户供应商', '隐身')");
         }
 
         // 写入采购单：OrgA(buyer_east) 一条、OrgA(buyer_east_2) 一条、OrgB(buyer_south) 一条

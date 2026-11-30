@@ -16,6 +16,7 @@ public sealed class PageActionContext
     public required string? OperatorAccount { get; init; }
     public required PageConfig Config { get; init; }
     public required CustomActionConfig ActionConfig { get; init; }
+    public PageActionConfig? CanonicalActionConfig { get; init; }
     public required IReadOnlyList<long> Ids { get; init; }
     public required IReadOnlyList<Dictionary<string, object?>> Records { get; init; }
     public IReadOnlyDictionary<string, JsonElement>? Payload { get; init; }

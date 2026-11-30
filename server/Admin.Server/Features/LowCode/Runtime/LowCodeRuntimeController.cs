@@ -7,7 +7,7 @@ namespace Admin.Server.Features.LowCode.Runtime;
 
 /// <summary>
 /// 低代码通用页面运行时控制器（路由前缀 <c>/api/v1/lc</c>）。
-/// 权限码校验在运行时按页面编码 <c>lc:{code}:*</c> 动态执行。
+/// 权限码校验在运行时按页面编码 <c>lc:{code}:*</c> 动态执行，所有写命令统一经 13 步命令管线与幂等控制。
 /// </summary>
 [ApiController]
 [Route("api/v1/lc")]
@@ -36,16 +36,34 @@ public sealed class LowCodeRuntimeController(
         CancellationToken ct)
         => ApiResult.Ok(await runtimeService.GetByIdAsync(code, id, ct));
 
-    /// <summary>新增主从单据（单事务提交、生成流水号、校验约束与写变更日志）。</summary>
+    /// <summary>新增主从单据（支持 <c>Idempotency-Key</c> 请求头、提示确认与上游关联写入）。</summary>
     [HttpPost("{code}")]
     [OpLog("新增单据", "低代码运行时")]
     public async Task<ApiResult<Dictionary<string, object?>>> Create(
         string code,
         [FromBody] JsonElement body,
         CancellationToken ct)
-        => ApiResult.Ok(await runtimeService.CreateAsync(code, body, ct));
+    {
+        var options = new RuntimeCreateOptions
+        {
+            IdempotencyKey = ReadIdempotencyKeyHeader()
+        };
+        if (body.ValueKind == JsonValueKind.Object)
+        {
+            if (body.TryGetProperty("bizDedupKey", out var dk) && dk.ValueKind == JsonValueKind.String)
+                options.BizDedupKey = dk.GetString();
+            if (body.TryGetProperty("acknowledgedWarnings", out var aw) && aw.ValueKind == JsonValueKind.Array)
+                options.AcknowledgedWarnings = JsonSerializer.Deserialize<List<string>>(aw.GetRawText(), AdminJsonOptions.Default);
+            if (body.TryGetProperty("sourceLink", out var sl) && sl.ValueKind == JsonValueKind.Object)
+                options.SourceLink = JsonSerializer.Deserialize<Extensibility.SourceLinkInput>(sl.GetRawText(), AdminJsonOptions.Default);
+        }
 
-    /// <summary>编辑主从单据（乐观并发校验 rowVersion，单事务协调明细增改删）。</summary>
+        var result = await runtimeService.CreateWithPipelineAsync(code, body, options, ct);
+        ApplyReplayHeader(result.Duplicated);
+        return ApiResult.Ok((result.Data as Dictionary<string, object?>)!);
+    }
+
+    /// <summary>编辑主从单据（乐观并发校验 version/rowVersion，支持 <c>Idempotency-Key</c>）。</summary>
     [HttpPut("{code}/{id:long}")]
     [OpLog("编辑单据", "低代码运行时")]
     public async Task<ApiResult<Dictionary<string, object?>>> Update(
@@ -53,9 +71,25 @@ public sealed class LowCodeRuntimeController(
         long id,
         [FromBody] JsonElement body,
         CancellationToken ct)
-        => ApiResult.Ok(await runtimeService.UpdateAsync(code, id, body, ct));
+    {
+        var idempotencyKey = ReadIdempotencyKeyHeader();
+        string? bizDedupKey = null;
+        List<string>? acknowledgedWarnings = null;
+        if (body.ValueKind == JsonValueKind.Object)
+        {
+            if (body.TryGetProperty("bizDedupKey", out var dk) && dk.ValueKind == JsonValueKind.String)
+                bizDedupKey = dk.GetString();
+            if (body.TryGetProperty("acknowledgedWarnings", out var aw) && aw.ValueKind == JsonValueKind.Array)
+                acknowledgedWarnings = JsonSerializer.Deserialize<List<string>>(aw.GetRawText(), AdminJsonOptions.Default);
+        }
 
-    /// <summary>批量软删除单据及其明细行。</summary>
+        var result = await runtimeService.UpdateWithPipelineAsync(
+            code, id, body, idempotencyKey, bizDedupKey, acknowledgedWarnings, ct);
+        ApplyReplayHeader(result.Duplicated);
+        return ApiResult.Ok((result.Data as Dictionary<string, object?>)!);
+    }
+
+    /// <summary>批量软删除单据及其明细行（支持 <c>Idempotency-Key</c>）。</summary>
     [HttpDelete("{code}")]
     [OpLog("删除单据", "低代码运行时")]
     public async Task<ApiResult> Delete(
@@ -63,11 +97,12 @@ public sealed class LowCodeRuntimeController(
         [FromBody] RuntimeBatchDeleteRequest request,
         CancellationToken ct)
     {
-        await runtimeService.DeleteAsync(code, request, ct);
+        var result = await runtimeService.DeleteWithPipelineAsync(code, request, ReadIdempotencyKeyHeader(), ct: ct);
+        ApplyReplayHeader(result.Duplicated);
         return ApiResult.Ok();
     }
 
-    /// <summary>批量变更单据审核状态（确认 / 取消确认 / 审核 / 反审核）。</summary>
+    /// <summary>批量变更单据审核状态（兼容入口：确认 / 取消确认 / 审核 / 反审核 / 关闭 / 重开）。</summary>
     [HttpPost("{code}/status")]
     [OpLog("单据状态流转", "低代码运行时")]
     public async Task<ApiResult> ChangeStatus(
@@ -75,11 +110,30 @@ public sealed class LowCodeRuntimeController(
         [FromBody] RuntimeStatusChangeRequest request,
         CancellationToken ct)
     {
-        await runtimeService.ChangeStatusAsync(code, request, ct);
+        request.IdempotencyKey ??= ReadIdempotencyKeyHeader();
+        var result = await runtimeService.ChangeStatusWithPipelineAsync(code, request, ct);
+        ApplyReplayHeader(result.Duplicated);
         return ApiResult.Ok();
     }
 
-    /// <summary>执行已配置的自定义业务操作。</summary>
+    /// <summary>单张单据执行已配置操作（流转 / 挂起 / 解除挂起 / 撤销明细 / 插件操作）。</summary>
+    [HttpPost("{code}/{id:long}/actions/{actionCode}")]
+    [OpLog("单据执行操作", "低代码运行时")]
+    public async Task<ApiResult<object?>> ExecuteSingleAction(
+        string code,
+        long id,
+        string actionCode,
+        [FromBody] RuntimeActionExecuteRequest? request,
+        CancellationToken ct)
+    {
+        var req = request ?? new RuntimeActionExecuteRequest();
+        req.IdempotencyKey ??= ReadIdempotencyKeyHeader();
+        var result = await runtimeService.ExecuteSingleActionAsync(code, id, actionCode, req, ct);
+        ApplyReplayHeader(result.Duplicated);
+        return ApiResult.Ok(result.Data);
+    }
+
+    /// <summary>批量执行已配置操作（逐单独立事务执行并返回 <c>succeeded</c> / <c>failed</c>）。</summary>
     [HttpPost("{code}/actions/{actionCode}")]
     [OpLog("执行自定义操作", "低代码运行时")]
     public async Task<ApiResult<object?>> ExecuteCustomAction(
@@ -87,12 +141,26 @@ public sealed class LowCodeRuntimeController(
         string actionCode,
         [FromBody] RuntimeCustomActionRequest request,
         CancellationToken ct)
-        => ApiResult.Ok(await runtimeService.ExecuteCustomActionAsync(code, actionCode, request, ct));
+    {
+        request.IdempotencyKey ??= ReadIdempotencyKeyHeader();
+        return ApiResult.Ok(await runtimeService.ExecuteCustomActionAsync(code, actionCode, request, ct));
+    }
 
-    /// <summary>统一数据源选项查询（支持 dict / options / page / entity）。</summary>
+    /// <summary>统一数据源选项查询（支持 dict / options / page / entity / sql）。</summary>
     [HttpPost("options")]
     public async Task<ApiResult<RuntimeOptionsResponse>> QueryOptions(
         [FromBody] RuntimeOptionsQueryRequest request,
         CancellationToken ct)
         => ApiResult.Ok(await optionsService.QueryOptionsAsync(request, ct));
+
+    private string? ReadIdempotencyKeyHeader()
+        => Request?.Headers["Idempotency-Key"].FirstOrDefault();
+
+    private void ApplyReplayHeader(bool duplicated)
+    {
+        if (duplicated && Response is not null)
+        {
+            Response.Headers["X-Idempotent-Replayed"] = "true";
+        }
+    }
 }

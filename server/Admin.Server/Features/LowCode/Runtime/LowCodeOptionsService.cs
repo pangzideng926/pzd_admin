@@ -8,7 +8,9 @@ using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Datasources;
+using Admin.Server.Features.LowCode.Ddl;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.System.Dicts.Entities;
 using Admin.Server.Features.System.Orgs.Entities;
 using Admin.Server.Features.System.Posts.Entities;
@@ -36,7 +38,8 @@ public sealed class LowCodeOptionsService(
     ICurrentTenant currentTenant,
     IDataScopeContext dataScopeContext,
     IFieldPermissionProvider fieldPermissionProvider,
-    ISqlDatasourceExecutor? sqlExecutor = null) : ILowCodeOptionsService
+    ISqlDatasourceExecutor? sqlExecutor = null,
+    ISystemPageSourceRegistry? systemSourceRegistry = null) : ILowCodeOptionsService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
@@ -185,9 +188,34 @@ public sealed class LowCodeOptionsService(
         var userId = currentUser.UserId ?? 0;
         var fieldPerms = await fieldPermissionProvider.GetFieldPermissionsAsync(targetPage.Id, userId, tenantId, ct);
 
+        ISystemPageSource? sysSource = null;
+        HashSet<string>? sysHeaderSet = null;
+        var headerPhysicalTableName = $"lc_{targetPage.Code}";
+        if (string.Equals(config.Basic?.Storage, "system", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(config.Basic?.SystemSource)
+            && systemSourceRegistry is not null)
+        {
+            sysSource = systemSourceRegistry.GetSource(config.Basic.SystemSource);
+            if (sysSource is not null)
+            {
+                headerPhysicalTableName = sysSource.HeaderTable;
+                sysHeaderSet = sysSource.HeaderFields.Select(f => f.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
+        string ToPhysCol(string fieldCode)
+        {
+            if (string.Equals(fieldCode, "id", StringComparison.Ordinal))
+                return "id";
+            if (sysSource is null)
+                return fieldCode;
+            var isExt = !sysHeaderSet!.Contains(fieldCode);
+            return DynamicTypeBuilderHelper.ToPhysicalColumnName(fieldCode, isExt);
+        }
+
         var fieldsByCode = (config.Header?.Fields ?? []).ToDictionary(f => f.Code, StringComparer.Ordinal);
-        var valueCol = ResolveTargetPhysicalColumn(valueField, fieldsByCode, fieldPerms);
-        var labelCol = ResolveTargetPhysicalColumn(labelField, fieldsByCode, fieldPerms);
+        var valueCol = ToPhysCol(ResolveTargetPhysicalColumn(valueField, fieldsByCode, fieldPerms));
+        var labelCol = ToPhysCol(ResolveTargetPhysicalColumn(labelField, fieldsByCode, fieldPerms));
 
         // 组装要投影的非 Hidden 字段（包含 id 及所有非 Hidden 业务字段以支持 fill 带出）
         var visibleHeaderFields = (config.Header?.Fields ?? [])
@@ -197,10 +225,10 @@ public sealed class LowCodeOptionsService(
         var selectCols = new List<string> { "\"id\"" };
         foreach (var f in visibleHeaderFields)
         {
-            selectCols.Add(QuoteIdent(f.Code));
+            selectCols.Add(QuoteIdent(ToPhysCol(f.Code)));
         }
 
-        var physicalTable = QuoteIdent($"lc_{targetPage.Code}");
+        var physicalTable = QuoteIdent(headerPhysicalTableName);
         var parameters = new List<SugarParameter>();
         var whereBuilder = new StringBuilder();
         whereBuilder.Append("\"is_deleted\" = 0 AND \"tenant_id\" = @sys_tenant_id");
@@ -263,7 +291,8 @@ public sealed class LowCodeOptionsService(
 
             foreach (var f in visibleHeaderFields)
             {
-                raw[f.Code] = ReadFieldCell(row[f.Code], f);
+                var physCol = ToPhysCol(f.Code);
+                raw[f.Code] = ReadFieldCell(row[physCol], f);
             }
 
             raw.TryGetValue(valueField, out var optValue);

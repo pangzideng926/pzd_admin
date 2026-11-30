@@ -19,7 +19,8 @@ public sealed class LowCodeSummaryCalculator(ISqlSugarClient db) : ILowCodeSumma
         string whereClause,
         IReadOnlyList<SugarParameter> parameters,
         IReadOnlyList<FieldConfig> visibleSummaryFields,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyDictionary<string, string>? physicalColumnMap = null)
     {
         ct.ThrowIfCancellationRequested();
         var result = new Dictionary<string, decimal?>(StringComparer.Ordinal);
@@ -35,7 +36,10 @@ public sealed class LowCodeSummaryCalculator(ISqlSugarClient db) : ILowCodeSumma
             if (string.IsNullOrEmpty(summaryType))
                 continue;
 
-            var quotedCol = QuoteIdent(field.Code);
+            var physCol = physicalColumnMap is not null && physicalColumnMap.TryGetValue(field.Code, out var mapped)
+                ? mapped
+                : field.Code;
+            var quotedCol = QuoteIdent(physCol);
             var quotedAlias = QuoteIdent($"sum_{field.Code}");
             var expr = summaryType switch
             {

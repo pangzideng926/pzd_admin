@@ -34,6 +34,17 @@ public sealed class PageDeleteContext
 }
 
 /// <summary>
+/// 低代码单据审核状态枚举（Spec §7.2 / §7.8）。
+/// </summary>
+public enum DocStatus
+{
+    Draft = 0,
+    Confirmed = 1,
+    Audited = 2,
+    Closed = 3
+}
+
+/// <summary>
 /// 页面审核状态流转生命周期上下文（在单事务内触发）。
 /// </summary>
 public sealed class PageStatusChangeContext
@@ -41,7 +52,10 @@ public sealed class PageStatusChangeContext
     public required string PageCode { get; init; }
     public required long TenantId { get; init; }
     public required long UserId { get; init; }
+    public int FromStatus { get; init; }
     public required int ToStatus { get; init; }
+    public string? ActionCode { get; init; }
+    public string? Opinion { get; init; }
     public required PageConfig Config { get; init; }
     public required ISqlSugarClient Db { get; init; }
     public required IReadOnlyList<long> Ids { get; init; }
@@ -69,6 +83,14 @@ public interface IPageHandler
     /// <summary>软删除主从数据前执行（同事务内）。</summary>
     Task BeforeDeleteAsync(PageDeleteContext context, CancellationToken ct = default) => Task.CompletedTask;
 
-    /// <summary>审核状态更新前执行（同事务内）。</summary>
+    /// <summary>审核状态更新前执行（同事务内，向后兼容旧版处理器）。</summary>
     Task OnStatusChangingAsync(PageStatusChangeContext context, CancellationToken ct = default) => Task.CompletedTask;
+
+    /// <summary>单据状态变更前执行（同事务内，Spec §7.8）。</summary>
+    Task BeforeStatusAsync(PageStatusChangeContext ctx, DocStatus from, DocStatus to, CancellationToken ct = default)
+        => Task.CompletedTask;
+
+    /// <summary>单据状态变更后执行（同事务内，Spec §7.8）。</summary>
+    Task AfterStatusAsync(PageStatusChangeContext ctx, DocStatus from, DocStatus to, CancellationToken ct = default)
+        => Task.CompletedTask;
 }

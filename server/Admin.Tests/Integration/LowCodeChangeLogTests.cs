@@ -474,7 +474,8 @@ public sealed class LowCodeChangeLogTests
         editItem2Entry.GetProperty("tableTitle").GetString().Should().Be("采购明细");
         var item2Changes = editItem2Entry.GetProperty("changes").EnumerateArray().ToList();
         item2Changes.Should().ContainSingle();
-        item2Changes[0].GetProperty("fieldPath").GetString().Should().Be("details.items.qty");
+        item2Changes[0].GetProperty("fieldPath").GetString().Should().Be("details.items.2.qty");
+        item2Changes[0].GetProperty("fieldLabel").GetString().Should().Be("第 2 行 数量");
         item2Changes[0].GetProperty("oldValue").GetString().Should().Be("1");
         item2Changes[0].GetProperty("newValue").GetString().Should().Be("3");
 

@@ -10,6 +10,7 @@ using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.System.Dicts.Entities;
 using Admin.Server.Features.System.Users.Entities;
 using SqlSugar;
@@ -39,7 +40,8 @@ public interface ILowCodeChangeLogRecorder
         IReadOnlyDictionary<string, object?>? beforeValues,
         IReadOnlyDictionary<string, object?>? afterValues,
         string diffType,
-        IReadOnlyDictionary<string, Dictionary<string, string>>? dictLabelMaps = null);
+        IReadOnlyDictionary<string, Dictionary<string, string>>? dictLabelMaps = null,
+        int? rowNo = null);
 
     /// <summary>构建单据审核状态变更条目（<c>header.doc_status</c>）。</summary>
     FieldChangeItem BuildStatusChangeItem(int fromStatus, int toStatus);
@@ -73,7 +75,8 @@ public sealed class LowCodeChangeLogService(
     ICurrentTenant currentTenant,
     IDataScopeContext dataScopeContext,
     IPermissionProvider permissionProvider,
-    IFieldPermissionProvider fieldPermissionProvider) : ILowCodeChangeLogRecorder, ILowCodeChangeLogService
+    IFieldPermissionProvider fieldPermissionProvider,
+    ISystemPageSourceRegistry? systemSourceRegistry = null) : ILowCodeChangeLogRecorder, ILowCodeChangeLogService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
@@ -171,11 +174,15 @@ public sealed class LowCodeChangeLogService(
         IReadOnlyDictionary<string, object?>? beforeValues,
         IReadOnlyDictionary<string, object?>? afterValues,
         string diffType,
-        IReadOnlyDictionary<string, Dictionary<string, string>>? dictLabelMaps = null)
+        IReadOnlyDictionary<string, Dictionary<string, string>>? dictLabelMaps = null,
+        int? rowNo = null)
     {
         var changes = new List<FieldChangeItem>();
         if (fields.Count == 0)
             return changes;
+
+        var isDetailWithRowNo = rowNo.HasValue && rowNo.Value > 0 && pathPrefix.StartsWith("details.", StringComparison.Ordinal);
+        var effectivePrefix = isDetailWithRowNo ? $"{pathPrefix}.{rowNo!.Value}" : pathPrefix;
 
         foreach (var field in fields)
         {
@@ -188,6 +195,8 @@ public sealed class LowCodeChangeLogService(
 
             var normBefore = NormalizeFieldValue(field, rawBefore);
             var normAfter = NormalizeFieldValue(field, rawAfter);
+            var label = isDetailWithRowNo ? $"第 {rowNo!.Value} 行 {field.Label}" : field.Label;
+            var fieldPath = $"{effectivePrefix}.{field.Code}";
 
             switch (diffType)
             {
@@ -197,8 +206,8 @@ public sealed class LowCodeChangeLogService(
                     changes.Add(new FieldChangeItem
                     {
                         FieldCode = field.Code,
-                        FieldLabel = field.Label,
-                        FieldPath = $"{pathPrefix}.{field.Code}",
+                        FieldLabel = label,
+                        FieldPath = fieldPath,
                         OldValue = null,
                         NewValue = normAfter.RawText,
                         OldDisplay = null,
@@ -212,8 +221,8 @@ public sealed class LowCodeChangeLogService(
                     changes.Add(new FieldChangeItem
                     {
                         FieldCode = field.Code,
-                        FieldLabel = field.Label,
-                        FieldPath = $"{pathPrefix}.{field.Code}",
+                        FieldLabel = label,
+                        FieldPath = fieldPath,
                         OldValue = normBefore.RawText,
                         NewValue = null,
                         OldDisplay = ResolveDisplayValue(normBefore, field, dictLabelMaps),
@@ -227,8 +236,8 @@ public sealed class LowCodeChangeLogService(
                     changes.Add(new FieldChangeItem
                     {
                         FieldCode = field.Code,
-                        FieldLabel = field.Label,
-                        FieldPath = $"{pathPrefix}.{field.Code}",
+                        FieldLabel = label,
+                        FieldPath = fieldPath,
                         OldValue = normBefore.RawText,
                         NewValue = normAfter.RawText,
                         OldDisplay = ResolveDisplayValue(normBefore, field, dictLabelMaps),
@@ -262,8 +271,9 @@ public sealed class LowCodeChangeLogService(
         var (userId, tenantId) = RequireAuthenticatedContext();
         await EnsurePermissionAsync(code, PermissionActions.Select, userId, tenantId, ct);
 
-        var (page, _) = await LoadPublishedSnapshotAsync(code, ct);
-        var exists = await RecordExistsWithinScopeAsync(page.Code, recordId, tenantId, userId);
+        var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
+        var headerTable = ResolveHeaderPhysicalTable(page.Code, config);
+        var exists = await RecordExistsWithinScopeAsync(headerTable, recordId, tenantId, userId);
         if (!exists)
         {
             throw new BizException("单据不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
@@ -291,7 +301,7 @@ public sealed class LowCodeChangeLogService(
         var (userId, tenantId) = RequireAuthenticatedContext();
         await EnsurePermissionAsync(code, PermissionActions.Select, userId, tenantId, ct);
 
-        var (page, _) = await LoadPublishedSnapshotAsync(code, ct);
+        var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
         EnsureTableInitialized();
         var fieldPermissions = await fieldPermissionProvider.GetFieldPermissionsAsync(page.Id, userId, tenantId, ct);
 
@@ -299,7 +309,8 @@ public sealed class LowCodeChangeLogService(
         long? operatorUserIdFilter = null;
         if (dataScopeContext.IsFilterEnabled && !dataScopeContext.Current.IsAll)
         {
-            visibleRecordIds = await LoadVisibleRecordIdsAsync(page.Code, request.RecordId, tenantId, userId);
+            var headerTable = ResolveHeaderPhysicalTable(page.Code, config);
+            visibleRecordIds = await LoadVisibleRecordIdsAsync(headerTable, request.RecordId, tenantId, userId);
             operatorUserIdFilter = userId;
         }
 
@@ -457,8 +468,42 @@ public sealed class LowCodeChangeLogService(
             return [];
 
         return items
-            .Where(item => !LowCodeRuntimeValidator.IsHidden(fieldPermissions, item.FieldPath))
+            .Where(item => !IsFieldPathHidden(fieldPermissions, item.FieldPath))
             .ToList();
+    }
+
+    private static bool IsFieldPathHidden(
+        IReadOnlyDictionary<string, string> fieldPermissions,
+        string fieldPath)
+    {
+        if (LowCodeRuntimeValidator.IsHidden(fieldPermissions, fieldPath))
+            return true;
+
+        // 兼容明细差异键 details.{detailCode}.{rowNo}.{field} -> 映射回权限键 details.{detailCode}.{field}
+        var parts = fieldPath.Split('.');
+        if (parts.Length == 4 && string.Equals(parts[0], "details", StringComparison.Ordinal)
+            && int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        {
+            return LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"details.{parts[1]}.{parts[3]}");
+        }
+
+        return false;
+    }
+
+    private string ResolveHeaderPhysicalTable(string pageCode, PageConfig config)
+    {
+        if (string.Equals(config.Basic?.Storage, "system", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(config.Basic?.SystemSource)
+            && systemSourceRegistry is not null)
+        {
+            var sysSource = systemSourceRegistry.GetSource(config.Basic.SystemSource);
+            if (sysSource is not null && !string.IsNullOrWhiteSpace(sysSource.HeaderTable))
+            {
+                return sysSource.HeaderTable;
+            }
+        }
+
+        return $"lc_{pageCode}";
     }
 
     private (long UserId, long TenantId) RequireAuthenticatedContext()
@@ -511,7 +556,7 @@ public sealed class LowCodeChangeLogService(
     }
 
     private async Task<bool> RecordExistsWithinScopeAsync(
-        string pageCode,
+        string physicalTable,
         long recordId,
         long tenantId,
         long userId)
@@ -524,12 +569,12 @@ public sealed class LowCodeChangeLogService(
         var whereBuilder = new StringBuilder("\"id\" = @id AND \"is_deleted\" = 0 AND \"tenant_id\" = @sys_tenant_id");
         AppendDataScopePredicate(whereBuilder, parameters, userId);
 
-        var sql = $"SELECT COUNT(1) FROM {QuoteIdent($"lc_{pageCode}")} WHERE {whereBuilder}";
+        var sql = $"SELECT COUNT(1) FROM {QuoteIdent(physicalTable)} WHERE {whereBuilder}";
         return await db.Ado.GetIntAsync(sql, parameters.ToArray()) > 0;
     }
 
     private async Task<List<long>> LoadVisibleRecordIdsAsync(
-        string pageCode,
+        string physicalTable,
         long? recordIdFilter,
         long tenantId,
         long userId)
@@ -547,7 +592,7 @@ public sealed class LowCodeChangeLogService(
 
         AppendDataScopePredicate(whereBuilder, parameters, userId);
 
-        var sql = $"SELECT \"id\" FROM {QuoteIdent($"lc_{pageCode}")} WHERE {whereBuilder}";
+        var sql = $"SELECT \"id\" FROM {QuoteIdent(physicalTable)} WHERE {whereBuilder}";
         var table = await db.Ado.GetDataTableAsync(sql, parameters.ToArray());
         var ids = new List<long>(table.Rows.Count);
         foreach (DataRow row in table.Rows)

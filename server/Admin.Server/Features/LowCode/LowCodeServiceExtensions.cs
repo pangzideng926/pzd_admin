@@ -54,6 +54,7 @@ public static class LowCodeServiceExtensions
         services.TryAddScoped<LowCodeChangeLogService>();
         services.TryAddScoped<ILowCodeChangeLogRecorder>(sp => sp.GetRequiredService<LowCodeChangeLogService>());
         services.TryAddScoped<ILowCodeChangeLogService>(sp => sp.GetRequiredService<LowCodeChangeLogService>());
+        services.TryAddScoped<LowCodeCommandPipeline>();
         services.TryAddScoped<ILowCodeRuntimeService, LowCodeRuntimeService>();
 
         return services;
