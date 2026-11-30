@@ -6,6 +6,7 @@ using Admin.Server.Features.Documents;
 using Admin.Server.Features.Inventory;
 using Admin.Server.Features.LowCode;
 using Admin.Server.Features.MasterData;
+using Admin.Server.Features.Pda;
 using Admin.Server.Features.Print;
 using Admin.Server.Features.System;
 using Admin.Server.Features.System.Auth;
@@ -47,6 +48,7 @@ builder.Services.AddSalesServices();
 builder.Services.AddOtherScrapServices();
 builder.Services.AddTransferServices();
 builder.Services.AddStocktakeServices();
+builder.Services.AddPdaServices();
 
 var app = builder.Build();
 
