@@ -23,6 +23,7 @@ public sealed class LogsController(ILogsService logsService) : ControllerBase
         => ApiResult.Ok(await logsService.GetLoginByIdAsync(id, ct));
 
     [HttpGet("op")]
+    [HttpGet("ops")]
     [Permission("system:log:select")]
     public async Task<ApiResult<PagedResult<OpLogDto>>> GetOpPage(
         [FromQuery] OpLogQuery query,
@@ -47,6 +48,7 @@ public sealed class LogsController(ILogsService logsService) : ControllerBase
         => ApiResult.Ok(await logsService.GetExByIdAsync(id, ct));
 
     [HttpGet("diff")]
+    [HttpGet("diffs")]
     [Permission("system:log:select")]
     public async Task<ApiResult<PagedResult<DiffLogDto>>> GetDiffPage(
         [FromQuery] DiffLogQuery query,

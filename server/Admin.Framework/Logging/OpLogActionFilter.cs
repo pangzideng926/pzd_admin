@@ -42,6 +42,7 @@ public sealed class OpLogActionFilter(
             var entry = new OpLogEntry
             {
                 TenantId = currentTenant.TenantId ?? currentUser.TenantId,
+                TraceId = TraceContext.CurrentTraceId ?? httpContext.TraceIdentifier,
                 Module = module,
                 Action = opLogAttr.Action,
                 Method = httpContext.Request.Method,

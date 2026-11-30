@@ -24,14 +24,17 @@ public sealed class GlobalExceptionMiddleware(
         }
         catch (BizException ex)
         {
-            await WriteJsonAsync(context, ex.HttpStatusCode, ApiResult.Fail(ex.Code, ex.Message));
+            await WriteJsonAsync(
+                context,
+                ex.HttpStatusCode,
+                ApiResult.Fail(ex.Code, ex.Message).WithTraceId(TraceContext.CurrentTraceId));
         }
         catch (ValidationException ex)
         {
             await WriteJsonAsync(
                 context,
                 StatusCodes.Status400BadRequest,
-                ValidationErrorFormatter.ToApiResult(ex.Errors));
+                ValidationErrorFormatter.ToApiResult(ex.Errors).WithTraceId(TraceContext.CurrentTraceId));
         }
         catch (Exception ex)
         {
@@ -40,7 +43,7 @@ public sealed class GlobalExceptionMiddleware(
             await WriteJsonAsync(
                 context,
                 StatusCodes.Status500InternalServerError,
-                ApiResult.Fail(StatusCodes.Status500InternalServerError, "服务器内部错误"));
+                ApiResult.Fail(StatusCodes.Status500InternalServerError, "服务器内部错误").WithTraceId(TraceContext.CurrentTraceId));
         }
     }
 
@@ -66,7 +69,7 @@ public sealed class GlobalExceptionMiddleware(
                 Method = context.Request.Method,
                 Url = context.Request.Path.Value ?? "/",
                 RequestParams = requestParams,
-                TraceId = Activity.Current?.Id ?? context.TraceIdentifier,
+                TraceId = TraceContext.CurrentTraceId ?? Activity.Current?.Id ?? context.TraceIdentifier,
                 UserId = currentUser?.UserId,
                 Ip = HttpLogContextHelper.GetClientIp(context),
                 CreatedAt = DateTime.UtcNow

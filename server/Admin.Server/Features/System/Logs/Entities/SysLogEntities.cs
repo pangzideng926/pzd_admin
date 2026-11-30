@@ -26,6 +26,9 @@ public class SysLoginLog : EntityBase
 
     [SugarColumn(ColumnName = "user_agent", Length = 500, IsNullable = true)]
     public string? UserAgent { get; set; }
+
+    [SugarColumn(ColumnName = "trace_id", Length = 128, IsNullable = true)]
+    public string? TraceId { get; set; }
 }
 
 [SugarTable("sys_log_op")]
@@ -63,6 +66,9 @@ public class SysOpLog : EntityBase
 
     [SugarColumn(ColumnName = "user_agent", Length = 500, IsNullable = true)]
     public string? UserAgent { get; set; }
+
+    [SugarColumn(ColumnName = "trace_id", Length = 128, IsNullable = true)]
+    public string? TraceId { get; set; }
 }
 
 [SugarTable("sys_log_ex")]
@@ -119,4 +125,7 @@ public class SysDiffLog : EntityBase
 
     [SugarColumn(ColumnName = "operator_account", Length = 64, IsNullable = true)]
     public string? OperatorAccount { get; set; }
+
+    [SugarColumn(ColumnName = "trace_id", Length = 128, IsNullable = true)]
+    public string? TraceId { get; set; }
 }

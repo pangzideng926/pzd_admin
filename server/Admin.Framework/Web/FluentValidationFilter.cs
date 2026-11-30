@@ -1,3 +1,4 @@
+using Admin.Framework.Logging;
 using FluentValidation;
 using FluentValidation.Results;
 using Microsoft.AspNetCore.Mvc;
@@ -16,7 +17,7 @@ public sealed class FluentValidationFilter : IAsyncActionFilter
                 .SelectMany(kv => kv.Value!.Errors.Select(err =>
                     new ValidationFailure(kv.Key, string.IsNullOrWhiteSpace(err.ErrorMessage) ? "Invalid value." : err.ErrorMessage)));
 
-            context.Result = new JsonResult(ValidationErrorFormatter.ToApiResult(modelFailures))
+            context.Result = new JsonResult(ValidationErrorFormatter.ToApiResult(modelFailures).WithTraceId(TraceContext.CurrentTraceId))
             {
                 StatusCode = 400
             };
@@ -43,7 +44,7 @@ public sealed class FluentValidationFilter : IAsyncActionFilter
 
         if (failures.Count > 0)
         {
-            context.Result = new JsonResult(ValidationErrorFormatter.ToApiResult(failures))
+            context.Result = new JsonResult(ValidationErrorFormatter.ToApiResult(failures).WithTraceId(TraceContext.CurrentTraceId))
             {
                 StatusCode = 400
             };

@@ -22,6 +22,7 @@ public sealed class OpLogQuery : LogTimePageQuery
     public string? Action { get; set; }
     public string? OperatorAccount { get; set; }
     public int? ResultCode { get; set; }
+    public string? TraceId { get; set; }
 }
 
 public sealed class ExLogQuery : LogTimePageQuery
@@ -35,6 +36,7 @@ public sealed class DiffLogQuery : LogTimePageQuery
     public string? TableName { get; set; }
     public string? PrimaryKey { get; set; }
     public string? DiffType { get; set; }
+    public string? TraceId { get; set; }
 }
 
 public sealed class LogExportQuery : LogTimePageQuery
@@ -78,7 +80,8 @@ public sealed record OpLogDto(
     string? OperatorAccount,
     string? Ip,
     string? UserAgent,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    string? TraceId = null);
 
 public sealed record ExLogDto(
     long Id,
@@ -104,7 +107,8 @@ public sealed record DiffLogDto(
     string? AfterJson,
     long? OperatorId,
     string? OperatorAccount,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    string? TraceId = null);
 
 public sealed record CleanLogsRequest(string LogType, int RetainDays);
 

@@ -223,6 +223,7 @@ public static class SqlSugarSetup
         var operatorId = currentUser.UserId;
         var operatorAccount = currentUser.Account;
         var fallbackTenantId = currentTenant.TenantId ?? currentUser.TenantId;
+        var traceId = TraceContext.CurrentTraceId;
         var now = DateTime.UtcNow;
 
         for (var i = 0; i < count; i++)
@@ -246,6 +247,7 @@ public static class SqlSugarSetup
             logQueue.Enqueue(new DiffLogEntry
             {
                 TenantId = tenantId,
+                TraceId = traceId,
                 TableName = tableName,
                 PrimaryKey = pk,
                 DiffType = diffType,
