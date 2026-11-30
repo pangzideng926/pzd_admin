@@ -19,6 +19,7 @@ builder.Services.AddOrgIamServices();
 builder.Services.AddLogsServices();
 builder.Services.AddLowCodeMetaServices();
 builder.Services.AddLowCodeRuntimeServices();
+builder.Services.AddLowCodeSqlAndPrefsServices();
 builder.Services.AddFieldPermServices();
 builder.Services.AddPrintServices();
 
