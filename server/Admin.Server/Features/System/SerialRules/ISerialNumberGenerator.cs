@@ -17,6 +17,26 @@ public interface ISerialNumberGenerator
         Func<string, CancellationToken, Task<bool>>? existsCheckAsync = null,
         string? fallbackPattern = null,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// 只读批量预览接下来的 <paramref name="count"/> 个编号（1..5000），不修改 <c>sys_serial_counter</c> 与 <c>sys_serial_rule</c>。
+    /// </summary>
+    Task<IReadOnlyList<string>> PreviewBatchAsync(
+        long tenantId,
+        string ruleCode,
+        int count,
+        string? fallbackPattern = null,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// 原子批量递增计数器并生成 <paramref name="count"/> 个连续编号（1..5000），参与外层事务，溢出或回滚时不占号。
+    /// </summary>
+    Task<IReadOnlyList<string>> NextBatchAsync(
+        long tenantId,
+        string ruleCode,
+        int count,
+        string? fallbackPattern = null,
+        CancellationToken ct = default);
 }
 
 /// <summary>
@@ -28,6 +48,7 @@ public sealed class SerialNumberGenerator(
 {
     private const int MaxCollisionRetries = 5;
     private const int MaxSqliteBusyRetries = 15;
+    private const int MaxBatchCount = 5000;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public async Task<string> NextAsync(
@@ -50,14 +71,101 @@ public sealed class SerialNumberGenerator(
             return await ExecuteInCurrentScopeAsync(tenantId, normalizedCode, existsCheckAsync, fallbackPattern, ct);
         }
 
-        return await ExecuteWithOwnTransactionAsync(tenantId, normalizedCode, existsCheckAsync, fallbackPattern, ct);
+        return await ExecuteWithOwnTransactionAsync(
+            () => ExecuteInCurrentScopeAsync(tenantId, normalizedCode, existsCheckAsync, fallbackPattern, ct),
+            ct);
     }
 
-    private async Task<string> ExecuteWithOwnTransactionAsync(
+    public async Task<IReadOnlyList<string>> PreviewBatchAsync(
         long tenantId,
         string ruleCode,
-        Func<string, CancellationToken, Task<bool>>? existsCheckAsync,
-        string? fallbackPattern,
+        int count,
+        string? fallbackPattern = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(ruleCode))
+        {
+            throw new BizException("编号规则编码不能为空");
+        }
+
+        if (count is < 1 or > MaxBatchCount)
+        {
+            throw new BizException($"批量发号数量必须在 1 到 {MaxBatchCount} 之间", 422, 422);
+        }
+
+        var normalizedCode = ruleCode.Trim();
+        var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+
+        string pattern;
+        string ruleName;
+        long startSeq;
+
+        using (db.WithoutTenantFilter())
+        using (db.WithoutDataScopeFilter())
+        {
+            var rule = await db.Queryable<SysSerialRule>()
+                .Where(r => r.TenantId == tenantId && r.Code == normalizedCode && !r.IsDeleted)
+                .FirstAsync(ct);
+
+            if (rule is not null)
+            {
+                pattern = rule.Pattern;
+                ruleName = rule.Name;
+                var periodKey = SerialRuleCodeHelper.ResolvePeriodKey(rule.ResetBy, utcNow);
+                var counter = await db.Queryable<SysSerialCounter>()
+                    .Where(c => c.TenantId == tenantId && c.RuleId == rule.Id && c.Period == periodKey && !c.IsDeleted)
+                    .FirstAsync(ct);
+                startSeq = (counter?.Current ?? 0) + 1;
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(fallbackPattern))
+                {
+                    throw new BizException($"编号规则 '{normalizedCode}' 不存在", 404, 404);
+                }
+
+                var trimmedPattern = fallbackPattern.Trim();
+                pattern = trimmedPattern.Length > 128 ? trimmedPattern[..128] : trimmedPattern;
+                ruleName = normalizedCode.Length > 100 ? normalizedCode[..100] : normalizedCode;
+                startSeq = 1;
+            }
+        }
+
+        return FormatSequenceRange(pattern, ruleName, utcNow, startSeq, count);
+    }
+
+    public async Task<IReadOnlyList<string>> NextBatchAsync(
+        long tenantId,
+        string ruleCode,
+        int count,
+        string? fallbackPattern = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(ruleCode))
+        {
+            throw new BizException("编号规则编码不能为空");
+        }
+
+        if (count is < 1 or > MaxBatchCount)
+        {
+            throw new BizException($"批量发号数量必须在 1 到 {MaxBatchCount} 之间", 422, 422);
+        }
+
+        var normalizedCode = ruleCode.Trim();
+        var hasOuterTran = db.Ado.Transaction is not null;
+
+        if (hasOuterTran)
+        {
+            return await ExecuteBatchInCurrentScopeAsync(tenantId, normalizedCode, count, fallbackPattern, ct);
+        }
+
+        return await ExecuteWithOwnTransactionAsync(
+            () => ExecuteBatchInCurrentScopeAsync(tenantId, normalizedCode, count, fallbackPattern, ct),
+            ct);
+    }
+
+    private async Task<T> ExecuteWithOwnTransactionAsync<T>(
+        Func<Task<T>> action,
         CancellationToken ct)
     {
         var isSqlite = db.CurrentConnectionConfig.DbType == DbType.Sqlite;
@@ -76,7 +184,7 @@ public sealed class SerialNumberGenerator(
                     await db.Ado.BeginTranAsync();
                     try
                     {
-                        var result = await ExecuteInCurrentScopeAsync(tenantId, ruleCode, existsCheckAsync, fallbackPattern, ct);
+                        var result = await action();
                         await db.Ado.CommitTranAsync();
                         return result;
                     }
@@ -136,7 +244,7 @@ public sealed class SerialNumberGenerator(
 
             for (var retry = 0; retry <= MaxCollisionRetries; retry++)
             {
-                var seq = await IncrementCounterAsync(tenantId, rule.Id, periodKey, utcNow, ct);
+                var seq = await IncrementCounterByAsync(tenantId, rule.Id, periodKey, 1, utcNow, ct);
                 var candidate = SerialRuleCodeHelper.FormatSerial(rule.Pattern, rule.Name, utcNow, seq);
 
                 if (existsCheckAsync is null)
@@ -156,6 +264,47 @@ public sealed class SerialNumberGenerator(
                 422,
                 422);
         }
+    }
+
+    private async Task<IReadOnlyList<string>> ExecuteBatchInCurrentScopeAsync(
+        long tenantId,
+        string ruleCode,
+        int count,
+        string? fallbackPattern,
+        CancellationToken ct)
+    {
+        var utcNow = _timeProvider.GetUtcNow().UtcDateTime;
+
+        using (db.WithoutTenantFilter())
+        using (db.WithoutDataScopeFilter())
+        {
+            var rule = await ResolveOrCreateRuleAsync(tenantId, ruleCode, fallbackPattern, utcNow, ct);
+            var periodKey = SerialRuleCodeHelper.ResolvePeriodKey(rule.ResetBy, utcNow);
+            var endSeq = await IncrementCounterByAsync(tenantId, rule.Id, periodKey, count, utcNow, ct);
+            var startSeq = endSeq - count + 1;
+
+            return FormatSequenceRange(rule.Pattern, rule.Name, utcNow, startSeq, count);
+        }
+    }
+
+    private static IReadOnlyList<string> FormatSequenceRange(
+        string pattern,
+        string ruleName,
+        DateTime utcNow,
+        long startSeq,
+        int count)
+    {
+        var endSeq = startSeq + count - 1;
+        // 先校验末号上限，避免溢出现象下白白分配整个列表
+        _ = SerialRuleCodeHelper.FormatSerial(pattern, ruleName, utcNow, endSeq);
+
+        var result = new List<string>(count);
+        for (var i = 0; i < count; i++)
+        {
+            result.Add(SerialRuleCodeHelper.FormatSerial(pattern, ruleName, utcNow, startSeq + i));
+        }
+
+        return result;
     }
 
     private async Task<SysSerialRule> ResolveOrCreateRuleAsync(
@@ -198,17 +347,18 @@ public sealed class SerialNumberGenerator(
         return newRule;
     }
 
-    private async Task<long> IncrementCounterAsync(
+    private async Task<long> IncrementCounterByAsync(
         long tenantId,
         long ruleId,
         string periodKey,
+        int delta,
         DateTime utcNow,
         CancellationToken ct)
     {
         const string updateSql =
             """
             UPDATE "sys_serial_counter"
-            SET "current" = "current" + 1,
+            SET "current" = "current" + @delta,
                 "updated_at" = @updatedAt
             WHERE "tenant_id" = @tenantId
               AND "rule_id" = @ruleId
@@ -218,6 +368,7 @@ public sealed class SerialNumberGenerator(
 
         var affected = await db.Ado.ExecuteCommandAsync(updateSql, new[]
         {
+            new SugarParameter("@delta", delta),
             new SugarParameter("@updatedAt", utcNow),
             new SugarParameter("@tenantId", tenantId),
             new SugarParameter("@ruleId", ruleId),
@@ -250,13 +401,13 @@ public sealed class SerialNumberGenerator(
             TenantId = tenantId,
             RuleId = ruleId,
             Period = periodKey,
-            Current = 1,
+            Current = delta,
             CreatedAt = utcNow,
             UpdatedAt = utcNow,
             IsDeleted = false
         };
 
         await db.Insertable(entity).ExecuteCommandAsync(ct);
-        return 1;
+        return delta;
     }
 }
