@@ -4,6 +4,7 @@ using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
 using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.Orgs.Entities;
+using Admin.Server.Features.System.SerialRules;
 using Admin.Server.Features.System.Tenants;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
@@ -19,6 +20,7 @@ public static class DatabaseSeeder
         using (db.WithoutDataScopeFilter())
         {
             await PermissionActionMigrator.MigrateAsync(db, cancellationToken);
+            await SerialRuleMigrator.MigrateAsync(db, cancellationToken);
             await SeedActionsAsync(db, cancellationToken);
             var (menus, newlySeededMenuIds) = await SeedMenusAsync(db, cancellationToken);
 
@@ -208,6 +210,27 @@ public static class DatabaseSeeder
         await EnsureButtons(logsMenu.Id,
             ("导出日志", "system:log:export", 1),
             ("清理日志", "system:log:other", 2));
+
+        var outboxMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "后台消息", "/system/outbox", "system/outbox", "MailOutlined", "system:outbox:select", 9);
+        await EnsureButtons(outboxMenu.Id,
+            ("重试消息", "system:outbox:other", 1));
+
+        var paramsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "参数中心", "/system/params", "system/params", "ControlOutlined", "system:param:select", 10);
+        await EnsureButtons(paramsMenu.Id,
+            ("修改参数", "system:param:update", 1));
+
+        var serialsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "编号规则", "/system/serials", "system/serials", "NumberOutlined", "system:serial:select", 11);
+        await EnsureButtons(serialsMenu.Id,
+            ("新增规则", "system:serial:create", 1),
+            ("修改规则", "system:serial:update", 2),
+            ("删除规则", "system:serial:delete", 3));
+
+        var tasksMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "任务中心", "/system/tasks", "system/tasks", "CheckSquareOutlined", "system:task:select", 12);
+        await EnsureButtons(tasksMenu.Id,
+            ("新增任务", "system:task:create", 1),
+            ("处理任务", "system:task:update", 2),
+            ("删除任务", "system:task:delete", 3),
+            ("更多操作", "system:task:other", 4));
 
         // 低代码平台
         var lowCodeDir = await EnsureMenu(0, MenuType.Directory, "低代码平台", "/lc", null, "AppstoreOutlined", null, 20);

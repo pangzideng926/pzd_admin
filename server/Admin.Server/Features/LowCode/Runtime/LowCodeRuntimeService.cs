@@ -2168,6 +2168,7 @@ public sealed class LowCodeRuntimeService(
             AfterJson = LogSanitizer.SanitizeDictionary(afterDict),
             OperatorId = currentUser.UserId,
             OperatorAccount = currentUser.Account,
+            TraceId = TraceContext.CurrentTraceId,
             CreatedAt = now
         };
 

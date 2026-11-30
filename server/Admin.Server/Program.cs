@@ -6,7 +6,10 @@ using Admin.Server.Features.Print;
 using Admin.Server.Features.System;
 using Admin.Server.Features.System.Auth;
 using Admin.Server.Features.System.Logs;
+using Admin.Server.Features.System.Outbox;
+using Admin.Server.Features.System.Params;
 using Admin.Server.Features.System.Roles;
+using Admin.Server.Features.System.Tasks;
 using Admin.Server.Persistence;
 using SqlSugar;
 
@@ -17,6 +20,10 @@ builder.Services.AddAdminFramework(builder.Configuration, typeof(Program).Assemb
 builder.Services.AddAuthTenantServices();
 builder.Services.AddOrgIamServices();
 builder.Services.AddLogsServices();
+builder.Services.AddOutboxServices();
+builder.Services.AddFileAndSerialServices(builder.Configuration);
+builder.Services.AddParamAndTaskServices();
+builder.Services.AddTaskOutboxIntegration();
 builder.Services.AddLowCodeMetaServices();
 builder.Services.AddLowCodeRuntimeServices();
 builder.Services.AddLowCodeSqlAndPrefsServices();
@@ -35,6 +42,8 @@ using (var scope = app.Services.CreateScope())
     {
         await DatabaseSeeder.SeedAsync(db);
     }
+
+    await scope.ServiceProvider.GetRequiredService<IParamDefinitionSynchronizer>().SyncAsync();
 }
 
 if (app.Environment.IsDevelopment())

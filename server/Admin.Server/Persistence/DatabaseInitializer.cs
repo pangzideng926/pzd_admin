@@ -4,11 +4,16 @@ using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Auth.Entities;
 using Admin.Server.Features.System.Config.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
+using Admin.Server.Features.System.Files.Entities;
 using Admin.Server.Features.System.Logs.Entities;
 using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.Orgs.Entities;
+using Admin.Server.Features.System.Outbox.Entities;
+using Admin.Server.Features.System.Params.Entities;
 using Admin.Server.Features.System.Posts.Entities;
 using Admin.Server.Features.System.Roles.Entities;
+using Admin.Server.Features.System.SerialRules.Entities;
+using Admin.Server.Features.System.Tasks.Entities;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
 using SqlSugar;
@@ -38,6 +43,18 @@ public static class DatabaseInitializer
             typeof(SysDictData),
             typeof(SysRefreshToken),
             typeof(SysConfig),
+            typeof(SysOutbox),
+            typeof(SysFile),
+            typeof(SysFileBind),
+            typeof(SysSerialRule),
+            typeof(SysSerialCounter),
+            typeof(SysParamDef),
+            typeof(SysParamValue),
+            typeof(SysTask),
+            typeof(SysTaskGroup),
+            typeof(SysTaskGroupMember),
+            typeof(SysTaskEscalation),
+            typeof(SysTaskLog),
             typeof(SysLoginLog),
             typeof(SysOpLog),
             typeof(SysExLog),
