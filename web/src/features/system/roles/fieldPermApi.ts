@@ -24,9 +24,12 @@ export interface RoleFieldPermGroupDto {
 }
 
 export interface RoleFieldPermFormDto {
-  formId: string;
-  formCode: string;
-  formName: string;
+  pageId?: string;
+  pageCode?: string;
+  pageName?: string;
+  formId?: string;
+  formCode?: string;
+  formName?: string;
   groups: RoleFieldPermGroupDto[];
 }
 
@@ -41,12 +44,12 @@ export interface SaveRoleFieldPermsRequest {
 
 export const fieldPermApi = {
   listForms(): Promise<LowCodeFormOption[]> {
-    return http.get<LowCodeFormOption[]>('/lowcode/forms/all');
+    return http.get<LowCodeFormOption[]>('/lc/pages/all');
   },
-  get(roleId: string, formId: string): Promise<RoleFieldPermFormDto> {
-    return http.get<RoleFieldPermFormDto>(`/roles/${roleId}/field-perms/${formId}`);
+  get(roleId: string, pageId: string): Promise<RoleFieldPermFormDto> {
+    return http.get<RoleFieldPermFormDto>(`/roles/${roleId}/field-perms/${pageId}`);
   },
-  save(roleId: string, formId: string, data: SaveRoleFieldPermsRequest): Promise<void> {
-    return http.put<void>(`/roles/${roleId}/field-perms/${formId}`, data);
+  save(roleId: string, pageId: string, data: SaveRoleFieldPermsRequest): Promise<void> {
+    return http.put<void>(`/roles/${roleId}/field-perms/${pageId}`, data);
   },
 };

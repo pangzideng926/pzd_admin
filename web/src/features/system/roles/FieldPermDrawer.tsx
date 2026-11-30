@@ -56,7 +56,7 @@ export function FieldPermDrawer({ open, role, onClose }: FieldPermDrawerProps) {
   );
 
   const formsQuery = useQuery({
-    queryKey: ['lowcode', 'forms', 'all'],
+    queryKey: ['lowcode', 'pages', 'all'],
     queryFn: () => fieldPermApi.listForms(),
     enabled: open,
     staleTime: 60 * 1000,

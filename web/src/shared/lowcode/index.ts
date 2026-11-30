@@ -1,3 +1,3 @@
-export * from './types';
-export { validateDesign } from './validateDesign';
-export { compileMeta, compileListConfig } from './compileMeta';
+export * from './pageConfigTypes';
+export { validateConfig } from './validateConfig';
+export { getChineseInitial, suggestFieldCode } from './pinyin';

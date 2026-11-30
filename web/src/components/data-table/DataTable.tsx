@@ -67,8 +67,10 @@ export interface DataTableProps<TData> {
   enableRowSelection?: boolean;
   selectedRowKeys?: string[];
   onSelectionChange?: (keys: string[], rows: TData[]) => void;
-  // Tree rows
+  // Tree rows & custom expandable detail rows
   getSubRows?: (row: TData) => TData[] | undefined;
+  renderExpandedRow?: (row: TData) => React.ReactNode;
+  getRowCanExpand?: (row: TData) => boolean;
   defaultExpanded?: boolean;
   // Toolbars
   searchSlot?: React.ReactNode;
@@ -125,6 +127,8 @@ export function DataTable<TData>({
   selectedRowKeys,
   onSelectionChange,
   getSubRows,
+  renderExpandedRow,
+  getRowCanExpand,
   defaultExpanded = false,
   searchSlot,
   actionsSlot,
@@ -176,6 +180,31 @@ export function DataTable<TData>({
 
   const resolvedColumns = React.useMemo(() => {
     const baseCols = [...columns];
+    if (renderExpandedRow) {
+      const expandCol: ColumnDef<TData, unknown> = {
+        id: '__expand__',
+        enableHiding: false,
+        enableSorting: false,
+        size: 38,
+        header: () => null,
+        cell: ({ row }) =>
+          row.getCanExpand() ? (
+            <button
+              type="button"
+              aria-label={row.getIsExpanded() ? '收起明细' : '展开明细'}
+              onClick={row.getToggleExpandedHandler()}
+              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-muted"
+            >
+              {row.getIsExpanded() ? (
+                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+              )}
+            </button>
+          ) : null,
+      };
+      baseCols.unshift(expandCol);
+    }
     if (!selectable) {
       return baseCols;
     }
@@ -209,7 +238,7 @@ export function DataTable<TData>({
       ),
     };
     return [selectCol, ...baseCols];
-  }, [columns, selectable]);
+  }, [columns, renderExpandedRow, selectable]);
 
   // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
@@ -217,6 +246,9 @@ export function DataTable<TData>({
     columns: resolvedColumns,
     getRowId,
     getSubRows,
+    getRowCanExpand: renderExpandedRow
+      ? (row) => (getRowCanExpand ? getRowCanExpand(row.original) : true)
+      : undefined,
     state: {
       sorting,
       columnVisibility,
@@ -270,7 +302,8 @@ export function DataTable<TData>({
     getSortedRowModel: isManualSorting ? undefined : getSortedRowModel(),
     getPaginationRowModel:
       showPagination && !isManualPagination ? getPaginationRowModel() : undefined,
-    getExpandedRowModel: getSubRows ? getExpandedRowModel() : undefined,
+    getExpandedRowModel:
+      getSubRows || renderExpandedRow ? getExpandedRowModel() : undefined,
   });
 
   const rows = table.getRowModel().rows;
@@ -431,24 +464,33 @@ export function DataTable<TData>({
               </TableRow>
             ) : (
               rows.map((row) => (
-                <TableRow
-                  key={row.id}
-                  data-state={row.getIsSelected() ? 'selected' : undefined}
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell key={cell.id}>
-                      <div className="flex items-center">
-                        {renderTreeCellPrefix(row, cell.column.id)}
-                        <div className="min-w-0 flex-1">
-                          {flexRender(
-                            cell.column.columnDef.cell,
-                            cell.getContext(),
-                          )}
+                <React.Fragment key={row.id}>
+                  <TableRow data-state={row.getIsSelected() ? 'selected' : undefined}>
+                    {row.getVisibleCells().map((cell) => (
+                      <TableCell key={cell.id}>
+                        <div className="flex items-center">
+                          {renderTreeCellPrefix(row, cell.column.id)}
+                          <div className="min-w-0 flex-1">
+                            {flexRender(
+                              cell.column.columnDef.cell,
+                              cell.getContext(),
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    </TableCell>
-                  ))}
-                </TableRow>
+                      </TableCell>
+                    ))}
+                  </TableRow>
+                  {renderExpandedRow && row.getIsExpanded() ? (
+                    <TableRow className="bg-muted/20 hover:bg-muted/20">
+                      <TableCell
+                        colSpan={Math.max(1, table.getVisibleLeafColumns().length)}
+                        className="p-3"
+                      >
+                        {renderExpandedRow(row.original)}
+                      </TableCell>
+                    </TableRow>
+                  ) : null}
+                </React.Fragment>
               ))
             )}
           </TableBody>

@@ -4,9 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { Toaster } from 'sonner';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/app/stores/authStore';
-import { compileSchema } from '@/features/lowcode/compiler/compileSchema';
 import { DataScopeType } from '@/shared/api/types';
-import type { FormDesign } from '@/shared/lowcode';
 import RolesPage from './index';
 
 const mocks = vi.hoisted(() => ({
@@ -95,7 +93,7 @@ describe('Role Field Permissions', () => {
     });
 
     mocks.httpGet.mockImplementation((url: string) => {
-      if (url === '/lowcode/forms/all') {
+      if (url === '/lc/pages/all') {
         return Promise.resolve([
           {
             id: 'f1',
@@ -107,9 +105,9 @@ describe('Role Field Permissions', () => {
       }
       if (url === '/roles/r1/field-perms/f1') {
         return Promise.resolve({
-          formId: 'f1',
-          formCode: 'purchase_order',
-          formName: '采购订单',
+          pageId: 'f1',
+          pageCode: 'purchase_order',
+          pageName: '采购订单',
           groups: [
             {
               tableCode: 'purchase_order',
@@ -117,14 +115,14 @@ describe('Role Field Permissions', () => {
               role: 1,
               fields: [
                 {
-                  fieldPath: 'order_no',
+                  fieldPath: 'header.order_no',
                   code: 'order_no',
                   label: '单号',
                   dataType: 'string',
                   mode: 'Editable',
                 },
                 {
-                  fieldPath: 'amount',
+                  fieldPath: 'header.amount',
                   code: 'amount',
                   label: '金额',
                   dataType: 'decimal',
@@ -138,14 +136,14 @@ describe('Role Field Permissions', () => {
               role: 2,
               fields: [
                 {
-                  fieldPath: 'items.sku',
+                  fieldPath: 'details.items.sku',
                   code: 'sku',
                   label: '物料编码',
                   dataType: 'string',
                   mode: 'Editable',
                 },
                 {
-                  fieldPath: 'items.qty',
+                  fieldPath: 'details.items.qty',
                   code: 'qty',
                   label: '数量',
                   dataType: 'int',
@@ -184,7 +182,7 @@ describe('Role Field Permissions', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('opens FieldPermDrawer, loads main and detail fields, switches modes, applies batch action, and saves payload', async () => {
+  it('opens FieldPermDrawer, loads header.* and details.*.* fields, switches modes, applies batch action, and saves payload', async () => {
     const user = userEvent.setup();
     renderRolesPage();
 
@@ -195,7 +193,7 @@ describe('Role Field Permissions', () => {
     expect(within(drawer).getByText('字段权限配置 - 普通员工')).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(mocks.httpGet).toHaveBeenCalledWith('/lowcode/forms/all');
+      expect(mocks.httpGet).toHaveBeenCalledWith('/lc/pages/all');
     });
 
     const formSelect = within(drawer).getByLabelText('选择低代码表单');
@@ -211,18 +209,18 @@ describe('Role Field Permissions', () => {
 
     expect(await within(drawer).findByText('主表')).toBeInTheDocument();
     expect(within(drawer).getByText('子表')).toBeInTheDocument();
-    expect(within(drawer).getByText('order_no')).toBeInTheDocument();
-    expect(within(drawer).getByText('items.sku')).toBeInTheDocument();
-    expect(within(drawer).getByText('items.qty')).toBeInTheDocument();
+    expect(within(drawer).getByText('header.order_no')).toBeInTheDocument();
+    expect(within(drawer).getByText('details.items.sku')).toBeInTheDocument();
+    expect(within(drawer).getByText('details.items.qty')).toBeInTheDocument();
 
     // Switch individual field modes
-    const orderNoRow = within(drawer).getByTestId('field-perm-row-order_no');
+    const orderNoRow = within(drawer).getByTestId('field-perm-row-header.order_no');
     await user.click(within(orderNoRow).getByRole('tab', { name: '只读' }));
 
-    const amountRow = within(drawer).getByTestId('field-perm-row-amount');
+    const amountRow = within(drawer).getByTestId('field-perm-row-header.amount');
     await user.click(within(amountRow).getByRole('tab', { name: '隐藏' }));
 
-    const qtyRow = within(drawer).getByTestId('field-perm-row-items.qty');
+    const qtyRow = within(drawer).getByTestId('field-perm-row-details.items.qty');
     await user.click(within(qtyRow).getByRole('tab', { name: '可编辑' }));
 
     // Batch quick-set followed by an override
@@ -235,16 +233,16 @@ describe('Role Field Permissions', () => {
     await waitFor(() => {
       expect(mocks.httpPut).toHaveBeenCalledWith('/roles/r1/field-perms/f1', {
         items: [
-          { fieldPath: 'order_no', mode: 'Editable' },
-          { fieldPath: 'amount', mode: 'Hidden' },
-          { fieldPath: 'items.sku', mode: 'ReadOnly' },
-          { fieldPath: 'items.qty', mode: 'ReadOnly' },
+          { fieldPath: 'header.order_no', mode: 'Editable' },
+          { fieldPath: 'header.amount', mode: 'Hidden' },
+          { fieldPath: 'details.items.sku', mode: 'ReadOnly' },
+          { fieldPath: 'details.items.qty', mode: 'ReadOnly' },
         ],
       });
     });
   });
 
-  it('supports 全部可编辑 and 全部隐藏 batch actions', async () => {
+  it('supports 全部可编辑 and 全部隐藏 batch actions with header.* / details.*.* paths', async () => {
     const user = userEvent.setup();
     renderRolesPage();
 
@@ -259,12 +257,12 @@ describe('Role Field Permissions', () => {
     );
 
     expect(
-      await within(drawer).findByTestId('field-perm-row-items.sku'),
+      await within(drawer).findByTestId('field-perm-row-details.items.sku'),
     ).toBeInTheDocument();
 
     await user.click(within(drawer).getByRole('button', { name: '全部隐藏' }));
     await user.click(within(drawer).getByRole('button', { name: '全部可编辑' }));
-    const skuRow = within(drawer).getByTestId('field-perm-row-items.sku');
+    const skuRow = within(drawer).getByTestId('field-perm-row-details.items.sku');
     await user.click(within(skuRow).getByRole('tab', { name: '隐藏' }));
 
     await user.click(within(drawer).getByRole('button', { name: /保\s*存/ }));
@@ -272,110 +270,12 @@ describe('Role Field Permissions', () => {
     await waitFor(() => {
       expect(mocks.httpPut).toHaveBeenCalledWith('/roles/r1/field-perms/f1', {
         items: [
-          { fieldPath: 'order_no', mode: 'Editable' },
-          { fieldPath: 'amount', mode: 'Editable' },
-          { fieldPath: 'items.sku', mode: 'Hidden' },
-          { fieldPath: 'items.qty', mode: 'Editable' },
+          { fieldPath: 'header.order_no', mode: 'Editable' },
+          { fieldPath: 'header.amount', mode: 'Editable' },
+          { fieldPath: 'details.items.sku', mode: 'Hidden' },
+          { fieldPath: 'details.items.qty', mode: 'Editable' },
         ],
       });
     });
-  });
-
-  it('compileSchema applies Hidden and ReadOnly field permissions on main and detail fields', () => {
-    const design: FormDesign = {
-      layout: { columns: 2, labelWidth: 100 },
-      main: {
-        code: 'purchase_order',
-        name: '采购订单',
-        fields: [
-          {
-            id: 'f1',
-            code: 'order_no',
-            label: '单号',
-            widget: 'input',
-            dataType: 'string',
-            required: true,
-          },
-          {
-            id: 'f2',
-            code: 'amount',
-            label: '金额',
-            widget: 'number',
-            dataType: 'decimal',
-          },
-          {
-            id: 'f3',
-            code: 'remark',
-            label: '备注',
-            widget: 'textarea',
-            dataType: 'text',
-          },
-        ],
-      },
-      details: [
-        {
-          id: 'd1',
-          code: 'items',
-          name: '采购明细',
-          columns: [
-            {
-              id: 'c1',
-              code: 'sku',
-              label: '物料编码',
-              widget: 'input',
-              dataType: 'string',
-            },
-            {
-              id: 'c2',
-              code: 'qty',
-              label: '数量',
-              widget: 'number',
-              dataType: 'int',
-            },
-          ],
-        },
-      ],
-    };
-
-    const schema = compileSchema(design, {
-      order_no: 'ReadOnly',
-      amount: 'Hidden',
-      remark: 'Editable',
-      'items.sku': 'Hidden',
-      'items.qty': 'ReadOnly',
-    }) as {
-      properties: {
-        __layout__: {
-          properties: {
-            __main_grid__: {
-              properties: Record<string, Record<string, unknown>>;
-            };
-            items: {
-              items: {
-                properties: Record<
-                  string,
-                  Record<string, unknown> & {
-                    properties?: Record<string, Record<string, unknown>>;
-                  }
-                >;
-              };
-            };
-          };
-        };
-      };
-    };
-
-    const layoutProps = schema.properties.__layout__.properties;
-    const mainProps = layoutProps.__main_grid__.properties;
-    expect(mainProps.order_no['x-pattern']).toBe('readOnly');
-    expect(mainProps.amount['x-display']).toBe('none');
-    expect(mainProps.remark['x-display']).toBeUndefined();
-    expect(mainProps.remark['x-pattern']).toBeUndefined();
-
-    const detailProps = layoutProps.items.items.properties;
-    expect(detailProps.__col_sku__['x-display']).toBe('none');
-    expect(detailProps.__col_sku__.properties?.sku['x-display']).toBe('none');
-    expect(detailProps.__col_qty__['x-display']).toBeUndefined();
-    expect(detailProps.__col_qty__.properties?.qty['x-pattern']).toBe('readOnly');
   });
 });
