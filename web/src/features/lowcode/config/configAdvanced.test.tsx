@@ -565,6 +565,19 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
 
   it('支持 Tab 1 配置默认“本页合计 / 全部合计”开关并在保存草稿时携带', async () => {
     const user = userEvent.setup();
+    const validCfg = makeOrderConfig();
+    validCfg.header.fields[1].source = { type: 'sql', datasourceCode: 'active_suppliers' };
+    mocks.page.mockResolvedValueOnce({
+      items: [{ ...poPage, draftJson: JSON.stringify(validCfg) }],
+      total: 1,
+      page: 1,
+      pageSize: 100,
+    });
+    mocks.update.mockImplementation(async (_id: string, req: { config: PageConfig }) => ({
+      ...poPage,
+      draftJson: JSON.stringify(req.config),
+    }));
+
     renderConfig(<LowCodeConfigPage />);
 
     await user.click(await screen.findByText('采购订单'));

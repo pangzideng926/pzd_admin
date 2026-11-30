@@ -497,6 +497,8 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
       pageCode: 'sales_order',
       columns: req.columns ?? [],
       showSystemFields: Boolean(req.showSystemFields),
+      showPageSummary: req.showPageSummary ?? null,
+      showTotalSummary: req.showTotalSummary ?? null,
     }));
 
     mocks.queryOptions.mockImplementation(async (req) => {
