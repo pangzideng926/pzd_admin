@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Admin.Framework/Admin.Framework.csproj" />
+  <Project Path="Admin.Server/Admin.Server.csproj" />
+  <Project Path="Admin.Tests/Admin.Tests.csproj" />
+</Solution>

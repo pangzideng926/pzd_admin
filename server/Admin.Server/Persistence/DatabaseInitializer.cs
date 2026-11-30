@@ -1,0 +1,36 @@
+using Admin.Server.Features.System.Auth.Entities;
+using Admin.Server.Features.System.Config.Entities;
+using Admin.Server.Features.System.Dicts.Entities;
+using Admin.Server.Features.System.Menus.Entities;
+using Admin.Server.Features.System.Orgs.Entities;
+using Admin.Server.Features.System.Posts.Entities;
+using Admin.Server.Features.System.Roles.Entities;
+using Admin.Server.Features.System.Tenants.Entities;
+using Admin.Server.Features.System.Users.Entities;
+using SqlSugar;
+
+namespace Admin.Server.Persistence;
+
+public static class DatabaseInitializer
+{
+    public static void Initialize(ISqlSugarClient db)
+    {
+        db.DbMaintenance.CreateDatabase();
+        db.CodeFirst.InitTables(
+            typeof(SysTenant),
+            typeof(SysTenantMenu),
+            typeof(SysOrg),
+            typeof(SysPost),
+            typeof(SysUser),
+            typeof(SysUserRole),
+            typeof(SysUserPost),
+            typeof(SysRole),
+            typeof(SysRoleMenu),
+            typeof(SysRoleOrg),
+            typeof(SysMenu),
+            typeof(SysDictType),
+            typeof(SysDictData),
+            typeof(SysRefreshToken),
+            typeof(SysConfig));
+    }
+}
