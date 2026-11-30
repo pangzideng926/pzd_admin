@@ -171,7 +171,7 @@ public sealed class UserService(
 
         await DbTransactionHelper.ExecuteAsync(db, async () =>
         {
-            await db.Insertable(user).ExecuteCommandAsync(ct);
+            await db.Insertable(user).EnableDiffLogEvent().ExecuteCommandAsync(ct);
 
             if (roleIds.Count > 0)
             {
@@ -180,7 +180,7 @@ public sealed class UserService(
                     UserId = user.Id,
                     RoleId = rId
                 }).ToList();
-                await db.Insertable(roleLinks).ExecuteCommandAsync(ct);
+                await db.Insertable(roleLinks).EnableDiffLogEvent().ExecuteCommandAsync(ct);
             }
 
             if (postIds.Count > 0)
@@ -190,7 +190,7 @@ public sealed class UserService(
                     UserId = user.Id,
                     PostId = pId
                 }).ToList();
-                await db.Insertable(postLinks).ExecuteCommandAsync(ct);
+                await db.Insertable(postLinks).EnableDiffLogEvent().ExecuteCommandAsync(ct);
             }
         });
 
@@ -248,7 +248,7 @@ public sealed class UserService(
 
         await DbTransactionHelper.ExecuteAsync(db, async () =>
         {
-            await db.Updateable(user).ExecuteCommandAsync(ct);
+            await db.Updateable(user).EnableDiffLogEvent().ExecuteCommandAsync(ct);
 
             if (roleIds is not null)
             {
@@ -260,7 +260,7 @@ public sealed class UserService(
                         UserId = id,
                         RoleId = rId
                     }).ToList();
-                    await db.Insertable(roleLinks).ExecuteCommandAsync(ct);
+                    await db.Insertable(roleLinks).EnableDiffLogEvent().ExecuteCommandAsync(ct);
                 }
             }
 
@@ -274,7 +274,7 @@ public sealed class UserService(
                         UserId = id,
                         PostId = pId
                     }).ToList();
-                    await db.Insertable(postLinks).ExecuteCommandAsync(ct);
+                    await db.Insertable(postLinks).EnableDiffLogEvent().ExecuteCommandAsync(ct);
                 }
             }
 
@@ -335,7 +335,7 @@ public sealed class UserService(
 
         await DbTransactionHelper.ExecuteAsync(db, async () =>
         {
-            await db.Updateable(user).ExecuteCommandAsync(ct);
+            await db.Updateable(user).EnableDiffLogEvent().ExecuteCommandAsync(ct);
             await RevokeRefreshTokensAsync(id, client: null, now, ct);
         });
     }

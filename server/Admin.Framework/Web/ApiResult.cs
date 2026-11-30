@@ -1,6 +1,11 @@
 namespace Admin.Framework.Web;
 
-public class ApiResult
+public interface IApiResult
+{
+    int Code { get; }
+}
+
+public class ApiResult : IApiResult
 {
     public int Code { get; init; }
     public string Message { get; init; } = "ok";
@@ -16,7 +21,7 @@ public class ApiResult
         => new() { Code = code, Message = message, Data = data };
 }
 
-public class ApiResult<T>
+public class ApiResult<T> : IApiResult
 {
     public int Code { get; init; }
     public string Message { get; init; } = "ok";

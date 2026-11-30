@@ -120,7 +120,7 @@ public sealed class TenantService(
             using (db.WithoutTenantFilter())
             using (db.WithoutDataScopeFilter())
             {
-                await db.Insertable(tenant).ExecuteCommandAsync(cancellationToken);
+                await db.Insertable(tenant).EnableDiffLogEvent().ExecuteCommandAsync(cancellationToken);
 
                 var rootOrg = new SysOrg
                 {
@@ -206,6 +206,7 @@ public sealed class TenantService(
 
         await db.Updateable(tenant)
             .UpdateColumns(t => new { t.Name, t.Code, t.Status, t.ExpireAt, t.UpdatedAt, t.UpdatedBy })
+            .EnableDiffLogEvent()
             .ExecuteCommandAsync(cancellationToken);
 
         return ToDto(tenant);
@@ -299,7 +300,8 @@ public sealed class TenantService(
         foreach (var menu in allMenus)
         {
             if (string.Equals(menu.Path, "/system/tenants", StringComparison.OrdinalIgnoreCase)
-                || (menu.PermissionCode?.StartsWith("system:tenant:", StringComparison.OrdinalIgnoreCase) ?? false))
+                || (menu.PermissionCode?.StartsWith("system:tenant:", StringComparison.OrdinalIgnoreCase) ?? false)
+                || string.Equals(menu.PermissionCode, "system:log:clean", StringComparison.OrdinalIgnoreCase))
             {
                 if (excluded.Add(menu.Id))
                     queue.Enqueue(menu.Id);

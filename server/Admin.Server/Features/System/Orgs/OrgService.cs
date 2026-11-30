@@ -123,7 +123,7 @@ public sealed class OrgService(
             TreePath = treePath
         };
 
-        await db.Insertable(entity).ExecuteCommandAsync(ct);
+        await db.Insertable(entity).EnableDiffLogEvent().ExecuteCommandAsync(ct);
         InvalidateTenantVersion();
 
         return MapNode(entity);
@@ -185,7 +185,7 @@ public sealed class OrgService(
         {
             await DbTransactionHelper.ExecuteAsync(db, async () =>
             {
-                await db.Updateable(org).ExecuteCommandAsync(ct);
+                await db.Updateable(org).EnableDiffLogEvent().ExecuteCommandAsync(ct);
 
                 var descendants = await db.Queryable<SysOrg>()
                     .Where(o => o.TreePath.StartsWith(oldTreePath) && o.Id != id)
@@ -198,13 +198,13 @@ public sealed class OrgService(
                         desc.TreePath = newTreePath + desc.TreePath[oldTreePath.Length..];
                     }
 
-                    await db.Updateable(descendants).ExecuteCommandAsync(ct);
+                    await db.Updateable(descendants).EnableDiffLogEvent().ExecuteCommandAsync(ct);
                 }
             });
         }
         else
         {
-            await db.Updateable(org).ExecuteCommandAsync(ct);
+            await db.Updateable(org).EnableDiffLogEvent().ExecuteCommandAsync(ct);
         }
 
         InvalidateTenantVersion();

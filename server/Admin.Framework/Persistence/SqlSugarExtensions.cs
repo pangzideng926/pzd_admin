@@ -70,12 +70,13 @@ public static class SqlSugarExtensions
             if (updatedBy.HasValue)
                 updateable = updateable.SetColumns("updated_by", updatedBy.Value);
 
-            return updateable.Where(predicate).ExecuteCommandAsync();
+            return updateable.Where(predicate).EnableDiffLogEvent().ExecuteCommandAsync();
         }
 
         return db.Updateable<T>()
             .SetColumns(x => x.IsDeleted == true)
             .Where(predicate)
+            .EnableDiffLogEvent()
             .ExecuteCommandAsync();
     }
 

@@ -166,7 +166,10 @@ public static class DatabaseSeeder
             ("编辑字典", "system:dict:edit", 2),
             ("删除字典", "system:dict:delete", 3));
 
-        await EnsureMenu(systemDir.Id, MenuType.Menu, "日志管理", "/system/logs", "system/logs", "FileTextOutlined", "system:log:view", 8);
+        var logsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "日志管理", "/system/logs", "system/logs", "FileTextOutlined", "system:log:view", 8);
+        await EnsureButtons(logsMenu.Id,
+            ("导出日志", "system:log:export", 1),
+            ("清理日志", "system:log:clean", 2));
 
         // LowCode Placeholder
         var lowCodeDir = await EnsureMenu(0, MenuType.Directory, "低代码平台", "/lowcode", null, "AppstoreOutlined", null, 20);

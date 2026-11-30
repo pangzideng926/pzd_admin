@@ -79,7 +79,7 @@ public sealed class PostService(ISqlSugarClient db, ICurrentUser currentUser) : 
             Remark = request.Remark
         };
 
-        await db.Insertable(entity).ExecuteCommandAsync(ct);
+        await db.Insertable(entity).EnableDiffLogEvent().ExecuteCommandAsync(ct);
         return MapDto(entity);
     }
 
@@ -103,7 +103,7 @@ public sealed class PostService(ISqlSugarClient db, ICurrentUser currentUser) : 
         post.Status = request.Status;
         post.Remark = request.Remark;
 
-        await db.Updateable(post).ExecuteCommandAsync(ct);
+        await db.Updateable(post).EnableDiffLogEvent().ExecuteCommandAsync(ct);
         return MapDto(post);
     }
 

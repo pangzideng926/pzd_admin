@@ -1,4 +1,5 @@
 using Admin.Framework.Auth;
+using Admin.Framework.Logging;
 using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
@@ -32,16 +33,26 @@ public sealed class AuthService(
     IPermissionProvider permissionProvider,
     ICurrentUser currentUser,
     ICurrentTenant currentTenant,
-    IMemoryCache cache) : IAuthService
+    IMemoryCache cache,
+    IBackgroundLogQueue logQueue,
+    IHttpContextAccessor httpContextAccessor) : IAuthService
 {
     private readonly JwtOptions _jwtOptions = jwtOptions.Value;
 
     public async Task<TokenPairDto> LoginAsync(LoginRequest request, CancellationToken cancellationToken = default)
     {
-        var client = NormalizeClient(request.Client);
         var tenantCode = request.TenantCode.Trim();
         var account = request.Account.Trim();
+        var rawClient = string.IsNullOrWhiteSpace(request.Client) ? AuthClients.Web : request.Client.Trim().ToLowerInvariant();
         var now = DateTime.UtcNow;
+
+        if (rawClient != AuthClients.Web && rawClient != AuthClients.App)
+        {
+            EnqueueLoginLog(null, tenantCode, account, rawClient, success: false, "终端类型只能为 web 或 app");
+            throw new BizException("终端类型只能为 web 或 app");
+        }
+
+        var client = rawClient;
 
         using (db.WithoutTenantFilter())
         using (db.WithoutDataScopeFilter())
@@ -51,26 +62,44 @@ public sealed class AuthService(
                 .FirstAsync(cancellationToken);
 
             if (tenant is null)
+            {
+                EnqueueLoginLog(null, tenantCode, account, client, success: false, "租户不存在");
                 throw new BizException("租户不存在", StatusCodes.Status401Unauthorized, StatusCodes.Status401Unauthorized);
+            }
 
             if (tenant.Status != 1)
+            {
+                EnqueueLoginLog(tenant.Id, tenantCode, account, client, success: false, "租户已被禁用");
                 throw new BizException("租户已被禁用", StatusCodes.Status403Forbidden, StatusCodes.Status403Forbidden);
+            }
 
             if (tenant.ExpireAt.HasValue && tenant.ExpireAt.Value <= now)
+            {
+                EnqueueLoginLog(tenant.Id, tenantCode, account, client, success: false, "租户已过期");
                 throw new BizException("租户已过期", StatusCodes.Status403Forbidden, StatusCodes.Status403Forbidden);
+            }
 
             var user = await db.Queryable<SysUser>()
                 .Where(u => u.TenantId == tenant.Id && u.Account == account && !u.IsDeleted)
                 .FirstAsync(cancellationToken);
 
             if (user is null)
+            {
+                EnqueueLoginLog(tenant.Id, tenantCode, account, client, success: false, "账号或密码错误");
                 throw new BizException("账号或密码错误", StatusCodes.Status401Unauthorized, StatusCodes.Status401Unauthorized);
+            }
 
             if (user.Status != 1)
+            {
+                EnqueueLoginLog(tenant.Id, tenantCode, account, client, success: false, "账号已被禁用");
                 throw new BizException("账号已被禁用", StatusCodes.Status403Forbidden, StatusCodes.Status403Forbidden);
+            }
 
             if (user.LockoutEnd.HasValue && user.LockoutEnd.Value > now)
+            {
+                EnqueueLoginLog(tenant.Id, tenantCode, account, client, success: false, "账号已被锁定");
                 throw new BizException("登录失败次数过多，账号已被锁定，请15分钟后再试", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest);
+            }
 
             if (!BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash))
             {
@@ -89,6 +118,7 @@ public sealed class AuthService(
                     .Where(u => u.Id == user.Id)
                     .ExecuteCommandAsync(cancellationToken);
 
+                EnqueueLoginLog(tenant.Id, tenantCode, account, client, success: false, "账号或密码错误");
                 throw new BizException("账号或密码错误", StatusCodes.Status401Unauthorized, StatusCodes.Status401Unauthorized);
             }
 
@@ -123,12 +153,45 @@ public sealed class AuthService(
                 minIssuedAt = cutoff;
             }
 
-            return await IssueTokenPairAsync(
+            var tokenPair = await IssueTokenPairAsync(
                 user,
                 client,
                 familyId: Guid.NewGuid().ToString("N"),
                 minIssuedAt,
                 cancellationToken);
+
+            EnqueueLoginLog(tenant.Id, tenantCode, account, client, success: true, failReason: null);
+            return tokenPair;
+        }
+    }
+
+    private void EnqueueLoginLog(
+        long? tenantId,
+        string tenantCode,
+        string account,
+        string client,
+        bool success,
+        string? failReason)
+    {
+        try
+        {
+            var httpContext = httpContextAccessor.HttpContext;
+            logQueue.Enqueue(new LoginLogEntry
+            {
+                TenantId = tenantId,
+                TenantCode = tenantCode,
+                Account = account,
+                Client = client,
+                Success = success,
+                FailReason = failReason,
+                Ip = HttpLogContextHelper.GetClientIp(httpContext),
+                UserAgent = HttpLogContextHelper.GetUserAgent(httpContext),
+                CreatedAt = DateTime.UtcNow
+            });
+        }
+        catch
+        {
+            // Login log failures must never disrupt authentication
         }
     }
 
