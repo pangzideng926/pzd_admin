@@ -1,7 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { App as AntdApp, ConfigProvider } from 'antd';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/app/stores/authStore';
 import type { FormDesign } from '@/shared/lowcode';
@@ -71,6 +70,8 @@ beforeAll(() => {
       disconnect() {}
     };
   }
+
+  window.HTMLElement.prototype.scrollIntoView = () => {};
 });
 
 function wrapUi(node: React.ReactNode) {
@@ -81,11 +82,7 @@ function wrapUi(node: React.ReactNode) {
     },
   });
   return render(
-    <QueryClientProvider client={queryClient}>
-      <ConfigProvider>
-        <AntdApp>{node}</AntdApp>
-      </ConfigProvider>
-    </QueryClientProvider>,
+    <QueryClientProvider client={queryClient}>{node}</QueryClientProvider>,
   );
 }
 
@@ -161,7 +158,9 @@ describe('FormDesigner & LowCodeFormsPage', () => {
     await user.type(codeInput, 'order_no');
 
     expect(screen.getByTestId('canvas-field-order_no')).toBeInTheDocument();
-    expect(within(screen.getByTestId('canvas-field-order_no')).getByText('采购单号')).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('canvas-field-order_no')).getByText('采购单号'),
+    ).toBeInTheDocument();
 
     // Undo multiple steps back to before field addition
     await user.click(undoBtn);
@@ -282,7 +281,7 @@ describe('FormDesigner & LowCodeFormsPage', () => {
     expect(await screen.findByText('采购单')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /新增表单/ })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /发\s*布/ }));
+    await user.click(screen.getByRole('button', { name: /^发\s*布$/ }));
 
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByText(/禁用字段 old_col/)).toBeInTheDocument();
@@ -293,8 +292,21 @@ describe('FormDesigner & LowCodeFormsPage', () => {
     expect(mocks.publishForm).not.toHaveBeenCalled();
     expect(within(dialog).getByText(/二次确认：/)).toBeInTheDocument();
 
+    // Destructive confirm button stays disabled until explicit checkbox acknowledgement
+    const confirmDestructiveBtn = within(dialog).getByRole('button', {
+      name: /确认执行有损发布/,
+    });
+    expect(confirmDestructiveBtn).toBeDisabled();
+
+    await user.click(
+      within(dialog).getByRole('checkbox', {
+        name: /我已知晓有损变更风险/,
+      }),
+    );
+    expect(confirmDestructiveBtn).toBeEnabled();
+
     // Second click executes publish with confirmDestructive: true and refreshes authStore
-    await user.click(within(dialog).getByRole('button', { name: /确认执行有损发布/ }));
+    await user.click(confirmDestructiveBtn);
 
     await waitFor(() => {
       expect(mocks.publishForm).toHaveBeenCalledWith('form-1', {
@@ -334,8 +346,8 @@ describe('FormDesigner & LowCodeFormsPage', () => {
 
     expect(await screen.findByText('采购单')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /新增表单/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /设\s*计/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /发\s*布/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /删\s*除/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^设\s*计$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^发\s*布$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^删\s*除$/ })).not.toBeInTheDocument();
   });
 });
