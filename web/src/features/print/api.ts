@@ -2,6 +2,11 @@ import { http } from '@/app/http';
 import type { PagedResult } from '@/shared/api/types';
 import type {
   PrintFormFieldsDto,
+  PrintRequestDto,
+  PrintRequestPageQuery,
+  PrintRequestStatusUpdateRequest,
+  PrintRequestSubmitRequest,
+  PrintSummaryItem,
   PrintTemplateDto,
   PrintTemplateQuery,
   PrintTemplateSaveRequest,
@@ -51,5 +56,46 @@ export const printTemplatesApi = {
 
   remove(id: string): Promise<void> {
     return http.delete<void>(`/print/templates/${encodeURIComponent(id)}`);
+  },
+};
+
+export const printRequestsApi = {
+  submit(
+    data: PrintRequestSubmitRequest,
+  ): Promise<PrintRequestDto & { duplicated?: boolean }> {
+    return http.post<PrintRequestDto & { duplicated?: boolean }>(
+      '/print/requests',
+      data,
+    );
+  },
+
+  updateStatus(
+    id: string,
+    data: PrintRequestStatusUpdateRequest,
+  ): Promise<PrintRequestDto> {
+    return http.put<PrintRequestDto>(
+      `/print/requests/${encodeURIComponent(id)}/status`,
+      data,
+    );
+  },
+
+  page(query?: PrintRequestPageQuery): Promise<PagedResult<PrintRequestDto>> {
+    return http.get<PagedResult<PrintRequestDto>>('/print/requests', {
+      params: query,
+    });
+  },
+
+  summary(query: {
+    bizType: string;
+    bizIds: string[] | string;
+  }): Promise<PrintSummaryItem[]> {
+    return http.get<PrintSummaryItem[]>('/print/requests/summary', {
+      params: {
+        bizType: query.bizType,
+        bizIds: Array.isArray(query.bizIds)
+          ? query.bizIds.join(',')
+          : query.bizIds,
+      },
+    });
   },
 };

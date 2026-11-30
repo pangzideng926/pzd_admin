@@ -2,7 +2,9 @@ import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ROUTE_COMPONENTS } from '@/app/routeRegistry';
 import { useAuthStore } from '@/app/stores/authStore';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { PrintDesigner } from './designer/PrintDesigner';
@@ -10,8 +12,10 @@ import { PrintPreviewModal } from './preview/PrintPreviewModal';
 import {
   buildPrintData,
   buildSampleDataFromFields,
+  validatePrintRequiredFields,
 } from './printDataBuilder';
 import { printService, registerPrintPreviewHandler } from './printService';
+import PrintRequestsPage from './requests';
 import PrintTemplatesPage from './templates';
 import type { PrintFormFieldsDto, PrintTemplateDto } from './types';
 
@@ -24,10 +28,15 @@ const apiMocks = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
+  requestSubmit: vi.fn(),
+  requestUpdateStatus: vi.fn(),
+  requestPage: vi.fn(),
+  requestSummary: vi.fn(),
   lowcodeFormsAll: vi.fn(),
 }));
 
 const hiprintSpies = vi.hoisted(() => ({
+  loadHiprint: vi.fn(),
   design: vi.fn(),
   print: vi.fn(),
   toPdf: vi.fn(),
@@ -38,6 +47,7 @@ const hiprintSpies = vi.hoisted(() => ({
   clear: vi.fn(),
   buildByHtml: vi.fn(),
   disAutoConnect: vi.fn(),
+  shouldThrowOnPrint: false,
   lastTemplateJson: { panels: [{ index: 0, width: 210, height: 297, printElements: [] }] } as Record<string, unknown>,
 }));
 
@@ -51,6 +61,12 @@ vi.mock('./api', () => ({
     create: apiMocks.create,
     update: apiMocks.update,
     remove: apiMocks.remove,
+  },
+  printRequestsApi: {
+    submit: apiMocks.requestSubmit,
+    updateStatus: apiMocks.requestUpdateStatus,
+    page: apiMocks.requestPage,
+    summary: apiMocks.requestSummary,
   },
 }));
 
@@ -172,6 +188,9 @@ vi.mock('./hiprintLoader', async (importOriginal) => {
       callbacks?: { callback?: () => void },
     ) {
       hiprintSpies.print(data, options, callbacks);
+      if (hiprintSpies.shouldThrowOnPrint) {
+        throw new Error('打印机未连接');
+      }
       callbacks?.callback?.();
     }
 
@@ -187,18 +206,21 @@ vi.mock('./hiprintLoader', async (importOriginal) => {
 
   return {
     ...actual,
-    loadHiprint: vi.fn(async () => ({
-      hiprint: {
-        init: vi.fn(),
-        PrintTemplate: MockPrintTemplate,
-        PrintElementTypeManager: {
-          buildByHtml: hiprintSpies.buildByHtml,
+    loadHiprint: vi.fn(async () => {
+      hiprintSpies.loadHiprint();
+      return {
+        hiprint: {
+          init: vi.fn(),
+          PrintTemplate: MockPrintTemplate,
+          PrintElementTypeManager: {
+            buildByHtml: hiprintSpies.buildByHtml,
+          },
         },
-      },
-      defaultElementTypeProvider: class {},
-      disAutoConnect: hiprintSpies.disAutoConnect,
-      $: (sel: unknown) => sel,
-    })),
+        defaultElementTypeProvider: class {},
+        disAutoConnect: hiprintSpies.disAutoConnect,
+        $: (sel: unknown) => sel,
+      };
+    }),
   };
 });
 
@@ -414,6 +436,35 @@ describe('PrintPreviewModal & printService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    hiprintSpies.shouldThrowOnPrint = false;
+    apiMocks.requestSubmit.mockImplementation(async (body: Record<string, unknown>) => ({
+      id: 'req-1',
+      requestId: String(body.requestId ?? 'req-uuid-1'),
+      traceId: 'trace-print-001',
+      templateCode: String(body.templateCode ?? 'po_print'),
+      bizType: String(body.bizType ?? 'po_print'),
+      bizIds: (body.bizIds as string[]) ?? ['default'],
+      copies: Number(body.copies ?? 1),
+      terminal: String(body.terminal ?? 'Browser'),
+      isReprint: Boolean(body.isReprint),
+      status: 'Submitted',
+      submittedAt: '2026-11-30T10:00:00Z',
+    }));
+    apiMocks.requestUpdateStatus.mockImplementation(
+      async (id: string, body: { status: string; errorMessage?: string }) => ({
+        id,
+        requestId: 'req-uuid-1',
+        templateCode: 'po_print',
+        bizType: 'po_print',
+        bizIds: ['default'],
+        copies: 1,
+        terminal: 'Browser',
+        isReprint: false,
+        status: body.status,
+        errorMessage: body.errorMessage ?? null,
+        submittedAt: '2026-11-30T10:00:00Z',
+      }),
+    );
   });
 
   it('renders batch preview with repeating table headers across paginated pages and supports print / PDF actions', async () => {
@@ -460,7 +511,9 @@ describe('PrintPreviewModal & printService', () => {
 
     // Trigger Print and Export PDF
     await user.click(screen.getByRole('button', { name: /打\s*印/ }));
-    expect(hiprintSpies.print).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(hiprintSpies.print).toHaveBeenCalledTimes(1);
+    });
 
     await user.click(screen.getByRole('button', { name: /导出 PDF/ }));
     await waitFor(() => {
@@ -502,6 +555,35 @@ describe('PrintPreviewModal & printService', () => {
 describe('PrintDesigner', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    hiprintSpies.shouldThrowOnPrint = false;
+    apiMocks.requestSubmit.mockImplementation(async (body: Record<string, unknown>) => ({
+      id: 'req-1',
+      requestId: String(body.requestId ?? 'req-uuid-1'),
+      traceId: 'trace-print-001',
+      templateCode: String(body.templateCode ?? 'po_print'),
+      bizType: String(body.bizType ?? 'po_print'),
+      bizIds: (body.bizIds as string[]) ?? ['default'],
+      copies: Number(body.copies ?? 1),
+      terminal: String(body.terminal ?? 'Browser'),
+      isReprint: Boolean(body.isReprint),
+      status: 'Submitted',
+      submittedAt: '2026-11-30T10:00:00Z',
+    }));
+    apiMocks.requestUpdateStatus.mockImplementation(
+      async (id: string, body: { status: string; errorMessage?: string }) => ({
+        id,
+        requestId: 'req-uuid-1',
+        templateCode: 'po_print',
+        bizType: 'po_print',
+        bizIds: ['default'],
+        copies: 1,
+        terminal: 'Browser',
+        isReprint: false,
+        status: body.status,
+        errorMessage: body.errorMessage ?? null,
+        submittedAt: '2026-11-30T10:00:00Z',
+      }),
+    );
   });
 
   it('mounts hiprint, renders palette & form fields, supports paper/zoom/add/save/import, and cleans up on unmount', async () => {
@@ -799,4 +881,387 @@ describe('PrintTemplatesPage', () => {
     expect(await screen.findByText(/设计打印模板：采购订单打印模板/)).toBeInTheDocument();
     expect(await screen.findByTestId('print-designer')).toBeInTheDocument();
   }, 15000);
+});
+
+describe('WP4 Label Templates, Required Blocking, Print Requests & Route', () => {
+  const labelTemplate: PrintTemplateDto = {
+    id: 'tpl-label-1',
+    code: 'unit_barcode_label',
+    name: '单品码标签模板',
+    templateType: 'UnitLabel',
+    requiredFields: ['barcode_no'],
+    paperType: 'Custom',
+    width: 80,
+    height: 50,
+    orientation: 'landscape',
+    fieldsJson: JSON.stringify({
+      mainFields: [
+        { field: 'barcode_no', text: '条码号', required: true },
+        { field: 'material_name', text: '物料名称', required: true },
+        { field: 'lot_no', text: '批号' },
+      ],
+      detailTables: [],
+    }),
+    templateJson: JSON.stringify({
+      panels: [{ index: 0, width: 80, height: 50, printElements: [] }],
+    }),
+    status: 1,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    hiprintSpies.shouldThrowOnPrint = false;
+
+    apiMocks.requestSubmit.mockImplementation(async (body: Record<string, unknown>) => ({
+      id: 'req-wp4-1',
+      requestId: String(body.requestId ?? ''),
+      traceId: 'trace-wp4-abc',
+      templateCode: String(body.templateCode ?? ''),
+      bizType: String(body.bizType ?? ''),
+      bizIds: (body.bizIds as string[]) ?? [],
+      copies: Number(body.copies ?? 1),
+      terminal: String(body.terminal ?? 'Browser'),
+      isReprint: Boolean(body.isReprint),
+      status: 'Submitted',
+      submittedAt: '2026-11-30T14:00:00Z',
+    }));
+
+    apiMocks.requestUpdateStatus.mockImplementation(
+      async (id: string, body: { status: string; errorMessage?: string }) => ({
+        id,
+        requestId: 'req-uuid-wp4',
+        templateCode: 'unit_barcode_label',
+        bizType: 'UnitBarcode',
+        bizIds: ['BC-001'],
+        copies: 1,
+        terminal: 'Browser',
+        isReprint: false,
+        status: body.status,
+        errorMessage: body.errorMessage ?? null,
+        submittedAt: '2026-11-30T14:00:00Z',
+      }),
+    );
+  });
+
+  it('validatePrintRequiredFields collects requiredFields + fieldsJson required flags and blocks blank/null values', () => {
+    const res = validatePrintRequiredFields(labelTemplate, [
+      { barcode_no: '   ', material_name: '轴承' },
+      { barcode_no: 'BC-002', material_name: null },
+    ]);
+
+    expect(res.valid).toBe(false);
+    expect(res.message).toContain('第 1 条缺少「条码号」');
+    expect(res.message).toContain('第 2 条缺少「物料名称」');
+
+    const ok = validatePrintRequiredFields(labelTemplate, [
+      { barcode_no: 'BC-001', material_name: '轴承' },
+    ]);
+    expect(ok.valid).toBe(true);
+    expect(ok.message).toBeNull();
+  });
+
+  it('blocks printService.preview and printService.print when required fields are missing without calling hiprint or submit', async () => {
+    apiMocks.getByCode.mockResolvedValue(labelTemplate);
+    const previewHandler = vi.fn();
+    const unregister = registerPrintPreviewHandler(previewHandler);
+
+    try {
+      await expect(
+        printService.preview('unit_barcode_label', {
+          barcode_no: '',
+          material_name: '精密轴承',
+        }),
+      ).rejects.toThrow(/缺少必填字段，无法渲染打印：第 1 条缺少「条码号」/);
+      expect(previewHandler).not.toHaveBeenCalled();
+
+      await expect(
+        printService.print('unit_barcode_label', {
+          barcode_no: 'BC-001',
+        }),
+      ).rejects.toThrow(/第 1 条缺少「物料名称」/);
+      expect(hiprintSpies.loadHiprint).not.toHaveBeenCalled();
+      expect(hiprintSpies.print).not.toHaveBeenCalled();
+      expect(apiMocks.requestSubmit).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
+  it('shows Alert and disables print in PrintPreviewModal when required fields are missing without loading hiprint', async () => {
+    renderWithProviders(
+      <PrintPreviewModal
+        open
+        template={labelTemplate}
+        data={[{ barcode_no: '  ', material_name: '精密轴承' }]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const alert = await screen.findByTestId('print-required-error');
+    expect(alert).toHaveTextContent('缺少必填字段，无法渲染打印：第 1 条缺少「条码号」');
+    expect(screen.getByTestId('label-paper-locked')).toHaveTextContent(
+      '80×50mm',
+    );
+    expect(screen.getByRole('button', { name: /打\s*印/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /导出 PDF/ })).toBeDisabled();
+    expect(hiprintSpies.loadHiprint).not.toHaveBeenCalled();
+    expect(hiprintSpies.print).not.toHaveBeenCalled();
+  });
+
+  it('submits print request with unique requestId & isReprint then updates status to Printed or Failed', async () => {
+    const user = userEvent.setup();
+    const onPrinted = vi.fn();
+
+    renderWithProviders(
+      <PrintPreviewModal
+        open
+        template={labelTemplate}
+        data={[{ id: 'bc-id-1', barcode_no: 'BC-001', material_name: '精密轴承' }]}
+        bizType="UnitBarcode"
+        bizIds={['BC-001']}
+        copies={2}
+        isReprint
+        onPrinted={onPrinted}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(hiprintSpies.loadHiprint).toHaveBeenCalledTimes(1);
+    });
+
+    expect(screen.getByTestId('label-paper-locked')).toBeInTheDocument();
+    const printBtn = screen.getByRole('button', { name: /补打打印/ });
+    expect(printBtn).toBeEnabled();
+
+    await user.click(printBtn);
+
+    await waitFor(() => {
+      expect(apiMocks.requestSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    const submittedBody = apiMocks.requestSubmit.mock.calls[0][0] as {
+      requestId: string;
+      templateCode: string;
+      bizType: string;
+      bizIds: string[];
+      copies: number;
+      terminal: string;
+      isReprint: boolean;
+    };
+    expect(submittedBody.requestId).toBeTruthy();
+    expect(submittedBody.templateCode).toBe('unit_barcode_label');
+    expect(submittedBody.bizType).toBe('UnitBarcode');
+    expect(submittedBody.bizIds).toEqual(['BC-001']);
+    expect(submittedBody.copies).toBe(2);
+    expect(submittedBody.terminal).toBe('Browser');
+    expect(submittedBody.isReprint).toBe(true);
+
+    await waitFor(() => {
+      expect(hiprintSpies.print).toHaveBeenCalledTimes(1);
+      expect(apiMocks.requestUpdateStatus).toHaveBeenCalledWith('req-wp4-1', {
+        status: 'Printed',
+      });
+      expect(onPrinted).toHaveBeenCalled();
+    });
+
+    // Verify failure path updates status to Failed
+    hiprintSpies.shouldThrowOnPrint = true;
+    await user.click(printBtn);
+
+    await waitFor(() => {
+      expect(apiMocks.requestUpdateStatus).toHaveBeenCalledWith('req-wp4-1', {
+        status: 'Failed',
+        errorMessage: '打印机未连接',
+      });
+    });
+  });
+
+  it('blocks printing when printRequestsApi.submit rejects', async () => {
+    const user = userEvent.setup();
+    apiMocks.requestSubmit.mockRejectedValueOnce(new Error('服务不可用'));
+
+    renderWithProviders(
+      <PrintPreviewModal
+        open
+        template={labelTemplate}
+        data={[{ barcode_no: 'BC-001', material_name: '精密轴承' }]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(hiprintSpies.loadHiprint).toHaveBeenCalled();
+    });
+
+    await user.click(screen.getByRole('button', { name: /打\s*印/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText('服务不可用')).toBeInTheDocument();
+    });
+    expect(hiprintSpies.print).not.toHaveBeenCalled();
+  });
+
+  it('supports templateType & requiredFields configuration in PrintTemplatesPage and PrintDesigner', async () => {
+    const user = userEvent.setup();
+    useAuthStore.setState({
+      permissions: ['print:template:select', 'print:template:create', 'print:template:update'],
+      user: {
+        id: 'u-admin',
+        tenantId: 't-1',
+        account: 'admin',
+        name: 'Admin',
+        status: 1,
+        isSuperAdmin: false,
+        isTenantAdmin: true,
+      },
+    });
+    apiMocks.page.mockResolvedValue({
+      items: [labelTemplate],
+      total: 1,
+      page: 1,
+      pageSize: 10,
+    });
+    apiMocks.lowcodeFormsAll.mockResolvedValue([]);
+    apiMocks.create.mockResolvedValue(labelTemplate);
+
+    renderWithProviders(<PrintTemplatesPage />);
+    expect(await screen.findByText('单品码标签模板')).toBeInTheDocument();
+    expect(screen.getByText('单品码标签')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /新增模板/ }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByPlaceholderText('例如：采购订单打印模板'), '批号标签');
+    await user.type(within(dialog).getByPlaceholderText('例如：purchase_order_print'), 'lot_label_tpl');
+
+    await user.click(within(dialog).getByRole('combobox', { name: '模板类型' }));
+    await user.click(await screen.findByRole('option', { name: '批号码标签' }));
+
+    expect(within(dialog).getByTestId('template-label-paper-notice')).toHaveTextContent(
+      '标签模板的纸张尺寸由模板锁定，运行时不可修改',
+    );
+
+    await user.type(within(dialog).getByLabelText('手工添加必填字段'), 'lot_no');
+    await user.click(within(dialog).getByRole('button', { name: '添加必填字段' }));
+
+    await user.click(within(dialog).getByRole('button', { name: /确\s*定/ }));
+    await waitFor(() => {
+      expect(apiMocks.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 'lot_label_tpl',
+          templateType: 'LotLabel',
+          requiredFields: ['lot_no'],
+        }),
+      );
+    });
+
+    // PrintDesigner label notice + required field checkbox
+    const onDesignerSave = vi.fn();
+    renderWithProviders(
+      <PrintDesigner template={labelTemplate} onSave={onDesignerSave} />,
+    );
+    expect(
+      await screen.findByTestId('designer-label-paper-notice'),
+    ).toHaveTextContent('标签模板的纸张尺寸由模板锁定，运行时不可修改');
+
+    await user.click(screen.getByRole('checkbox', { name: '必填 lot_no' }));
+    const saveButtons = screen.getAllByRole('button', { name: /保\s*存/ });
+    await user.click(saveButtons[0]);
+    expect(onDesignerSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        templateType: 'UnitLabel',
+        requiredFields: expect.arrayContaining(['barcode_no', 'material_name', 'lot_no']),
+      }),
+    );
+  });
+
+  it('renders /print/requests with filters, TraceId link to /system/logs, and routeRegistry registration', async () => {
+    const user = userEvent.setup();
+    expect(ROUTE_COMPONENTS['print/requests']).toBeDefined();
+
+    apiMocks.requestPage.mockResolvedValue({
+      items: [
+        {
+          id: 'req-row-1',
+          requestId: 'uuid-print-999',
+          traceId: 'trace-999-xyz',
+          templateCode: 'unit_barcode_label',
+          templateName: '单品码标签模板',
+          templateType: 'UnitLabel',
+          bizType: 'UnitBarcode',
+          bizIds: ['BC-1001', 'BC-1002'],
+          copies: 2,
+          terminal: 'Browser',
+          isReprint: true,
+          status: 'Failed',
+          errorMessage: '打印超时',
+          submittedByName: '张三',
+          submittedAt: '2026-11-30T14:10:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 10,
+    });
+
+    function LocationProbe() {
+      const loc = useLocation();
+      return <div data-testid="router-location">{`${loc.pathname}${loc.search}`}</div>;
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delayDuration={200}>
+          <MemoryRouter initialEntries={['/print/requests']}>
+            <Routes>
+              <Route path="/print/requests" element={<PrintRequestsPage />} />
+              <Route path="/system/logs" element={<LocationProbe />} />
+            </Routes>
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('uuid-print-999')).toBeInTheDocument();
+    expect(screen.getByText('单品码标签模板')).toBeInTheDocument();
+    expect(screen.getByText('单品码标签')).toBeInTheDocument();
+    expect(screen.getByText('UnitBarcode')).toBeInTheDocument();
+    expect(screen.getByText('BC-1001')).toBeInTheDocument();
+    expect(screen.getByText('2 份')).toBeInTheDocument();
+    expect(screen.getByText('补打')).toBeInTheDocument();
+    expect(screen.getByText('打印失败')).toBeInTheDocument();
+    expect(screen.getByText('张三')).toBeInTheDocument();
+    expect(screen.getByText('打印超时')).toBeInTheDocument();
+
+    // Filter query test
+    await user.type(screen.getByLabelText('模板编码筛选'), 'unit_barcode_label');
+    await user.type(screen.getByLabelText('业务类型筛选'), 'UnitBarcode');
+    await user.type(screen.getByLabelText('业务ID筛选'), 'BC-1001');
+    await user.click(screen.getByRole('button', { name: /查\s*询/ }));
+
+    await waitFor(() => {
+      expect(apiMocks.requestPage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          templateCode: 'unit_barcode_label',
+          bizType: 'UnitBarcode',
+          bizId: 'BC-1001',
+        }),
+      );
+    });
+
+    // Click TraceId Badge navigates to /system/logs?traceId=trace-999-xyz
+    const traceLink = screen.getByRole('link', { name: /TraceId: trace-999-xyz/ });
+    expect(traceLink).toHaveAttribute(
+      'href',
+      '/system/logs?traceId=trace-999-xyz',
+    );
+    await user.click(traceLink);
+    expect(await screen.findByTestId('router-location')).toHaveTextContent(
+      '/system/logs?traceId=trace-999-xyz',
+    );
+  });
 });
