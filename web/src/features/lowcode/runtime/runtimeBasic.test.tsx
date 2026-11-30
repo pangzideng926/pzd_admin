@@ -32,9 +32,36 @@ vi.mock('../api', () => ({
   },
 }));
 
+vi.mock('./runtimeApi', () => ({
+  runtimeStep2Api: {
+    pageWithSummary: mocks.page,
+    changeStatus: vi.fn().mockResolvedValue(undefined),
+    executeAction: vi.fn().mockResolvedValue(null),
+    exportCsv: vi.fn().mockResolvedValue(new Blob()),
+    getPrintData: vi.fn().mockResolvedValue([]),
+  },
+  schemesApi: {
+    list: vi.fn().mockResolvedValue([]),
+    create: vi.fn(),
+    update: vi.fn(),
+    remove: vi.fn(),
+  },
+  columnsApi: {
+    get: vi.fn().mockResolvedValue({
+      pageId: 'p1',
+      pageCode: 'purchase_order',
+      columns: [],
+      showSystemFields: false,
+    }),
+    save: vi.fn(),
+  },
+  triggerBlobDownload: vi.fn(),
+}));
+
 vi.mock('@/features/print/api', () => ({
   printTemplatesApi: {
     byForm: vi.fn().mockResolvedValue([]),
+    getByCode: vi.fn(),
   },
 }));
 

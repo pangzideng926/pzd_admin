@@ -1,7 +1,19 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, ArrowLeft, Loader2, Save, X } from 'lucide-react';
+import dayjs from 'dayjs';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Clock,
+  Loader2,
+  Lock,
+  Save,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
+import { useAuth } from '@/components/Auth';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -18,10 +30,14 @@ import {
 } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { ValidationErrorItem } from '@/shared/api/types';
-import type {
-  Field,
-  FieldPermissionMode,
-  PageConfig,
+import {
+  buildEvalData,
+  evaluateCondition,
+  evaluateValidateRules,
+  type CustomAction,
+  type Field,
+  type FieldPermissionMode,
+  type PageConfig,
 } from '@/shared/lowcode';
 import {
   lowcodeRuntimeApi,
@@ -31,10 +47,19 @@ import {
 import { DetailTableEditor } from './DetailTableEditor';
 import { FieldControl } from './FieldControl';
 import {
+  AuditStatusDropdownButton,
+  CustomActionsDropdownButton,
+  PrintDropdownButton,
+} from './RuntimeActionMenus';
+import { runtimeStep2Api } from './runtimeApi';
+import {
+  applyComputeRulesSafe,
   applySourceFill,
   buildSubmitPayload,
   extractSubmitError,
+  getDocStatusMeta,
   getHeaderFieldPermission,
+  isRecordAuditLocked,
   prepareRecordState,
 } from './runtimeUtils';
 
@@ -43,9 +68,11 @@ export interface RuntimeDetailViewProps {
   mode: 'drawer' | 'tab';
   code: string;
   pageName: string;
+  pageId?: string;
   config: PageConfig;
   recordId: string | null;
   fieldPermissions?: Record<string, FieldPermissionMode>;
+  permissions?: string[];
   onClose: () => void;
   onSaved: () => void;
 }
@@ -72,20 +99,34 @@ function getColSpanStyle(span: number | undefined, maxCols: number) {
   return { gridColumn: `span ${clamped} / span ${clamped}` };
 }
 
-/** 运行时详情编辑视图（支持抽屉模式与路由标签页模式） */
+function formatUpdatedAt(value: unknown): string {
+  if (!value) return '-';
+  const parsed = dayjs(String(value));
+  return parsed.isValid() ? parsed.format('YYYY-MM-DD HH:mm:ss') : String(value);
+}
+
+/** 运行时详情编辑视图（支持抽屉/标签页双模式、实时规则计算与校验、审核流转、自定义操作与打印） */
 export function RuntimeDetailView({
   open,
   mode,
   code,
   pageName,
+  pageId,
   config,
   recordId,
   fieldPermissions,
+  permissions,
   onClose,
   onSaved,
 }: RuntimeDetailViewProps) {
   const queryClient = useQueryClient();
+  const { hasPermission, isSuperAdmin } = useAuth();
   const isNew = !recordId;
+
+  const canPerm = (perm: string): boolean =>
+    isSuperAdmin ||
+    hasPermission(perm) ||
+    Boolean(permissions?.includes(perm));
 
   const [draft, setDraft] = useState<{
     key: string;
@@ -93,6 +134,7 @@ export function RuntimeDetailView({
     details: Record<string, RuntimeRecord[]>;
   } | null>(null);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [submitError, setSubmitError] = useState<{
     message: string;
     errors?: ValidationErrorItem[];
@@ -106,15 +148,41 @@ export function RuntimeDetailView({
   });
 
   const sessionKey = `${code}:${recordId ?? 'new'}:${recordQuery.dataUpdatedAt}`;
-  const baseState = useMemo(
-    () => prepareRecordState(config, isNew ? null : recordQuery.data),
-    [config, isNew, recordQuery.data],
-  );
+  const baseState = useMemo(() => {
+    const prepared = prepareRecordState(config, isNew ? null : recordQuery.data);
+    const computed = applyComputeRulesSafe(
+      config,
+      prepared.header,
+      prepared.details,
+    );
+    return {
+      header: computed.header,
+      details: computed.details,
+      rowVersion: prepared.rowVersion,
+    };
+  }, [config, isNew, recordQuery.data]);
+
   const activeDraft = draft && draft.key === sessionKey ? draft : null;
   const headerValues = activeDraft ? activeDraft.header : baseState.header;
   const detailsMap = activeDraft ? activeDraft.details : baseState.details;
   const rowVersion = baseState.rowVersion;
   const isDirty = activeDraft !== null;
+
+  const rawRecord = isNew ? undefined : recordQuery.data;
+  const docStatus = Number(rawRecord?.docStatus ?? 0);
+  const isAuditEnabled = config.basic.audit === 'confirmAudit';
+  const isAuditLocked = !isNew && isRecordAuditLocked(config, docStatus);
+  const statusMeta = getDocStatusMeta(docStatus);
+  const updatedByName =
+    rawRecord && typeof rawRecord.updatedByName === 'string'
+      ? rawRecord.updatedByName
+      : null;
+  const updatedAt = rawRecord?.updatedAt;
+
+  const evalContextData = useMemo(
+    () => buildEvalData(headerValues, detailsMap),
+    [headerValues, detailsMap],
+  );
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -149,8 +217,89 @@ export function RuntimeDetailView({
     },
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: async () => {
+      if (!recordId) return;
+      await lowcodeRuntimeApi.deleteRecords(code, [recordId]);
+    },
+    onSuccess: async () => {
+      toast.success('删除成功');
+      setDeleteConfirmOpen(false);
+      setDraft(null);
+      setSubmitError(null);
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'page', code],
+      });
+      onSaved();
+    },
+  });
+
+  const statusMutation = useMutation({
+    mutationFn: async ({ ids, to }: { ids: string[]; to: number }) => {
+      await runtimeStep2Api.changeStatus(code, ids, to);
+    },
+    onSuccess: async () => {
+      toast.success('状态流转成功');
+      setDraft(null);
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'record', code, recordId],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'page', code],
+      });
+    },
+  });
+
+  const actionMutation = useMutation({
+    mutationFn: async ({
+      action,
+      ids,
+    }: {
+      action: CustomAction;
+      ids: string[];
+    }) => {
+      await runtimeStep2Api.executeAction(code, action.code, ids);
+    },
+    onSuccess: async (_data, vars) => {
+      toast.success(`「${vars.action.label}」执行成功`);
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'record', code, recordId],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'page', code],
+      });
+    },
+  });
+
+  const handleSave = () => {
+    if (isAuditLocked) {
+      return;
+    }
+    const violations = evaluateValidateRules(
+      config,
+      headerValues,
+      detailsMap,
+      'save',
+    );
+    if (violations.length > 0) {
+      setSubmitError({
+        message: '表单规则校验未通过',
+        errors: violations.map((v) => ({
+          field:
+            typeof v.scope === 'string'
+              ? ''
+              : `${v.scope.detail}${v.rowIndex !== undefined ? `[第${v.rowIndex + 1}行]` : ''}`,
+          message: v.message,
+        })),
+      });
+      return;
+    }
+    setSubmitError(null);
+    saveMutation.mutate();
+  };
+
   const handleRequestClose = () => {
-    if (isDirty) {
+    if (isDirty && !isAuditLocked) {
       setDiscardConfirmOpen(true);
       return;
     }
@@ -168,19 +317,38 @@ export function RuntimeDetailView({
     if (field.source && matchedOption) {
       nextHeader = applySourceFill(nextHeader, field.source, matchedOption);
     }
+    const computed = applyComputeRulesSafe(config, nextHeader, detailsMap);
     setDraft({
       key: sessionKey,
-      header: nextHeader,
-      details: detailsMap,
+      header: computed.header,
+      details: computed.details,
+    });
+  };
+
+  const handleDetailRowsChange = (
+    detailCode: string,
+    nextRows: RuntimeRecord[],
+  ) => {
+    const nextDetails = {
+      ...detailsMap,
+      [detailCode]: nextRows,
+    };
+    const computed = applyComputeRulesSafe(config, headerValues, nextDetails);
+    setDraft({
+      key: sessionKey,
+      header: computed.header,
+      details: computed.details,
     });
   };
 
   const visibleHeaderFields = useMemo(
     () =>
       config.header.fields.filter(
-        (f) => getHeaderFieldPermission(f.code, fieldPermissions) !== 'Hidden',
+        (f) =>
+          getHeaderFieldPermission(f.code, fieldPermissions) !== 'Hidden' &&
+          !evaluateCondition(f.form?.hiddenWhen, evalContextData),
       ),
-    [config.header.fields, fieldPermissions],
+    [config.header.fields, fieldPermissions, evalContextData],
   );
 
   // 按 groups 分组渲染单头字段
@@ -219,9 +387,155 @@ export function RuntimeDetailView({
   }, [config.header.groups, visibleHeaderFields]);
 
   const gridClass = getGridColumnsClass(config.header.columns);
+  const titleText = isNew
+    ? `新增${pageName}`
+    : isAuditLocked
+      ? `查看${pageName}`
+      : `编辑${pageName}`;
+
+  const detailToolbarActions = useMemo(
+    () =>
+      (config.actions?.custom ?? []).filter((a) =>
+        a.position.includes('detailToolbar'),
+      ),
+    [config.actions?.custom],
+  );
+
+  const canDeleteRecord =
+    !isNew &&
+    !isAuditLocked &&
+    canPerm(`lc:${code}:delete`) &&
+    config.actions?.builtin?.delete !== false;
+  const canPrintRecord =
+    !isNew &&
+    canPerm(`lc:${code}:print`) &&
+    config.actions?.builtin?.print !== false;
+
+  const currentRecordForMenus: RuntimeRecord[] = useMemo(() => {
+    if (isNew || !recordId) return [];
+    return [{ ...headerValues, id: recordId, docStatus }];
+  }, [isNew, recordId, headerValues, docStatus]);
+
+  const headerMetaCard = (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/20 px-4 py-2.5 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant={isNew ? 'info' : 'secondary'}>
+          {isNew ? '新增' : '编辑'}
+        </Badge>
+        {isAuditEnabled ? (
+          <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+        ) : null}
+        {isAuditLocked ? (
+          <Badge variant="outline" className="gap-1 text-amber-700">
+            <Lock className="h-3 w-3" />
+            已锁定只读
+          </Badge>
+        ) : null}
+        <Badge variant="outline" className="tabular-nums">
+          可见字段 {visibleHeaderFields.length} 项
+        </Badge>
+      </div>
+
+      {!isNew ? (
+        <div className="flex flex-wrap items-center gap-3 text-muted-foreground">
+          <span className="inline-flex items-center gap-1">
+            <User className="h-3.5 w-3.5" />
+            最后修改人：{updatedByName || '-'}
+          </span>
+          <span className="inline-flex items-center gap-1 tabular-nums">
+            <Clock className="h-3.5 w-3.5" />
+            最后修改时间：{formatUpdatedAt(updatedAt)}
+          </span>
+        </div>
+      ) : null}
+    </div>
+  );
+
+  const renderToolbarButtons = (includeSave: boolean) => (
+    <div className="flex flex-wrap items-center gap-2">
+      {canDeleteRecord ? (
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          disabled={deleteMutation.isPending}
+          onClick={() => setDeleteConfirmOpen(true)}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          删除
+        </Button>
+      ) : null}
+
+      {canPrintRecord ? (
+        <PrintDropdownButton
+          code={code}
+          pageName={pageName}
+          pageId={pageId}
+          config={config}
+          selectedIds={recordId ? [recordId] : []}
+          size="sm"
+        />
+      ) : null}
+
+      {!isNew && isAuditEnabled ? (
+        <AuditStatusDropdownButton
+          selectedRecords={currentRecordForMenus}
+          canConfirm={
+            canPerm(`lc:${code}:confirm`) &&
+            config.actions?.builtin?.confirm !== false
+          }
+          canAudit={
+            canPerm(`lc:${code}:audit`) &&
+            config.actions?.builtin?.audit !== false
+          }
+          loading={statusMutation.isPending}
+          size="sm"
+          onChangeStatus={(ids, to) =>
+            statusMutation.mutateAsync({ ids, to })
+          }
+        />
+      ) : null}
+
+      {!isNew && detailToolbarActions.length > 0 ? (
+        <CustomActionsDropdownButton
+          actions={detailToolbarActions}
+          selectedRecords={currentRecordForMenus}
+          canPerm={canPerm}
+          code={code}
+          loading={actionMutation.isPending}
+          size="sm"
+          onExecute={(action, ids) =>
+            actionMutation.mutateAsync({ action, ids })
+          }
+        />
+      ) : null}
+
+      {includeSave ? (
+        <Button
+          type="button"
+          size="sm"
+          disabled={
+            isAuditLocked ||
+            saveMutation.isPending ||
+            (!isNew && recordQuery.isLoading)
+          }
+          onClick={handleSave}
+        >
+          {saveMutation.isPending ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Save className="h-3.5 w-3.5" />
+          )}
+          保存
+        </Button>
+      ) : null}
+    </div>
+  );
 
   const formBody = (
-    <div className="space-y-5">
+    <div className="space-y-4">
+      {headerMetaCard}
+
       {submitError ? (
         <Alert variant="destructive" className="relative pr-9">
           <AlertCircle className="h-4 w-4" />
@@ -284,7 +598,13 @@ export function RuntimeDetailView({
                       field.code,
                       fieldPermissions,
                     );
-                    const fieldReadOnly = perm === 'ReadOnly';
+                    const fieldReadOnly =
+                      isAuditLocked ||
+                      perm === 'ReadOnly' ||
+                      evaluateCondition(
+                        field.form?.readonlyWhen,
+                        evalContextData,
+                      );
                     const fieldId = `rt-field-${field.code}`;
                     return (
                       <div
@@ -306,6 +626,7 @@ export function RuntimeDetailView({
                           field={field}
                           isNew={isNew}
                           readOnly={fieldReadOnly}
+                          formValues={headerValues}
                           value={headerValues[field.code]}
                           onChange={(val, opt) =>
                             handleHeaderFieldChange(field, val, opt)
@@ -358,17 +679,13 @@ export function RuntimeDetailView({
                       <DetailTableEditor
                         detail={detail}
                         rows={detailsMap[detail.code] ?? []}
+                        headerValues={headerValues}
+                        detailsMap={detailsMap}
                         fieldPermissions={fieldPermissions}
-                        onChange={(nextRows) => {
-                          setDraft({
-                            key: sessionKey,
-                            header: headerValues,
-                            details: {
-                              ...detailsMap,
-                              [detail.code]: nextRows,
-                            },
-                          });
-                        }}
+                        readOnly={isAuditLocked}
+                        onChange={(nextRows) =>
+                          handleDetailRowsChange(detail.code, nextRows)
+                        }
                       />
                     </TabsContent>
                   ))}
@@ -381,24 +698,38 @@ export function RuntimeDetailView({
     </div>
   );
 
-  const titleText = isNew ? `新增${pageName}` : `编辑${pageName}`;
+  const confirmDialogs = (
+    <>
+      <ConfirmDialog
+        open={discardConfirmOpen}
+        onOpenChange={setDiscardConfirmOpen}
+        title="确认放弃未保存的更改？"
+        description="当前表单存在未保存的修改，关闭后将丢失这些修改。"
+        confirmText="放弃修改"
+        cancelText="继续编辑"
+        variant="destructive"
+        onConfirm={() => {
+          setDiscardConfirmOpen(false);
+          setDraft(null);
+          setSubmitError(null);
+          onClose();
+        }}
+      />
 
-  const discardDialog = (
-    <ConfirmDialog
-      open={discardConfirmOpen}
-      onOpenChange={setDiscardConfirmOpen}
-      title="确认放弃未保存的更改？"
-      description="当前表单存在未保存的修改，关闭后将丢失这些修改。"
-      confirmText="放弃修改"
-      cancelText="继续编辑"
-      variant="destructive"
-      onConfirm={() => {
-        setDiscardConfirmOpen(false);
-        setDraft(null);
-        setSubmitError(null);
-        onClose();
-      }}
-    />
+      <ConfirmDialog
+        open={deleteConfirmOpen}
+        onOpenChange={setDeleteConfirmOpen}
+        title="确认删除单据"
+        description="确认删除当前单据吗？删除后主从数据将一并软删除。"
+        confirmText="确认删除"
+        cancelText="取消"
+        variant="destructive"
+        loading={deleteMutation.isPending}
+        onConfirm={async () => {
+          await deleteMutation.mutateAsync();
+        }}
+      />
+    </>
   );
 
   if (mode === 'tab') {
@@ -421,26 +752,16 @@ export function RuntimeDetailView({
             <h1 className="text-base font-semibold text-foreground">
               {titleText}
             </h1>
-            {isDirty ? <Badge variant="warning">未保存</Badge> : null}
+            {isDirty && !isAuditLocked ? (
+              <Badge variant="warning">未保存</Badge>
+            ) : null}
           </div>
 
-          <Button
-            type="button"
-            size="sm"
-            disabled={saveMutation.isPending || (!isNew && recordQuery.isLoading)}
-            onClick={() => saveMutation.mutate()}
-          >
-            {saveMutation.isPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Save className="h-3.5 w-3.5" />
-            )}
-            保存
-          </Button>
+          {renderToolbarButtons(true)}
         </div>
 
         {formBody}
-        {discardDialog}
+        {confirmDialogs}
       </div>
     );
   }
@@ -468,10 +789,15 @@ export function RuntimeDetailView({
           className="flex flex-col gap-0 p-0 sm:max-w-none"
         >
           <SheetHeader className="border-b border-border px-6 py-4">
-            <SheetTitle className="flex items-center gap-2">
-              <span>{titleText}</span>
-              {isDirty ? <Badge variant="warning">未保存</Badge> : null}
-            </SheetTitle>
+            <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
+              <SheetTitle className="flex items-center gap-2">
+                <span>{titleText}</span>
+                {isDirty && !isAuditLocked ? (
+                  <Badge variant="warning">未保存</Badge>
+                ) : null}
+              </SheetTitle>
+              {renderToolbarButtons(false)}
+            </div>
             <SheetDescription className="sr-only">
               填写单头与明细数据并保存单据
             </SheetDescription>
@@ -485,8 +811,12 @@ export function RuntimeDetailView({
             </Button>
             <Button
               type="button"
-              disabled={saveMutation.isPending || (!isNew && recordQuery.isLoading)}
-              onClick={() => saveMutation.mutate()}
+              disabled={
+                isAuditLocked ||
+                saveMutation.isPending ||
+                (!isNew && recordQuery.isLoading)
+              }
+              onClick={handleSave}
             >
               {saveMutation.isPending ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -498,7 +828,7 @@ export function RuntimeDetailView({
           </SheetFooter>
         </SheetContent>
       </Sheet>
-      {discardDialog}
+      {confirmDialogs}
     </>
   );
 }

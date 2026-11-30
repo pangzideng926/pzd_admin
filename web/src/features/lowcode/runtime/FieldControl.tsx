@@ -15,7 +15,12 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import type { DataSourceRef, Field } from '@/shared/lowcode';
-import { lowcodeRuntimeApi, type RuntimeOptionItem } from '../api';
+import {
+  lowcodeRuntimeApi,
+  type RuntimeOptionItem,
+  type RuntimeOptionsRequest,
+} from '../api';
+import { resolveSqlSourceParams } from './runtimeUtils';
 
 export interface FieldControlProps {
   field: Field;
@@ -25,29 +30,45 @@ export interface FieldControlProps {
   compact?: boolean;
   id?: string;
   ariaLabel?: string;
+  /** 当前表单值上下文（用于 SQL 数据源动态参数解析） */
+  formValues?: Record<string, unknown>;
   onChange: (value: unknown, matchedOption?: RuntimeOptionItem) => void;
   onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void;
 }
 
-/** 查询数据源选项（统一调用 POST /lc/options） */
+/** 查询数据源选项（统一调用 POST /lc/options，SQL 数据源自动解析动态参数） */
 function useSourceOptions(
   source: DataSourceRef | undefined,
   keyword = '',
   enabled = true,
+  formValues?: Record<string, unknown>,
 ) {
   const serialized = useMemo(() => (source ? JSON.stringify(source) : ''), [source]);
+  const sqlParams = useMemo(() => {
+    if (source?.type !== 'sql' || !source.params) {
+      return undefined;
+    }
+    return resolveSqlSourceParams(source.params, formValues);
+  }, [source, formValues]);
+  const serializedParams = useMemo(
+    () => (sqlParams ? JSON.stringify(sqlParams) : ''),
+    [sqlParams],
+  );
 
   return useQuery({
-    queryKey: ['lowcode-runtime', 'options', serialized, keyword],
+    queryKey: ['lowcode-runtime', 'options', serialized, keyword, serializedParams],
     enabled: Boolean(source) && enabled,
     staleTime: 60 * 1000,
-    queryFn: () =>
-      lowcodeRuntimeApi.queryOptions({
+    queryFn: () => {
+      const req: RuntimeOptionsRequest & { params?: Record<string, unknown> } = {
         source: source!,
         keyword: keyword.trim() || undefined,
         page: 1,
         pageSize: 50,
-      }),
+        ...(sqlParams ? { params: sqlParams } : {}),
+      };
+      return lowcodeRuntimeApi.queryOptions(req as RuntimeOptionsRequest);
+    },
   });
 }
 
@@ -58,12 +79,18 @@ function LookupControl({
   compact,
   id,
   ariaLabel,
+  formValues,
   onChange,
   onKeyDown,
 }: FieldControlProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const optionsQuery = useSourceOptions(field.source, search, Boolean(field.source));
+  const optionsQuery = useSourceOptions(
+    field.source,
+    search,
+    Boolean(field.source),
+    formValues,
+  );
   const items = optionsQuery.data?.items ?? [];
 
   const strValue =
@@ -173,11 +200,17 @@ function MultiSelectControl({
   compact,
   id,
   ariaLabel,
+  formValues,
   onChange,
   onKeyDown,
 }: FieldControlProps) {
   const [open, setOpen] = useState(false);
-  const optionsQuery = useSourceOptions(field.source, '', Boolean(field.source));
+  const optionsQuery = useSourceOptions(
+    field.source,
+    '',
+    Boolean(field.source),
+    formValues,
+  );
   const items = optionsQuery.data?.items ?? [];
 
   const selectedValues = Array.isArray(value)
@@ -259,10 +292,16 @@ function SelectOrRadioControl(props: FieldControlProps) {
     compact,
     id,
     ariaLabel,
+    formValues,
     onChange,
     onKeyDown,
   } = props;
-  const optionsQuery = useSourceOptions(field.source, '', Boolean(field.source));
+  const optionsQuery = useSourceOptions(
+    field.source,
+    '',
+    Boolean(field.source),
+    formValues,
+  );
   const items = optionsQuery.data?.items ?? [];
   const strValue =
     value !== undefined && value !== null ? String(value) : '';

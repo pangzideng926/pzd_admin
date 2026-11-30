@@ -12,7 +12,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import type { DetailTable, FieldPermissionMode } from '@/shared/lowcode';
+import {
+  buildEvalData,
+  evaluateCondition,
+  type DetailTable,
+  type FieldPermissionMode,
+} from '@/shared/lowcode';
 import type { RuntimeOptionItem, RuntimeRecord } from '../api';
 import { FieldControl } from './FieldControl';
 import {
@@ -25,15 +30,19 @@ import {
 export interface DetailTableEditorProps {
   detail: DetailTable;
   rows: RuntimeRecord[];
+  headerValues?: Record<string, unknown>;
+  detailsMap?: Record<string, RuntimeRecord[]>;
   fieldPermissions?: Record<string, FieldPermissionMode>;
   readOnly?: boolean;
   onChange: (nextRows: RuntimeRecord[]) => void;
 }
 
-/** 明细表行内编辑组件（支持增行、勾选删行、Arrow 方向键导航、汇总行、source.fill 自动带出） */
+/** 明细表行内编辑组件（支持增行、勾选删行、Arrow 方向键导航、汇总行、动态显隐/只读、source.fill 自动带出） */
 export function DetailTableEditor({
   detail,
   rows,
+  headerValues,
+  detailsMap,
   fieldPermissions,
   readOnly = false,
   onChange,
@@ -41,8 +50,11 @@ export function DetailTableEditor({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
 
+  const headerEvalData = buildEvalData(headerValues ?? {}, detailsMap ?? {});
   const visibleFields = detail.fields.filter(
-    (f) => getDetailFieldPermission(detail.code, f.code, fieldPermissions) !== 'Hidden',
+    (f) =>
+      getDetailFieldPermission(detail.code, f.code, fieldPermissions) !== 'Hidden' &&
+      !evaluateCondition(f.form?.hiddenWhen, headerEvalData),
   );
 
   const hasSummary = visibleFields.some((f) => Boolean(f.list?.summary));
@@ -272,25 +284,40 @@ export function DetailTableEditor({
                       col.code,
                       fieldPermissions,
                     );
-                    const cellReadOnly = readOnly || perm === 'ReadOnly';
+                    const rowEvalData = buildEvalData(
+                      headerValues ?? {},
+                      detailsMap ?? {},
+                      row,
+                    );
+                    const cellHidden = evaluateCondition(
+                      col.form?.hiddenWhen,
+                      rowEvalData,
+                    );
+                    const cellReadOnly =
+                      readOnly ||
+                      perm === 'ReadOnly' ||
+                      evaluateCondition(col.form?.readonlyWhen, rowEvalData);
                     return (
                       <TableCell
                         key={col.code}
                         data-grid-cell={`${detail.code}-${rowIdx}-${colIdx}`}
                         className="p-1.5"
                       >
-                        <FieldControl
-                          field={col}
-                          compact
-                          isNew={!row.id}
-                          readOnly={cellReadOnly}
-                          ariaLabel={`${detail.title}-${col.label}-第${rowIdx + 1}行`}
-                          value={row[col.code]}
-                          onChange={(val, opt) =>
-                            handleCellChange(rowIdx, col.code, val, opt)
-                          }
-                          onKeyDown={(e) => handleCellKeyDown(e, rowIdx, colIdx)}
-                        />
+                        {cellHidden ? null : (
+                          <FieldControl
+                            field={col}
+                            compact
+                            isNew={!row.id}
+                            readOnly={cellReadOnly}
+                            formValues={{ ...(headerValues ?? {}), ...row }}
+                            ariaLabel={`${detail.title}-${col.label}-第${rowIdx + 1}行`}
+                            value={row[col.code]}
+                            onChange={(val, opt) =>
+                              handleCellChange(rowIdx, col.code, val, opt)
+                            }
+                            onKeyDown={(e) => handleCellKeyDown(e, rowIdx, colIdx)}
+                          />
+                        )}
                       </TableCell>
                     );
                   })}

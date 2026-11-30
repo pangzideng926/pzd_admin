@@ -6,11 +6,16 @@ import {
   getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
+  type Column,
   type ColumnDef,
+  type ColumnOrderState,
+  type ColumnPinningState,
+  type ColumnSizingState,
   type ExpandedState,
   type Row,
   type RowSelectionState,
   type SortingState,
+  type Table as TanStackTable,
   type VisibilityState,
 } from '@tanstack/react-table';
 import {
@@ -72,11 +77,38 @@ export interface DataTableProps<TData> {
   renderExpandedRow?: (row: TData) => React.ReactNode;
   getRowCanExpand?: (row: TData) => boolean;
   defaultExpanded?: boolean;
-  // Toolbars
+  // Toolbars & column state
   searchSlot?: React.ReactNode;
   actionsSlot?: React.ReactNode;
   enableColumnVisibility?: boolean;
+  footerSlot?: React.ReactNode | ((table: TanStackTable<TData>) => React.ReactNode);
+  columnPinning?: ColumnPinningState;
+  onColumnPinningChange?: (next: ColumnPinningState) => void;
+  columnOrder?: ColumnOrderState;
+  onColumnOrderChange?: (next: ColumnOrderState) => void;
+  columnVisibility?: VisibilityState;
+  onColumnVisibilityChange?: (next: VisibilityState) => void;
+  columnSizing?: ColumnSizingState;
+  onColumnSizingChange?: (next: ColumnSizingState) => void;
+  enableColumnResizing?: boolean;
+  renderHeaderExtra?: (column: Column<TData, unknown>) => React.ReactNode;
   className?: string;
+}
+
+function getPinningCellStyle<TData>(
+  column: Column<TData, unknown>,
+  isHeader = false,
+): React.CSSProperties {
+  const pinned = column.getIsPinned();
+  if (!pinned) {
+    return {};
+  }
+  return {
+    position: 'sticky',
+    left: pinned === 'left' ? `${column.getStart('left')}px` : undefined,
+    right: pinned === 'right' ? `${column.getAfter('right')}px` : undefined,
+    zIndex: isHeader ? 20 : 10,
+  };
 }
 
 function defaultGetRowId<TData>(row: TData, index: number): string {
@@ -133,6 +165,17 @@ export function DataTable<TData>({
   searchSlot,
   actionsSlot,
   enableColumnVisibility = true,
+  footerSlot,
+  columnPinning,
+  onColumnPinningChange,
+  columnOrder,
+  onColumnOrderChange,
+  columnVisibility,
+  onColumnVisibilityChange,
+  columnSizing,
+  onColumnSizingChange,
+  enableColumnResizing = false,
+  renderHeaderExtra,
   className,
 }: DataTableProps<TData>) {
   const isManualPagination = Boolean(onPageChange);
@@ -142,7 +185,14 @@ export function DataTable<TData>({
   );
 
   const [sorting, setSorting] = React.useState<SortingState>([]);
-  const [columnVisibility, setColumnVisibility] = React.useState<VisibilityState>({});
+  const [internalColumnVisibility, setInternalColumnVisibility] =
+    React.useState<VisibilityState>({});
+  const [internalColumnPinning, setInternalColumnPinning] =
+    React.useState<ColumnPinningState>({});
+  const [internalColumnOrder, setInternalColumnOrder] =
+    React.useState<ColumnOrderState>([]);
+  const [internalColumnSizing, setInternalColumnSizing] =
+    React.useState<ColumnSizingState>({});
   const [internalPagination, setInternalPagination] = React.useState({
     pageIndex: Math.max(0, (page ?? 1) - 1),
     pageSize,
@@ -151,6 +201,11 @@ export function DataTable<TData>({
   const [expanded, setExpanded] = React.useState<ExpandedState>(
     defaultExpanded ? true : {},
   );
+
+  const effectiveColumnVisibility = columnVisibility ?? internalColumnVisibility;
+  const effectiveColumnPinning = columnPinning ?? internalColumnPinning;
+  const effectiveColumnOrder = columnOrder ?? internalColumnOrder;
+  const effectiveColumnSizing = columnSizing ?? internalColumnSizing;
 
   const controlledSelection = React.useMemo<RowSelectionState | undefined>(() => {
     if (!selectedRowKeys) {
@@ -185,6 +240,7 @@ export function DataTable<TData>({
         id: '__expand__',
         enableHiding: false,
         enableSorting: false,
+        enableResizing: false,
         size: 38,
         header: () => null,
         cell: ({ row }) =>
@@ -212,6 +268,7 @@ export function DataTable<TData>({
       id: '__select__',
       enableHiding: false,
       enableSorting: false,
+      enableResizing: false,
       size: 40,
       header: ({ table }) => (
         <Checkbox
@@ -240,6 +297,20 @@ export function DataTable<TData>({
     return [selectCol, ...baseCols];
   }, [columns, renderExpandedRow, selectable]);
 
+  const normalizedColumnOrder = React.useMemo(() => {
+    if (!effectiveColumnOrder || effectiveColumnOrder.length === 0) {
+      return effectiveColumnOrder;
+    }
+    const prefix: string[] = [];
+    if (selectable && !effectiveColumnOrder.includes('__select__')) {
+      prefix.push('__select__');
+    }
+    if (renderExpandedRow && !effectiveColumnOrder.includes('__expand__')) {
+      prefix.push('__expand__');
+    }
+    return prefix.length > 0 ? [...prefix, ...effectiveColumnOrder] : effectiveColumnOrder;
+  }, [effectiveColumnOrder, selectable, renderExpandedRow]);
+
   // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
     data,
@@ -249,9 +320,14 @@ export function DataTable<TData>({
     getRowCanExpand: renderExpandedRow
       ? (row) => (getRowCanExpand ? getRowCanExpand(row.original) : true)
       : undefined,
+    enableColumnResizing,
+    columnResizeMode: 'onChange',
     state: {
       sorting,
-      columnVisibility,
+      columnVisibility: effectiveColumnVisibility,
+      columnPinning: effectiveColumnPinning,
+      columnOrder: normalizedColumnOrder,
+      columnSizing: effectiveColumnSizing,
       rowSelection: rowSelectionState,
       expanded,
       pagination: {
@@ -272,7 +348,46 @@ export function DataTable<TData>({
         onSortChange(first?.id, Boolean(first?.desc));
       }
     },
-    onColumnVisibilityChange: setColumnVisibility,
+    onColumnVisibilityChange: (updater) => {
+      const next =
+        typeof updater === 'function'
+          ? updater(effectiveColumnVisibility)
+          : updater;
+      if (columnVisibility === undefined) {
+        setInternalColumnVisibility(next);
+      }
+      onColumnVisibilityChange?.(next);
+    },
+    onColumnPinningChange: (updater) => {
+      const next =
+        typeof updater === 'function'
+          ? updater(effectiveColumnPinning)
+          : updater;
+      if (columnPinning === undefined) {
+        setInternalColumnPinning(next);
+      }
+      onColumnPinningChange?.(next);
+    },
+    onColumnOrderChange: (updater) => {
+      const next =
+        typeof updater === 'function'
+          ? updater(effectiveColumnOrder)
+          : updater;
+      if (columnOrder === undefined) {
+        setInternalColumnOrder(next);
+      }
+      onColumnOrderChange?.(next);
+    },
+    onColumnSizingChange: (updater) => {
+      const next =
+        typeof updater === 'function'
+          ? updater(effectiveColumnSizing)
+          : updater;
+      if (columnSizing === undefined) {
+        setInternalColumnSizing(next);
+      }
+      onColumnSizingChange?.(next);
+    },
     onExpandedChange: setExpanded,
     onRowSelectionChange: (updater) => {
       const next =
@@ -391,48 +506,85 @@ export function DataTable<TData>({
       ) : null}
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
-        <Table>
+        <Table
+          style={
+            enableColumnResizing
+              ? { minWidth: '100%', width: table.getTotalSize() }
+              : undefined
+          }
+        >
           <TableHeader>
             {table.getHeaderGroups().map((headerGroup) => (
               <TableRow key={headerGroup.id} className="hover:bg-transparent">
                 {headerGroup.headers.map((header) => {
                   const canSort = header.column.getCanSort();
                   const sorted = header.column.getIsSorted();
+                  const pinned = header.column.getIsPinned();
+                  const pinningStyle = getPinningCellStyle(header.column, true);
+                  const canResize = enableColumnResizing && header.column.getCanResize();
+                  const widthStyle = enableColumnResizing
+                    ? { width: header.getSize() }
+                    : header.column.columnDef.size !== undefined
+                      ? { width: header.column.columnDef.size }
+                      : {};
                   return (
                     <TableHead
                       key={header.id}
-                      className="whitespace-nowrap"
+                      data-pinned={pinned || undefined}
+                      className={cn(
+                        'relative whitespace-nowrap',
+                        pinned && 'bg-muted/95 backdrop-blur-xs',
+                        pinned === 'left' && 'shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]',
+                        pinned === 'right' && 'shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.08)]',
+                      )}
                       style={{
-                        width:
-                          header.column.columnDef.size !== undefined
-                            ? header.column.columnDef.size
-                            : undefined,
+                        ...widthStyle,
+                        ...pinningStyle,
                       }}
                     >
-                      {header.isPlaceholder ? null : canSort ? (
-                        <button
-                          type="button"
-                          onClick={header.column.getToggleSortingHandler()}
-                          className="inline-flex items-center gap-1 font-semibold uppercase hover:text-foreground cursor-pointer"
-                        >
-                          {flexRender(
-                            header.column.columnDef.header,
-                            header.getContext(),
-                          )}
-                          {sorted === 'asc' ? (
-                            <ArrowUp className="h-3.5 w-3.5 text-primary" />
-                          ) : sorted === 'desc' ? (
-                            <ArrowDown className="h-3.5 w-3.5 text-primary" />
+                      {header.isPlaceholder ? null : (
+                        <div className="flex items-center gap-1">
+                          {canSort ? (
+                            <button
+                              type="button"
+                              onClick={header.column.getToggleSortingHandler()}
+                              className="inline-flex items-center gap-1 font-semibold uppercase hover:text-foreground cursor-pointer"
+                            >
+                              {flexRender(
+                                header.column.columnDef.header,
+                                header.getContext(),
+                              )}
+                              {sorted === 'asc' ? (
+                                <ArrowUp className="h-3.5 w-3.5 text-primary" />
+                              ) : sorted === 'desc' ? (
+                                <ArrowDown className="h-3.5 w-3.5 text-primary" />
+                              ) : (
+                                <ArrowUpDown className="h-3.5 w-3.5 opacity-45" />
+                              )}
+                            </button>
                           ) : (
-                            <ArrowUpDown className="h-3.5 w-3.5 opacity-45" />
+                            flexRender(
+                              header.column.columnDef.header,
+                              header.getContext(),
+                            )
                           )}
-                        </button>
-                      ) : (
-                        flexRender(
-                          header.column.columnDef.header,
-                          header.getContext(),
-                        )
+                          {renderHeaderExtra ? renderHeaderExtra(header.column) : null}
+                        </div>
                       )}
+                      {canResize ? (
+                        <div
+                          role="separator"
+                          aria-orientation="vertical"
+                          aria-label="调整列宽"
+                          onMouseDown={header.getResizeHandler()}
+                          onTouchStart={header.getResizeHandler()}
+                          onClick={(e) => e.stopPropagation()}
+                          className={cn(
+                            'absolute top-1.5 right-0 bottom-1.5 w-1.5 cursor-col-resize select-none touch-none rounded hover:bg-primary/50',
+                            header.column.getIsResizing() && 'bg-primary',
+                          )}
+                        />
+                      ) : null}
                     </TableHead>
                   );
                 })}
@@ -466,19 +618,35 @@ export function DataTable<TData>({
               rows.map((row) => (
                 <React.Fragment key={row.id}>
                   <TableRow data-state={row.getIsSelected() ? 'selected' : undefined}>
-                    {row.getVisibleCells().map((cell) => (
-                      <TableCell key={cell.id}>
-                        <div className="flex items-center">
-                          {renderTreeCellPrefix(row, cell.column.id)}
-                          <div className="min-w-0 flex-1">
-                            {flexRender(
-                              cell.column.columnDef.cell,
-                              cell.getContext(),
-                            )}
+                    {row.getVisibleCells().map((cell) => {
+                      const pinned = cell.column.getIsPinned();
+                      const pinningStyle = getPinningCellStyle(cell.column, false);
+                      return (
+                        <TableCell
+                          key={cell.id}
+                          data-pinned={pinned || undefined}
+                          className={cn(
+                            pinned && 'bg-card',
+                            pinned === 'left' && 'shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]',
+                            pinned === 'right' && 'shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.06)]',
+                          )}
+                          style={{
+                            ...(enableColumnResizing ? { width: cell.column.getSize() } : {}),
+                            ...pinningStyle,
+                          }}
+                        >
+                          <div className="flex items-center">
+                            {renderTreeCellPrefix(row, cell.column.id)}
+                            <div className="min-w-0 flex-1">
+                              {flexRender(
+                                cell.column.columnDef.cell,
+                                cell.getContext(),
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      </TableCell>
-                    ))}
+                        </TableCell>
+                      );
+                    })}
                   </TableRow>
                   {renderExpandedRow && row.getIsExpanded() ? (
                     <TableRow className="bg-muted/20 hover:bg-muted/20">
@@ -494,6 +662,11 @@ export function DataTable<TData>({
               ))
             )}
           </TableBody>
+          {footerSlot
+            ? typeof footerSlot === 'function'
+              ? footerSlot(table)
+              : footerSlot
+            : null}
         </Table>
 
         {showPagination ? (
