@@ -1,5 +1,5 @@
 import { Suspense, useMemo, type ReactNode } from 'react';
-import { Button, Result, Spin } from 'antd';
+import { FileQuestion, Loader2, ShieldAlert } from 'lucide-react';
 import {
   BrowserRouter,
   Navigate,
@@ -12,6 +12,7 @@ import AdminLayout from '@/app/layouts/AdminLayout';
 import { ROUTE_COMPONENTS, buildDynamicRoutes } from '@/app/routeRegistry';
 import { useAuthStore } from '@/app/stores/authStore';
 import { useAuth } from '@/components/Auth';
+import { Button } from '@/components/ui/button';
 import LoginPage from '@/features/auth/LoginPage';
 import DashboardPage from '@/features/dashboard/DashboardPage';
 import { filterMenusByClient } from '@/shared/auth/permissions';
@@ -43,8 +44,8 @@ function PermissionGuard({
 
 function PageLoading() {
   return (
-    <div style={{ display: 'flex', justifyContent: 'center', padding: 48 }}>
-      <Spin size="large" />
+    <div className="flex min-h-[240px] items-center justify-center">
+      <Loader2 className="h-7 w-7 animate-spin text-primary" />
     </div>
   );
 }
@@ -52,32 +53,32 @@ function PageLoading() {
 function ForbiddenPage() {
   const navigate = useNavigate();
   return (
-    <Result
-      status="403"
-      title="403"
-      subTitle="抱歉，您没有权限访问该页面。"
-      extra={
-        <Button type="primary" onClick={() => navigate('/dashboard')}>
-          返回工作台
-        </Button>
-      }
-    />
+    <div className="flex min-h-[380px] flex-col items-center justify-center gap-4 text-center">
+      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-destructive/10 text-destructive">
+        <ShieldAlert className="h-7 w-7" />
+      </div>
+      <div className="space-y-1">
+        <h2 className="text-2xl font-bold tracking-tight">403</h2>
+        <p className="text-sm text-muted-foreground">抱歉，您没有权限访问该页面。</p>
+      </div>
+      <Button onClick={() => navigate('/dashboard')}>返回工作台</Button>
+    </div>
   );
 }
 
 function NotFoundPage() {
   const navigate = useNavigate();
   return (
-    <Result
-      status="404"
-      title="404"
-      subTitle="抱歉，您访问的页面不存在。"
-      extra={
-        <Button type="primary" onClick={() => navigate('/dashboard')}>
-          返回工作台
-        </Button>
-      }
-    />
+    <div className="flex min-h-[380px] flex-col items-center justify-center gap-4 text-center">
+      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
+        <FileQuestion className="h-7 w-7" />
+      </div>
+      <div className="space-y-1">
+        <h2 className="text-2xl font-bold tracking-tight">404</h2>
+        <p className="text-sm text-muted-foreground">抱歉，您访问的页面不存在。</p>
+      </div>
+      <Button onClick={() => navigate('/dashboard')}>返回工作台</Button>
+    </div>
   );
 }
 
