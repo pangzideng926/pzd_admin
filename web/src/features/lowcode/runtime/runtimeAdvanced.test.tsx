@@ -981,7 +981,8 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
 
     // 3. 重置恢复页面配置默认（null 覆盖）
     await user.click(screen.getByRole('button', { name: '列设置' }));
-    await user.click(screen.getByRole('button', { name: '重置' }));
+    const popoverPanel = (await screen.findByText('列表列配置')).closest('div')!.parentElement!;
+    await user.click(within(popoverPanel).getByRole('button', { name: '重置' }));
     await waitFor(() => {
       expect(mocks.columnsSave).toHaveBeenLastCalledWith(
         'sales_order',
