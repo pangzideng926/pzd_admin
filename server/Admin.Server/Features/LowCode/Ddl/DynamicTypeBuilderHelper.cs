@@ -1,56 +1,78 @@
 using System.Text;
 using Admin.Framework.Persistence;
-using Admin.Server.Features.LowCode.Designs;
+using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
 using SqlSugar;
 
 namespace Admin.Server.Features.LowCode.Ddl;
 
 /// <summary>
-/// Base class for dynamically emitted low-code main table entities.
+/// 动态低代码实体基类（包含租户、软删除、机构数据权限及乐观锁版本号 <c>row_version</c>）。
 /// <para>
-/// Verified against SqlSugar 5.1.4.221 (Spec Section 12 risk check):
-/// <c>DynamicBuilder.CreateProperty</c> emits non-virtual property getters/setters, so passing
-/// <c>interfaces: [typeof(IOrgScoped)]</c> directly throws <c>TypeLoadException</c>
-/// ("Method 'get_OrgId' ... does not have an implementation").
-/// Inheriting from <see cref="LowCodeDynamicEntityBase"/> (which implements <see cref="EntityBase"/>
-/// and <see cref="IOrgScoped"/> directly) causes <c>DynamicBuilder</c> types to inherit
-/// <see cref="ISoftDelete"/>, <see cref="ITenantScoped"/>, and <see cref="IOrgScoped"/>, and
-/// SqlSugar's global <c>QueryFilter.AddTableFilter</c> automatically applies all three filters on
-/// <c>db.QueryableByObject(dynType)</c>.
+/// SqlSugar 5.1.4.221 <c>DynamicBuilder.CreateProperty</c> 会生成非虚访问器，
+/// 通过基类直接实现 <see cref="EntityBase"/> 与 <see cref="IOrgScoped"/> 可原生接入全局查询过滤器。
 /// </para>
 /// </summary>
 public abstract class LowCodeDynamicEntityBase : EntityBase, IOrgScoped
 {
     [SugarColumn(ColumnName = "org_id")]
     public long OrgId { get; set; }
+
+    [SugarColumn(ColumnName = "row_version")]
+    public int RowVersion { get; set; } = 1;
 }
 
 /// <summary>
-/// Base class for dynamically emitted low-code detail (sub-table) entities.
-/// Includes <c>main_id</c> and <c>sort</c> in addition to <see cref="LowCodeDynamicEntityBase"/> system columns.
+/// 启用审核流程（<c>audit == "confirmAudit"</c>）时的单头动态实体基类。
+/// 在基础系统列之外注入 <c>doc_status</c>、<c>confirmed_by/at</c>、<c>audited_by/at</c>。
+/// </summary>
+public abstract class LowCodeAuditHeaderDynamicEntityBase : LowCodeDynamicEntityBase
+{
+    [SugarColumn(ColumnName = "doc_status")]
+    public int DocStatus { get; set; }
+
+    [SugarColumn(ColumnName = "confirmed_by", IsNullable = true)]
+    public long? ConfirmedBy { get; set; }
+
+    [SugarColumn(ColumnName = "confirmed_at", IsNullable = true)]
+    public DateTime? ConfirmedAt { get; set; }
+
+    [SugarColumn(ColumnName = "audited_by", IsNullable = true)]
+    public long? AuditedBy { get; set; }
+
+    [SugarColumn(ColumnName = "audited_at", IsNullable = true)]
+    public DateTime? AuditedAt { get; set; }
+}
+
+/// <summary>
+/// 低代码明细表动态实体基类，包含 <c>header_id</c> 与 <c>sort</c> 系统列。
 /// </summary>
 public abstract class LowCodeDetailDynamicEntityBase : LowCodeDynamicEntityBase
 {
-    [SugarColumn(ColumnName = "main_id")]
-    public long MainId { get; set; }
+    [SugarColumn(ColumnName = "header_id")]
+    public long HeaderId { get; set; }
 
     [SugarColumn(ColumnName = "sort")]
     public int Sort { get; set; }
 }
 
+/// <summary>
+/// SqlSugar 动态实体类型构建辅助类。
+/// </summary>
 public static class DynamicTypeBuilderHelper
 {
+    /// <summary>根据物理表名、角色、是否包含审核列与列定义构建动态 CLR 类型。</summary>
     public static Type BuildEntityType(
         ISqlSugarClient db,
         string physicalName,
         int role,
         IReadOnlyList<CompiledColumnMeta> columns,
+        bool hasAuditColumns = false,
         string? classNameSuffix = null)
     {
         var baseType = role == LcTableRole.Detail
             ? typeof(LowCodeDetailDynamicEntityBase)
-            : typeof(LowCodeDynamicEntityBase);
+            : (hasAuditColumns ? typeof(LowCodeAuditHeaderDynamicEntityBase) : typeof(LowCodeDynamicEntityBase));
 
         var suffix = string.IsNullOrWhiteSpace(classNameSuffix)
             ? Guid.NewGuid().ToString("N")
@@ -73,10 +95,12 @@ public static class DynamicTypeBuilderHelper
         return builder.BuilderType();
     }
 
+    /// <summary>根据元数据实体构建动态 CLR 类型（仅包含启用列）。</summary>
     public static Type BuildEntityType(
         ISqlSugarClient db,
         LcTable table,
         IReadOnlyList<LcColumn> columns,
+        bool hasAuditColumns = false,
         string? classNameSuffix = null)
     {
         var compiledCols = columns
@@ -85,7 +109,7 @@ public static class DynamicTypeBuilderHelper
             .Select(ToCompiledColumn)
             .ToArray();
 
-        return BuildEntityType(db, table.PhysicalName, table.Role, compiledCols, classNameSuffix);
+        return BuildEntityType(db, table.PhysicalName, table.Role, compiledCols, hasAuditColumns, classNameSuffix);
     }
 
     public static CompiledColumnMeta ToCompiledColumn(LcColumn col) => new(
@@ -120,10 +144,6 @@ public static class DynamicTypeBuilderHelper
             case "text":
                 clrType = typeof(string);
                 sugarCol.ColumnDataType = "text";
-                break;
-            case "dict":
-                clrType = typeof(string);
-                sugarCol.Length = col.Length ?? 64;
                 break;
             case "int":
                 clrType = nullable ? typeof(int?) : typeof(int);
@@ -170,11 +190,6 @@ public static class DynamicTypeBuilderHelper
                 break;
             case "text":
                 info.DataType = "text";
-                info.PropertyType = typeof(string);
-                break;
-            case "dict":
-                info.DataType = "varchar";
-                info.Length = col.Length ?? 64;
                 info.PropertyType = typeof(string);
                 break;
             case "int":

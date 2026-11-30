@@ -1,12 +1,15 @@
 using System.Globalization;
 using Admin.Framework.Web;
-using Admin.Server.Features.LowCode.Designs;
+using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
 using Microsoft.Data.Sqlite;
 using SqlSugar;
 
 namespace Admin.Server.Features.LowCode.Ddl;
 
+/// <summary>
+/// SQLite 专用低代码 DDL 执行器（不支持的改列操作通过临时表重建并无损迁移数据）。
+/// </summary>
 public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
 {
     public async Task ExecuteAsync(ISqlSugarClient db, DdlDiffResult diff, CancellationToken ct = default)
@@ -25,7 +28,7 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
                     break;
                 case TableDdlAction.DisableTable:
                 case TableDdlAction.None:
-                    // Disabled tables and their physical data are preserved.
+                    // 停用的表保留物理结构与历史数据
                     break;
             }
         }
@@ -42,7 +45,8 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
             db,
             plan.PhysicalName,
             plan.Role,
-            activeColumns);
+            activeColumns,
+            plan.HasAuditColumns);
 
         db.CodeFirst.InitTables(dynamicType);
 
@@ -60,7 +64,7 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
 
         if (!needsTableRebuild)
         {
-            // Fast path: safe ADD COLUMN (nullable) and/or index add/drop only.
+            // 快速路径：仅含可空加列、审核列追加或唯一索引增删
             foreach (var colPlan in plan.Columns)
             {
                 if (colPlan.Action == ColumnDdlAction.Add && colPlan.Target is not null)
@@ -82,12 +86,54 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
                 }
             }
 
+            if (plan.Role == LcTableRole.Header && plan.HasAuditColumns)
+            {
+                await EnsureAuditColumnsExistAsync(db, plan.PhysicalName);
+            }
+
             return;
         }
 
-        // Rebuild path for SQLite unsupported ALTER TABLE column changes:
-        // create temp table -> copy data -> drop old table -> rename temp table -> recreate unique indexes.
+        // 重建路径：建临时表 -> 迁移数据 -> 删旧表 -> 重命名临时表 -> 重建唯一索引
         await RebuildTableAsync(db, plan);
+    }
+
+    private static async Task EnsureAuditColumnsExistAsync(ISqlSugarClient db, string physicalName)
+    {
+        var existingCols = db.DbMaintenance
+            .GetColumnInfosByTableName(physicalName, false)
+            .Select(c => c.DbColumnName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (!existingCols.Contains("doc_status"))
+        {
+            await db.Ado.ExecuteCommandAsync(
+                $"ALTER TABLE {QuoteIdent(physicalName)} ADD COLUMN {QuoteIdent("doc_status")} INTEGER NOT NULL DEFAULT 0");
+        }
+
+        if (!existingCols.Contains("confirmed_by"))
+        {
+            await db.Ado.ExecuteCommandAsync(
+                $"ALTER TABLE {QuoteIdent(physicalName)} ADD COLUMN {QuoteIdent("confirmed_by")} INTEGER NULL");
+        }
+
+        if (!existingCols.Contains("confirmed_at"))
+        {
+            await db.Ado.ExecuteCommandAsync(
+                $"ALTER TABLE {QuoteIdent(physicalName)} ADD COLUMN {QuoteIdent("confirmed_at")} DATETIME NULL");
+        }
+
+        if (!existingCols.Contains("audited_by"))
+        {
+            await db.Ado.ExecuteCommandAsync(
+                $"ALTER TABLE {QuoteIdent(physicalName)} ADD COLUMN {QuoteIdent("audited_by")} INTEGER NULL");
+        }
+
+        if (!existingCols.Contains("audited_at"))
+        {
+            await db.Ado.ExecuteCommandAsync(
+                $"ALTER TABLE {QuoteIdent(physicalName)} ADD COLUMN {QuoteIdent("audited_at")} DATETIME NULL");
+        }
     }
 
     private static async Task RebuildTableAsync(ISqlSugarClient db, TableDdlPlan plan)
@@ -95,9 +141,6 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
         var physicalName = plan.PhysicalName;
         var tempTableName = $"{physicalName}__tmp_{Guid.NewGuid():N}";
 
-        // Collect all physical columns to put in the rebuilt table:
-        // 1) Active target columns (with new types/lengths/required)
-        // 2) Disabled columns (kept physically, forced nullable so future inserts don't fail)
         var targetPhysicalColumns = new List<CompiledColumnMeta>();
         var seenCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -125,35 +168,48 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
             }
         }
 
-        var tempType = DynamicTypeBuilderHelper.BuildEntityType(
-            db,
-            tempTableName,
-            plan.Role,
-            targetPhysicalColumns);
-
-        db.CodeFirst.InitTables(tempType);
-
         var oldColumnNames = db.DbMaintenance
             .GetColumnInfosByTableName(physicalName, false)
             .Select(c => c.DbColumnName)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+        var keepAuditColumns = plan.HasAuditColumns || oldColumnNames.Contains("doc_status");
+
+        var tempType = DynamicTypeBuilderHelper.BuildEntityType(
+            db,
+            tempTableName,
+            plan.Role,
+            targetPhysicalColumns,
+            keepAuditColumns);
+
+        db.CodeFirst.InitTables(tempType);
+
         var destColumns = new List<string>();
         var selectExpressions = new List<string>();
 
-        foreach (var sysCol in GetSystemColumnNames(plan.Role))
+        foreach (var sysCol in GetSystemColumnNames(plan.Role, keepAuditColumns))
         {
             if (oldColumnNames.Contains(sysCol))
             {
                 destColumns.Add(QuoteIdent(sysCol));
                 selectExpressions.Add(QuoteIdent(sysCol));
             }
+            else if (sysCol == "row_version")
+            {
+                destColumns.Add(QuoteIdent(sysCol));
+                selectExpressions.Add("1");
+            }
+            else if (sysCol == "doc_status")
+            {
+                destColumns.Add(QuoteIdent(sysCol));
+                selectExpressions.Add("0");
+            }
         }
 
         var planByCode = plan.Columns
             .Where(c => c.Target is not null || c.Existing is not null)
             .ToDictionary(
-                c => (c.Target?.Code ?? c.Existing!.Code),
+                c => c.Target?.Code ?? c.Existing!.Code,
                 StringComparer.OrdinalIgnoreCase);
 
         foreach (var col in targetPhysicalColumns)
@@ -215,7 +271,7 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
         }
     }
 
-    private static IEnumerable<string> GetSystemColumnNames(int role)
+    private static IEnumerable<string> GetSystemColumnNames(int role, bool hasAuditColumns)
     {
         yield return "id";
         yield return "tenant_id";
@@ -225,10 +281,20 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
         yield return "updated_by";
         yield return "updated_at";
         yield return "is_deleted";
+        yield return "row_version";
+
+        if (role == LcTableRole.Header && hasAuditColumns)
+        {
+            yield return "doc_status";
+            yield return "confirmed_by";
+            yield return "confirmed_at";
+            yield return "audited_by";
+            yield return "audited_at";
+        }
 
         if (role == LcTableRole.Detail)
         {
-            yield return "main_id";
+            yield return "header_id";
             yield return "sort";
         }
     }
@@ -269,7 +335,7 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
             "int" => $"CAST({quotedCol} AS INTEGER)",
             "decimal" => $"CAST({quotedCol} AS NUMERIC)",
             "bool" => $"CASE WHEN {quotedCol} IN (1, '1', 'true', 'TRUE') THEN 1 ELSE 0 END",
-            "string" or "text" or "dict" => $"CAST({quotedCol} AS TEXT)",
+            "string" or "text" => $"CAST({quotedCol} AS TEXT)",
             _ => quotedCol
         };
 

@@ -1,5 +1,8 @@
 namespace Admin.Server.Features.LowCode.Runtime;
 
+/// <summary>
+/// 字段权限模式常量。
+/// </summary>
 public static class FieldPermissionMode
 {
     public const string Hidden = "Hidden";
@@ -8,14 +11,13 @@ public static class FieldPermissionMode
 }
 
 /// <summary>
-/// Resolves per-field permissions (Hidden / ReadOnly / Editable) for a low-code form and user.
-/// Keys follow Formily paths: main field code (e.g. "order_no"), sub-table code (e.g. "items"),
-/// and sub-table column path (e.g. "items.qty").
+/// 解析用户在指定低代码页面上的字段级权限（Hidden / ReadOnly / Editable）。
+/// 键路径格式：单头字段 <c>header.{field}</c>，明细表字段 <c>details.{detailCode}.{field}</c>。
 /// </summary>
 public interface IFieldPermissionProvider
 {
     Task<IReadOnlyDictionary<string, string>> GetFieldPermissionsAsync(
-        long formId,
+        long pageId,
         long userId,
         long tenantId,
         CancellationToken ct = default);

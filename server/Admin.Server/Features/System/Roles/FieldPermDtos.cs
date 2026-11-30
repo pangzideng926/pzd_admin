@@ -3,11 +3,14 @@ using FluentValidation;
 
 namespace Admin.Server.Features.System.Roles;
 
-public sealed class FieldPermFormDto
+/// <summary>
+/// 角色页面字段权限分组视图 DTO。
+/// </summary>
+public sealed class FieldPermPageDto
 {
-    public long FormId { get; init; }
-    public string FormCode { get; init; } = string.Empty;
-    public string FormName { get; init; } = string.Empty;
+    public long PageId { get; init; }
+    public string PageCode { get; init; } = string.Empty;
+    public string PageName { get; init; } = string.Empty;
     public List<FieldPermGroupDto> Groups { get; init; } = [];
 }
 

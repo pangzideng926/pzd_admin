@@ -1,8 +1,11 @@
-using Admin.Server.Features.LowCode.Designs;
+using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
 
 namespace Admin.Server.Features.LowCode.Ddl;
 
+/// <summary>
+/// DDL 变更类型常量。
+/// </summary>
 public static class DdlChangeTypes
 {
     public const string AddTable = "AddTable";
@@ -18,8 +21,12 @@ public static class DdlChangeTypes
     public const string TightenRequired = "TightenRequired";
     public const string DropUnique = "DropUnique";
     public const string AddUnique = "AddUnique";
+    public const string EnableAudit = "EnableAudit";
 }
 
+/// <summary>
+/// 单条 DDL 变更描述项。
+/// </summary>
 public sealed record DdlChangeItem(
     string TableCode,
     string TableName,
@@ -49,6 +56,9 @@ public enum ColumnDdlAction
     Disable
 }
 
+/// <summary>
+/// 单列 DDL 执行计划。
+/// </summary>
 public sealed record ColumnDdlPlan(
     CompiledColumnMeta? Target,
     LcColumn? Existing,
@@ -57,6 +67,9 @@ public sealed record ColumnDdlPlan(
     bool AddUniqueIndex,
     bool DropUniqueIndex);
 
+/// <summary>
+/// 单表 DDL 执行计划。
+/// </summary>
 public sealed record TableDdlPlan(
     TableDdlAction Action,
     int Role,
@@ -64,20 +77,30 @@ public sealed record TableDdlPlan(
     string PhysicalName,
     string Name,
     int Sort,
+    bool HasAuditColumns,
+    bool AddAuditColumns,
     LcTable? ExistingTable,
     IReadOnlyList<ColumnDdlPlan> Columns);
 
+/// <summary>
+/// 页面整体 DDL 差异计算结果。
+/// </summary>
 public sealed record DdlDiffResult(
     bool HasDestructiveChanges,
     IReadOnlyList<DdlChangeItem> Changes,
     IReadOnlyList<TableDdlPlan> TablePlans);
 
+/// <summary>
+/// 根据目标页面元数据与现有物理元数据计算 DDL 变更差异。
+/// </summary>
 public static class DdlDiffCalculator
 {
+    /// <summary>计算目标页面配置与现存表/列之间的结构差异与有损标记。</summary>
     public static DdlDiffResult Calculate(
-        CompiledFormMeta target,
+        CompiledPageMeta target,
         IReadOnlyList<LcTable> existingTables,
-        IReadOnlyList<LcColumn> existingColumns)
+        IReadOnlyList<LcColumn> existingColumns,
+        bool previouslyHadAudit = false)
     {
         var changes = new List<DdlChangeItem>();
         var tablePlans = new List<TableDdlPlan>();
@@ -86,21 +109,23 @@ public static class DdlDiffCalculator
             .GroupBy(c => c.TableId)
             .ToDictionary(g => g.Key, g => g.ToList());
 
-        var existingMain = existingTables.FirstOrDefault(t => t.Role == LcTableRole.Main);
+        var existingHeader = existingTables.FirstOrDefault(t => t.Role == LcTableRole.Header);
         var existingDetailsByCode = existingTables
             .Where(t => t.Role == LcTableRole.Detail)
             .ToDictionary(t => t.Code, StringComparer.OrdinalIgnoreCase);
 
-        // 1. Main table
+        // 1. 单头表
+        var headerNeedsAuditColumns = existingHeader is not null && target.HasAuditColumns && !previouslyHadAudit;
         tablePlans.Add(BuildTablePlan(
-            target.MainTable,
-            existingMain,
-            existingMain is not null && columnsByTableId.TryGetValue(existingMain.Id, out var mainCols)
-                ? mainCols
+            target.HeaderTable,
+            existingHeader,
+            existingHeader is not null && columnsByTableId.TryGetValue(existingHeader.Id, out var headerCols)
+                ? headerCols
                 : [],
+            headerNeedsAuditColumns,
             changes));
 
-        // 2. Target detail tables
+        // 2. 目标单身明细表
         var targetDetailCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var targetDetail in target.DetailTables)
         {
@@ -110,10 +135,10 @@ public static class DdlDiffCalculator
                 ? cols
                 : [];
 
-            tablePlans.Add(BuildTablePlan(targetDetail, existingDetail, existingDetailCols, changes));
+            tablePlans.Add(BuildTablePlan(targetDetail, existingDetail, existingDetailCols, addAuditColumns: false, changes));
         }
 
-        // 3. Removed detail tables (currently Active in metadata, absent in new design)
+        // 3. 已从配置移除但元数据中仍启用的明细表（保留物理表，标为 Disabled）
         foreach (var existingDetail in existingTables.Where(t => t.Role == LcTableRole.Detail && t.Status == LcMetaStatus.Active))
         {
             if (targetDetailCodes.Contains(existingDetail.Code))
@@ -127,7 +152,7 @@ public static class DdlDiffCalculator
                 ColumnName: null,
                 ChangeType: DdlChangeTypes.RemoveTable,
                 IsDestructive: true,
-                Description: $"删除子表 '{existingDetail.Name}' ({existingDetail.PhysicalName})（将标记禁用并保留物理表）"));
+                Description: $"删除明细表 '{existingDetail.Name}' ({existingDetail.PhysicalName})（将标记停用并保留物理表）"));
 
             var existingCols = columnsByTableId.TryGetValue(existingDetail.Id, out var cols)
                 ? cols
@@ -140,6 +165,8 @@ public static class DdlDiffCalculator
                 PhysicalName: existingDetail.PhysicalName,
                 Name: existingDetail.Name,
                 Sort: existingDetail.Sort,
+                HasAuditColumns: false,
+                AddAuditColumns: false,
                 ExistingTable: existingDetail,
                 Columns: existingCols.Select(c => new ColumnDdlPlan(
                     Target: null,
@@ -160,6 +187,7 @@ public static class DdlDiffCalculator
         CompiledTableMeta targetTable,
         LcTable? existingTable,
         IReadOnlyList<LcColumn> existingColumns,
+        bool addAuditColumns,
         List<DdlChangeItem> changes)
     {
         if (existingTable is null)
@@ -172,7 +200,7 @@ public static class DdlDiffCalculator
                 ColumnName: null,
                 ChangeType: DdlChangeTypes.AddTable,
                 IsDestructive: false,
-                Description: $"新增{(targetTable.Role == LcTableRole.Main ? "主表" : "子表")} '{targetTable.Name}' ({targetTable.PhysicalName})"));
+                Description: $"新增{(targetTable.Role == LcTableRole.Header ? "单头表" : "明细表")} '{targetTable.Name}' ({targetTable.PhysicalName})"));
 
             var colPlans = targetTable.Columns
                 .Select(c => new ColumnDdlPlan(
@@ -191,6 +219,8 @@ public static class DdlDiffCalculator
                 PhysicalName: targetTable.PhysicalName,
                 Name: targetTable.Name,
                 Sort: targetTable.Sort,
+                HasAuditColumns: targetTable.HasAuditColumns,
+                AddAuditColumns: false,
                 ExistingTable: null,
                 Columns: colPlans);
         }
@@ -205,13 +235,27 @@ public static class DdlDiffCalculator
                 ColumnName: null,
                 ChangeType: DdlChangeTypes.AddTable,
                 IsDestructive: false,
-                Description: $"恢复子表 '{targetTable.Name}' ({existingTable.PhysicalName})"));
+                Description: $"恢复明细表 '{targetTable.Name}' ({existingTable.PhysicalName})"));
+        }
+
+        var anyStructuralAlter = false;
+        if (addAuditColumns)
+        {
+            anyStructuralAlter = true;
+            changes.Add(new DdlChangeItem(
+                TableCode: targetTable.Code,
+                TableName: targetTable.Name,
+                PhysicalName: existingTable.PhysicalName,
+                ColumnCode: "doc_status",
+                ColumnName: "单据状态",
+                ChangeType: DdlChangeTypes.EnableAudit,
+                IsDestructive: false,
+                Description: $"表 '{targetTable.Name}' 启用审核流程，自动补充审核系统字段"));
         }
 
         var existingByCode = existingColumns.ToDictionary(c => c.Code, StringComparer.OrdinalIgnoreCase);
         var columnPlans = new List<ColumnDdlPlan>();
         var targetCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var anyStructuralAlter = false;
 
         foreach (var targetCol in targetTable.Columns)
         {
@@ -253,7 +297,6 @@ public static class DdlDiffCalculator
                     Description: $"表 '{targetTable.Name}' 恢复字段 '{targetCol.Name}' ({targetCol.Code})"));
             }
 
-            // Diff existing column vs target column
             var rebuildNeeded = DiffExistingColumn(
                 targetTable,
                 existingTable.PhysicalName,
@@ -279,7 +322,7 @@ public static class DdlDiffCalculator
                 DropUniqueIndex: dropUnique));
         }
 
-        // Columns removed from active table -> keep physical column, mark Disabled
+        // 从配置移除的字段保留物理列并标为停用
         foreach (var existingCol in existingColumns)
         {
             if (targetCodes.Contains(existingCol.Code))
@@ -295,10 +338,8 @@ public static class DdlDiffCalculator
                     ColumnName: existingCol.Name,
                     ChangeType: DdlChangeTypes.RemoveColumn,
                     IsDestructive: true,
-                    Description: $"表 '{targetTable.Name}' 删除字段 '{existingCol.Name}' ({existingCol.Code})（将标记禁用并保留物理列）"));
+                    Description: $"表 '{targetTable.Name}' 删除字段 '{existingCol.Name}' ({existingCol.Code})（将标记停用并保留物理列）"));
 
-                // If the disabled column was previously NOT NULL or UNIQUE, relax physical constraints
-                // so future runtime inserts that omit the disabled column will not fail.
                 var requiresRelaxRebuild = existingCol.Required;
                 var dropUniqueOnDisable = existingCol.Unique;
                 if (requiresRelaxRebuild || dropUniqueOnDisable)
@@ -314,7 +355,6 @@ public static class DdlDiffCalculator
             }
             else
             {
-                // Already disabled physical column: keep in plan as None so SQLite table rebuild preserves it
                 columnPlans.Add(new ColumnDdlPlan(
                     Target: null,
                     Existing: existingCol,
@@ -332,6 +372,8 @@ public static class DdlDiffCalculator
             PhysicalName: existingTable.PhysicalName,
             Name: targetTable.Name,
             Sort: targetTable.Sort,
+            HasAuditColumns: targetTable.HasAuditColumns,
+            AddAuditColumns: addAuditColumns,
             ExistingTable: existingTable,
             Columns: columnPlans);
     }
@@ -429,8 +471,6 @@ public static class DdlDiffCalculator
             }
         }
 
-        // Disabled columns had their physical NOT NULL relaxed when disabled;
-        // compare effective physical required state for disabled columns vs target.
         var effectiveOldRequired = existingCol.Status == LcMetaStatus.Active && existingCol.Required;
         if (effectiveOldRequired && !targetCol.Required)
         {
