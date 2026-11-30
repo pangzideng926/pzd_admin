@@ -2,6 +2,7 @@ using Admin.Framework;
 using Admin.Framework.Logging;
 using Admin.Framework.Web;
 using Admin.Server.Features.Barcode;
+using Admin.Server.Features.Inventory;
 using Admin.Server.Features.LowCode;
 using Admin.Server.Features.MasterData;
 using Admin.Server.Features.Print;
@@ -33,6 +34,7 @@ builder.Services.AddFieldPermServices();
 builder.Services.AddPrintServices();
 builder.Services.AddMasterDataServices();
 builder.Services.AddBarcodeServices();
+builder.Services.AddInventoryServices();
 
 var app = builder.Build();
 

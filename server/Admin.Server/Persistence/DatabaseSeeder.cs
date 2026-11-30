@@ -2,6 +2,7 @@ using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.Barcode;
+using Admin.Server.Features.Inventory;
 using Admin.Server.Features.LowCode.Ddl;
 using Admin.Server.Features.LowCode.Transitions;
 using Admin.Server.Features.MasterData;
@@ -71,6 +72,7 @@ public static class DatabaseSeeder
             await SeedDefaultDictsAsync(db, demoTenant.Tenant.Id, cancellationToken);
             await MasterDataPageSeeder.SeedAsync(db, cancellationToken);
             await BarcodeSeeder.SeedAsync(db, cancellationToken);
+            await InventorySeeder.SeedAsync(db, cancellationToken);
         }
     }
 

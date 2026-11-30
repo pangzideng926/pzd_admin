@@ -1,4 +1,5 @@
 using Admin.Server.Features.Barcode.Entities;
+using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.MasterData.Entities;
@@ -102,5 +103,6 @@ public static class DatabaseInitializer
 
         MasterDataSchemaMigrator.InitializeTables(db);
         BarcodeSchemaMigrator.InitializeTables(db);
+        InventorySchemaMigrator.InitializeTables(db);
     }
 }
