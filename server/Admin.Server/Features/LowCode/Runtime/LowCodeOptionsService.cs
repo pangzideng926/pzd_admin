@@ -237,9 +237,11 @@ public sealed class LowCodeOptionsService(
         AppendDataScopePredicate(whereBuilder, parameters);
 
         var valueFilters = ExtractStringValues(request.Values);
-        if (valueFilters is { Count: > 0 })
+        var isResolveByValues = valueFilters is { Count: > 0 };
+
+        if (isResolveByValues)
         {
-            var pNames = new List<string>(valueFilters.Count);
+            var pNames = new List<string>(valueFilters!.Count);
             var idx = 0;
             foreach (var v in valueFilters)
             {
@@ -254,6 +256,42 @@ public sealed class LowCodeOptionsService(
         {
             return new RuntimeOptionsResponse();
         }
+
+        // 主数据（md_* / qm_*）默认在搜索下拉时仅返回启用记录（status = 1）；
+        // 按已选 ID 回显（Values 非空）或显式传入 includeDisabled=true 时保留停用记录，避免历史单据丢失名称。
+        var mergedParams = MergePageFilterParams(request.Source.Params, request.Params);
+        var isMasterDataTable = headerPhysicalTableName.StartsWith("md_", StringComparison.OrdinalIgnoreCase)
+            || headerPhysicalTableName.StartsWith("qm_", StringComparison.OrdinalIgnoreCase)
+            || targetPage.Code.StartsWith("md_", StringComparison.OrdinalIgnoreCase)
+            || targetPage.Code.StartsWith("qm_", StringComparison.OrdinalIgnoreCase);
+        var hasStatusCol = fieldsByCode.ContainsKey("status") || (sysHeaderSet?.Contains("status") ?? false);
+
+        var includeDisabled = TryReadBoolFlag(mergedParams, "includeDisabled")
+            || TryReadBoolFlag(mergedParams, "include_disabled");
+        var activeOnly = TryReadBoolFlag(mergedParams, "activeOnly")
+            || TryReadBoolFlag(mergedParams, "active_only");
+        var hasExplicitStatusFilter = mergedParams.Keys.Any(k => string.Equals(k, "status", StringComparison.OrdinalIgnoreCase));
+
+        if (!isResolveByValues
+            && hasStatusCol
+            && !includeDisabled
+            && !hasExplicitStatusFilter
+            && (isMasterDataTable || activeOnly))
+        {
+            parameters.Add(new SugarParameter("@md_enabled_status", 1));
+            whereBuilder.Append(" AND \"status\" = @md_enabled_status");
+        }
+
+        ApplyPageFilterParameters(
+            pageCode,
+            mergedParams,
+            fieldsByCode,
+            sysHeaderSet,
+            fieldPerms,
+            isMasterDataTable,
+            ToPhysCol,
+            whereBuilder,
+            parameters);
 
         var keyword = request.Keyword?.Trim();
         if (!string.IsNullOrEmpty(keyword))
@@ -598,6 +636,243 @@ public sealed class LowCodeOptionsService(
             throw new BizException($"无权访问引用页面的字段 '{fieldCode}'", 403, 403);
 
         return fieldCode;
+    }
+
+    private static Dictionary<string, JsonElement> MergePageFilterParams(
+        JsonElement? sourceParams,
+        Dictionary<string, JsonElement>? requestParams)
+    {
+        var merged = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        if (sourceParams is { ValueKind: JsonValueKind.Object } sourceObj)
+        {
+            foreach (var prop in sourceObj.EnumerateObject())
+            {
+                merged[prop.Name] = prop.Value;
+            }
+        }
+        else if (sourceParams is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) })
+        {
+            throw new BizException("数据源 source.params 必须是 JSON 对象");
+        }
+
+        if (requestParams is not null)
+        {
+            foreach (var (key, val) in requestParams)
+            {
+                merged[key] = val;
+            }
+        }
+
+        return merged;
+    }
+
+    private static bool TryReadBoolFlag(IReadOnlyDictionary<string, JsonElement> filterParams, string key)
+    {
+        if (!filterParams.TryGetValue(key, out var el))
+            return false;
+
+        return el.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.Number => el.TryGetInt64(out var n) && n != 0,
+            JsonValueKind.String => string.Equals(el.GetString()?.Trim(), "true", StringComparison.OrdinalIgnoreCase)
+                                    || el.GetString()?.Trim() == "1",
+            _ => false
+        };
+    }
+
+    private static void ApplyPageFilterParameters(
+        string pageCode,
+        IReadOnlyDictionary<string, JsonElement> filterParams,
+        IReadOnlyDictionary<string, FieldConfig> fieldsByCode,
+        IReadOnlySet<string>? sysHeaderSet,
+        IReadOnlyDictionary<string, string> fieldPerms,
+        bool isMasterDataTable,
+        Func<string, string> toPhysCol,
+        StringBuilder whereBuilder,
+        List<SugarParameter> parameters)
+    {
+        if (filterParams.Count == 0)
+            return;
+
+        var hasSupplierCols = (fieldsByCode.ContainsKey("is_supplier") || (sysHeaderSet?.Contains("is_supplier") ?? false))
+            && (fieldsByCode.ContainsKey("is_customer") || (sysHeaderSet?.Contains("is_customer") ?? false));
+        var hasTypeCol = fieldsByCode.ContainsKey("type") || (sysHeaderSet?.Contains("type") ?? false);
+        var fpIdx = 0;
+
+        foreach (var (rawKey, rawVal) in filterParams)
+        {
+            var trimmedKey = rawKey.Trim();
+            if (trimmedKey.Equals("includeDisabled", StringComparison.OrdinalIgnoreCase)
+                || trimmedKey.Equals("include_disabled", StringComparison.OrdinalIgnoreCase)
+                || trimmedKey.Equals("activeOnly", StringComparison.OrdinalIgnoreCase)
+                || trimmedKey.Equals("active_only", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (rawVal.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+                continue;
+
+            var snakeKey = ToSnakeCase(trimmedKey);
+            if (snakeKey is "tenant_id" or "is_deleted")
+                throw new BizException($"不允许通过外部参数覆盖系统保留字段 '{rawKey}'");
+
+            if (snakeKey == "partner_type" || (snakeKey == "type" && hasSupplierCols && !hasTypeCol))
+            {
+                var pType = ExtractScalarString(rawVal)?.Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(pType))
+                    continue;
+
+                switch (pType)
+                {
+                    case "supplier":
+                    {
+                        var pName = $"@fp_{fpIdx++}";
+                        parameters.Add(new SugarParameter(pName, true));
+                        whereBuilder.Append($" AND \"is_supplier\" = {pName}");
+                        break;
+                    }
+                    case "customer":
+                    {
+                        var pName = $"@fp_{fpIdx++}";
+                        parameters.Add(new SugarParameter(pName, true));
+                        whereBuilder.Append($" AND \"is_customer\" = {pName}");
+                        break;
+                    }
+                    case "both":
+                    {
+                        var pName = $"@fp_{fpIdx++}";
+                        parameters.Add(new SugarParameter(pName, true));
+                        whereBuilder.Append($" AND (\"is_supplier\" = {pName} AND \"is_customer\" = {pName})");
+                        break;
+                    }
+                    default:
+                        throw new BizException($"不支持的往来类型过滤参数 '{pType}'");
+                }
+                continue;
+            }
+
+            string? matchedFieldCode = null;
+            if (fieldsByCode.ContainsKey(trimmedKey) || (sysHeaderSet?.Contains(trimmedKey) ?? false))
+                matchedFieldCode = trimmedKey;
+            else if (fieldsByCode.ContainsKey(snakeKey) || (sysHeaderSet?.Contains(snakeKey) ?? false))
+                matchedFieldCode = snakeKey;
+
+            if (matchedFieldCode is null)
+                throw new BizException($"引用页面 '{pageCode}' 不支持过滤参数 '{rawKey}'");
+
+            if (fieldsByCode.ContainsKey(matchedFieldCode)
+                && LowCodeRuntimeValidator.IsHidden(fieldPerms, $"header.{matchedFieldCode}"))
+            {
+                throw new BizException($"无权按隐藏字段 '{matchedFieldCode}' 过滤", 403, 403);
+            }
+
+            var physCol = QuoteIdent(toPhysCol(matchedFieldCode));
+
+            if (rawVal.ValueKind == JsonValueKind.Array)
+            {
+                var arrScalars = new List<object>();
+                foreach (var itemEl in rawVal.EnumerateArray())
+                {
+                    var scalarStr = ExtractScalarString(itemEl);
+                    if (!string.IsNullOrWhiteSpace(scalarStr))
+                    {
+                        arrScalars.Add(ConvertDynamicParamScalar(matchedFieldCode, fieldsByCode, isMasterDataTable, itemEl, scalarStr));
+                    }
+                }
+
+                if (arrScalars.Count == 0)
+                    continue;
+
+                var pNames = new List<string>(arrScalars.Count);
+                foreach (var val in arrScalars)
+                {
+                    var pName = $"@fp_{fpIdx++}";
+                    pNames.Add(pName);
+                    parameters.Add(new SugarParameter(pName, val));
+                }
+                whereBuilder.Append($" AND {physCol} IN ({string.Join(", ", pNames)})");
+                continue;
+            }
+
+            var scalarText = ExtractScalarString(rawVal);
+            if (string.IsNullOrWhiteSpace(scalarText))
+                continue;
+
+            var paramName = $"@fp_{fpIdx++}";
+            parameters.Add(new SugarParameter(paramName, ConvertDynamicParamScalar(matchedFieldCode, fieldsByCode, isMasterDataTable, rawVal, scalarText)));
+            whereBuilder.Append($" AND {physCol} = {paramName}");
+        }
+    }
+
+    private static object ConvertDynamicParamScalar(
+        string fieldCode,
+        IReadOnlyDictionary<string, FieldConfig> fieldsByCode,
+        bool isMasterDataTable,
+        JsonElement rawEl,
+        string scalarText)
+    {
+        if (isMasterDataTable
+            && (fieldCode.EndsWith("_id", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(fieldCode, "parent_id", StringComparison.OrdinalIgnoreCase))
+            && long.TryParse(scalarText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var fkId))
+        {
+            return fkId;
+        }
+
+        if (fieldsByCode.TryGetValue(fieldCode, out var field))
+        {
+            switch (field.DataType)
+            {
+                case "bool":
+                    if (rawEl.ValueKind == JsonValueKind.True) return true;
+                    if (rawEl.ValueKind == JsonValueKind.False) return false;
+                    if (scalarText.Equals("true", StringComparison.OrdinalIgnoreCase) || scalarText == "1") return true;
+                    if (scalarText.Equals("false", StringComparison.OrdinalIgnoreCase) || scalarText == "0") return false;
+                    break;
+                case "int" when int.TryParse(scalarText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var iVal):
+                    return iVal;
+                case "decimal" when decimal.TryParse(scalarText, NumberStyles.Number, CultureInfo.InvariantCulture, out var dVal):
+                    return dVal;
+            }
+        }
+
+        return ConvertFilterScalar(fieldCode, fieldsByCode, scalarText);
+    }
+
+    private static string? ExtractScalarString(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.String => el.GetString(),
+        JsonValueKind.Number => el.ToString(),
+        JsonValueKind.True => "true",
+        JsonValueKind.False => "false",
+        _ => null
+    };
+
+    private static string ToSnakeCase(string input)
+    {
+        if (string.IsNullOrEmpty(input))
+            return input;
+
+        var sb = new StringBuilder(input.Length + 4);
+        for (var i = 0; i < input.Length; i++)
+        {
+            var ch = input[i];
+            if (char.IsUpper(ch))
+            {
+                if (i > 0 && input[i - 1] != '_' && (char.IsLower(input[i - 1]) || char.IsDigit(input[i - 1])))
+                {
+                    sb.Append('_');
+                }
+                sb.Append(char.ToLowerInvariant(ch));
+            }
+            else
+            {
+                sb.Append(ch);
+            }
+        }
+        return sb.ToString();
     }
 
     private static object ConvertFilterScalar(
