@@ -3,6 +3,7 @@ using Admin.Framework.Persistence;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Ddl;
 using Admin.Server.Features.LowCode.Transitions;
+using Admin.Server.Features.MasterData;
 using Admin.Server.Features.Print;
 using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
@@ -67,6 +68,7 @@ public static class DatabaseSeeder
 
             await SeedDefaultDictsAsync(db, defaultTenant.Tenant.Id, cancellationToken);
             await SeedDefaultDictsAsync(db, demoTenant.Tenant.Id, cancellationToken);
+            await MasterDataPageSeeder.SeedAsync(db, cancellationToken);
         }
     }
 

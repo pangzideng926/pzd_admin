@@ -2,6 +2,7 @@ using Admin.Framework;
 using Admin.Framework.Logging;
 using Admin.Framework.Web;
 using Admin.Server.Features.LowCode;
+using Admin.Server.Features.MasterData;
 using Admin.Server.Features.Print;
 using Admin.Server.Features.System;
 using Admin.Server.Features.System.Auth;
@@ -29,6 +30,7 @@ builder.Services.AddLowCodeRuntimeServices();
 builder.Services.AddLowCodeSqlAndPrefsServices();
 builder.Services.AddFieldPermServices();
 builder.Services.AddPrintServices();
+builder.Services.AddMasterDataServices();
 
 var app = builder.Build();
 

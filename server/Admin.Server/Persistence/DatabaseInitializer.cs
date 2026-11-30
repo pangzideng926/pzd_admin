@@ -1,5 +1,6 @@
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.SystemBinding;
+using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.Print.Entities;
 using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Auth.Entities;
@@ -97,5 +98,7 @@ public static class DatabaseInitializer
                 "uq_print_request_tenant_request_id",
                 isUnique: true);
         }
+
+        MasterDataSchemaMigrator.InitializeTables(db);
     }
 }
