@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import {
@@ -35,10 +35,12 @@ import {
   buildEvalData,
   evaluateCondition,
   evaluateValidateRules,
-  type CustomAction,
+  normalizePageConfig,
   type Field,
   type FieldPermissionMode,
+  type PageAction,
   type PageConfig,
+  type RuleWarningAckItem,
 } from '@/shared/lowcode';
 import {
   lowcodeRuntimeApi,
@@ -49,20 +51,37 @@ import { DetailTableEditor } from './DetailTableEditor';
 import { FieldControl } from './FieldControl';
 import { RecordChangeLogDrawer } from './RecordChangeLogDrawer';
 import {
+  ActionButtonWithTooltip,
+  ActionInputDialog,
   AuditStatusDropdownButton,
-  CustomActionsDropdownButton,
   PrintDropdownButton,
+  WarningAckDialog,
 } from './RuntimeActionMenus';
-import { runtimeStep2Api } from './runtimeApi';
+import {
+  createRecordWithPipeline,
+  deleteRecordsWithPipeline,
+  executeSingleAction,
+  updateRecordWithPipeline,
+  type RuntimeActionExecuteRequest,
+  type SourceLinkInput,
+} from './runtimeApi';
 import {
   applyComputeRulesSafe,
   applySourceFill,
-  buildSubmitPayload,
+  buildOpenPagePrefill,
+  buildSubmitPayloadWithMeta,
+  evaluateActionGate,
   extractSubmitError,
   getDocStatusMeta,
   getHeaderFieldPermission,
+  getProgressMeta,
+  getRecordDocStatus,
+  getStatusFieldBadgeProps,
   isRecordAuditLocked,
+  mapValidationErrors,
   prepareRecordState,
+  resolveActionPromptSpec,
+  stripBlankDetailRows,
 } from './runtimeUtils';
 
 export interface RuntimeDetailViewProps {
@@ -75,6 +94,11 @@ export interface RuntimeDetailViewProps {
   recordId: string | null;
   fieldPermissions?: Record<string, FieldPermissionMode>;
   permissions?: string[];
+  initialData?: {
+    header?: Record<string, unknown>;
+    details?: Record<string, RuntimeRecord[]>;
+  };
+  sourceLink?: SourceLinkInput | null;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -107,23 +131,41 @@ function formatUpdatedAt(value: unknown): string {
   return parsed.isValid() ? parsed.format('YYYY-MM-DD HH:mm:ss') : String(value);
 }
 
-/** 运行时详情编辑视图（支持抽屉/标签页双模式、实时规则计算与校验、审核流转、自定义操作与打印） */
+type PendingWarningRetry =
+  | {
+      kind: 'save';
+      warnings: RuleWarningAckItem[];
+      acknowledged: string[];
+    }
+  | {
+      kind: 'action';
+      action: PageAction;
+      request: RuntimeActionExecuteRequest;
+      warnings: RuleWarningAckItem[];
+      acknowledged: string[];
+    };
+
+/** 运行时详情编辑视图（支持抽屉/标签页双模式、13步管线、§7.10 错误定位、warn二次确认、三道判断与 openPage 下推） */
 export function RuntimeDetailView({
   open,
   mode,
   code,
   pageName,
   pageId,
-  config,
+  config: rawConfig,
   recordId,
   fieldPermissions,
   permissions,
+  initialData,
+  sourceLink,
   onClose,
   onSaved,
 }: RuntimeDetailViewProps) {
   const queryClient = useQueryClient();
   const { hasPermission, isSuperAdmin } = useAuth();
   const isNew = !recordId;
+
+  const config = useMemo(() => normalizePageConfig(rawConfig), [rawConfig]);
 
   const canPerm = (perm: string): boolean =>
     isSuperAdmin ||
@@ -138,10 +180,44 @@ export function RuntimeDetailView({
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [changeLogOpen, setChangeLogOpen] = useState(false);
+
+  const [headerErrors, setHeaderErrors] = useState<Record<string, string>>({});
+  const [detailCellErrors, setDetailCellErrors] = useState<
+    Record<string, Record<string, string>>
+  >({});
   const [submitError, setSubmitError] = useState<{
-    message: string;
-    errors?: ValidationErrorItem[];
+    title: string;
+    errors: ValidationErrorItem[];
+    isClientValidate?: boolean;
   } | null>(null);
+
+  const [pendingWarningRetry, setPendingWarningRetry] =
+    useState<PendingWarningRetry | null>(null);
+  const [pendingConfirmAction, setPendingConfirmAction] =
+    useState<PageAction | null>(null);
+  const [pendingInputAction, setPendingInputAction] = useState<{
+    action: PageAction;
+    detailCode?: string;
+    lineId?: string;
+    requireLinePicker?: boolean;
+  } | null>(null);
+
+  const [openPageDrawer, setOpenPageDrawer] = useState<{
+    open: boolean;
+    code: string;
+    pageId?: string;
+    pageName: string;
+    config: PageConfig;
+    fieldPermissions?: Record<string, FieldPermissionMode>;
+    permissions?: string[];
+    initialData: {
+      header: Record<string, unknown>;
+      details: Record<string, RuntimeRecord[]>;
+    };
+    sourceLink: SourceLinkInput;
+  } | null>(null);
+
+  const lastRowIndexMapRef = useRef<Record<string, number[]>>({});
 
   const recordQuery = useQuery({
     queryKey: ['lowcode-runtime', 'record', code, recordId],
@@ -150,20 +226,43 @@ export function RuntimeDetailView({
     staleTime: 0,
   });
 
-  const sessionKey = `${code}:${recordId ?? 'new'}:${recordQuery.dataUpdatedAt}`;
+  const rawRecord = isNew ? undefined : recordQuery.data;
+  const docStatus = getRecordDocStatus(rawRecord);
+  const isAuditEnabled = config.basic.audit === 'confirmAudit';
+  const isAuditLocked = !isNew && isRecordAuditLocked(config, docStatus);
+
+  const sessionKey = `${code}:${recordId ?? 'new'}:${recordQuery.dataUpdatedAt}:${JSON.stringify(initialData ?? null)}`;
   const baseState = useMemo(() => {
-    const prepared = prepareRecordState(config, isNew ? null : recordQuery.data);
-    const computed = applyComputeRulesSafe(
+    const locked = !isNew && isRecordAuditLocked(config, getRecordDocStatus(recordQuery.data));
+    const prepared = prepareRecordState(
       config,
-      prepared.header,
-      prepared.details,
+      isNew ? null : recordQuery.data,
+      { readOnly: locked },
     );
+
+    let mergedHeader = prepared.header;
+    let mergedDetails = prepared.details;
+    if (isNew && initialData) {
+      if (initialData.header) {
+        mergedHeader = { ...mergedHeader, ...initialData.header };
+      }
+      if (initialData.details) {
+        mergedDetails = { ...mergedDetails };
+        for (const [dCode, dRows] of Object.entries(initialData.details)) {
+          if (Array.isArray(dRows) && dRows.length > 0) {
+            mergedDetails[dCode] = dRows.map((r) => ({ ...r }));
+          }
+        }
+      }
+    }
+
+    const computed = applyComputeRulesSafe(config, mergedHeader, mergedDetails);
     return {
       header: computed.header,
       details: computed.details,
       rowVersion: prepared.rowVersion,
     };
-  }, [config, isNew, recordQuery.data]);
+  }, [config, isNew, recordQuery.data, initialData]);
 
   const activeDraft = draft && draft.key === sessionKey ? draft : null;
   const headerValues = activeDraft ? activeDraft.header : baseState.header;
@@ -171,11 +270,17 @@ export function RuntimeDetailView({
   const rowVersion = baseState.rowVersion;
   const isDirty = activeDraft !== null;
 
-  const rawRecord = isNew ? undefined : recordQuery.data;
-  const docStatus = Number(rawRecord?.docStatus ?? 0);
-  const isAuditEnabled = config.basic.audit === 'confirmAudit';
-  const isAuditLocked = !isNew && isRecordAuditLocked(config, docStatus);
   const statusMeta = getDocStatusMeta(docStatus);
+  const isHeld = Boolean(rawRecord?.isHeld);
+  const holdReason =
+    rawRecord && typeof rawRecord.holdReason === 'string'
+      ? rawRecord.holdReason
+      : null;
+  const hasProgress =
+    rawRecord?.progress !== undefined ||
+    Boolean(config.basic.progress) ||
+    config.details.some((d) => d.kind === 'record');
+  const progressMeta = getProgressMeta(rawRecord?.progress ?? 0);
   const updatedByName =
     rawRecord && typeof rawRecord.updatedByName === 'string'
       ? rawRecord.updatedByName
@@ -187,101 +292,154 @@ export function RuntimeDetailView({
     [headerValues, detailsMap],
   );
 
+  const invalidateAllQueries = async () => {
+    await queryClient.invalidateQueries({
+      queryKey: ['lowcode-runtime', 'page', code],
+    });
+    await queryClient.invalidateQueries({
+      queryKey: ['lowcode-runtime', 'record', code],
+    });
+    await queryClient.invalidateQueries({
+      queryKey: ['lowcode-runtime', 'change-logs', code],
+    });
+  };
+
   const saveMutation = useMutation({
-    mutationFn: async () => {
-      const payload = buildSubmitPayload(
+    mutationFn: async (opts?: { acknowledgedWarnings?: string[] }) => {
+      const { payload, detailRowIndexMap } = buildSubmitPayloadWithMeta(
         config,
         headerValues,
         detailsMap,
         fieldPermissions,
         isNew,
         rowVersion,
+        {
+          acknowledgedWarnings: opts?.acknowledgedWarnings,
+          sourceLink,
+        },
       );
+      lastRowIndexMapRef.current = detailRowIndexMap;
       if (isNew) {
-        await lowcodeRuntimeApi.createRecord(code, payload);
+        await createRecordWithPipeline(code, payload);
       } else {
-        await lowcodeRuntimeApi.updateRecord(code, recordId!, payload);
+        await updateRecordWithPipeline(code, recordId!, payload);
       }
     },
     onSuccess: async () => {
       toast.success(isNew ? '新增成功' : '保存成功');
       setDraft(null);
+      setHeaderErrors({});
+      setDetailCellErrors({});
       setSubmitError(null);
-      await queryClient.invalidateQueries({
-        queryKey: ['lowcode-runtime', 'page', code],
-      });
-      await queryClient.invalidateQueries({
-        queryKey: ['lowcode-runtime', 'record', code],
-      });
-      await queryClient.invalidateQueries({
-        queryKey: ['lowcode-runtime', 'change-logs', code],
-      });
+      setPendingWarningRetry(null);
+      await invalidateAllQueries();
       onSaved();
     },
-    onError: (err) => {
-      setSubmitError(extractSubmitError(err));
+    onError: (err, vars) => {
+      const extracted = extractSubmitError(err);
+      if (
+        extracted.requireWarningAck &&
+        extracted.warnings &&
+        extracted.warnings.length > 0
+      ) {
+        setPendingWarningRetry({
+          kind: 'save',
+          warnings: extracted.warnings,
+          acknowledged: vars?.acknowledgedWarnings ?? [],
+        });
+        return;
+      }
+
+      if (
+        extracted.httpStatus === 400 ||
+        (extracted.errors && extracted.errors.length > 0)
+      ) {
+        const mapped = mapValidationErrors(
+          extracted.errors,
+          config,
+          lastRowIndexMapRef.current,
+        );
+        setHeaderErrors(mapped.headerErrors);
+        setDetailCellErrors(mapped.detailCellErrors);
+        if (mapped.unmappedErrors.length > 0) {
+          setSubmitError({
+            title: `有 ${mapped.unmappedErrors.length} 处需要修正`,
+            errors: mapped.unmappedErrors,
+          });
+        } else if (mapped.totalCount > 0) {
+          setSubmitError({
+            title: `有 ${mapped.totalCount} 处需要修正`,
+            errors: [],
+          });
+        } else {
+          setSubmitError({
+            title: extracted.message,
+            errors: [],
+          });
+        }
+        return;
+      }
+
+      setSubmitError({
+        title: extracted.message,
+        errors: [],
+      });
     },
   });
 
   const deleteMutation = useMutation({
     mutationFn: async () => {
       if (!recordId) return;
-      await lowcodeRuntimeApi.deleteRecords(code, [recordId]);
+      await deleteRecordsWithPipeline(code, [recordId]);
     },
     onSuccess: async () => {
       toast.success('删除成功');
       setDeleteConfirmOpen(false);
       setDraft(null);
+      setHeaderErrors({});
+      setDetailCellErrors({});
       setSubmitError(null);
-      await queryClient.invalidateQueries({
-        queryKey: ['lowcode-runtime', 'page', code],
-      });
-      await queryClient.invalidateQueries({
-        queryKey: ['lowcode-runtime', 'change-logs', code],
-      });
+      await invalidateAllQueries();
       onSaved();
     },
   });
 
-  const statusMutation = useMutation({
-    mutationFn: async ({ ids, to }: { ids: string[]; to: number }) => {
-      await runtimeStep2Api.changeStatus(code, ids, to);
-    },
-    onSuccess: async () => {
-      toast.success('状态流转成功');
-      setDraft(null);
-      await queryClient.invalidateQueries({
-        queryKey: ['lowcode-runtime', 'record', code, recordId],
-      });
-      await queryClient.invalidateQueries({
-        queryKey: ['lowcode-runtime', 'page', code],
-      });
-      await queryClient.invalidateQueries({
-        queryKey: ['lowcode-runtime', 'change-logs', code],
-      });
-    },
-  });
-
-  const actionMutation = useMutation({
+  const singleActionMutation = useMutation({
     mutationFn: async ({
       action,
-      ids,
+      request,
     }: {
-      action: CustomAction;
-      ids: string[];
+      action: PageAction;
+      request: RuntimeActionExecuteRequest;
     }) => {
-      await runtimeStep2Api.executeAction(code, action.code, ids);
+      if (!recordId) return null;
+      return executeSingleAction(code, recordId, action.code, request);
     },
     onSuccess: async (_data, vars) => {
       toast.success(`「${vars.action.label}」执行成功`);
-      await queryClient.invalidateQueries({
-        queryKey: ['lowcode-runtime', 'record', code, recordId],
-      });
-      await queryClient.invalidateQueries({
-        queryKey: ['lowcode-runtime', 'page', code],
-      });
-      await queryClient.invalidateQueries({
-        queryKey: ['lowcode-runtime', 'change-logs', code],
+      setPendingWarningRetry(null);
+      setDraft(null);
+      await invalidateAllQueries();
+    },
+    onError: (err, vars) => {
+      const extracted = extractSubmitError(err);
+      if (
+        extracted.requireWarningAck &&
+        extracted.warnings &&
+        extracted.warnings.length > 0
+      ) {
+        setPendingWarningRetry({
+          kind: 'action',
+          action: vars.action,
+          request: vars.request,
+          warnings: extracted.warnings,
+          acknowledged: vars.request.acknowledgedWarnings ?? [],
+        });
+        return;
+      }
+      setSubmitError({
+        title: extracted.message,
+        errors: extracted.errors ?? [],
       });
     },
   });
@@ -290,27 +448,56 @@ export function RuntimeDetailView({
     if (isAuditLocked) {
       return;
     }
+    const strippedDetails = stripBlankDetailRows(config, detailsMap);
     const violations = evaluateValidateRules(
       config,
       headerValues,
-      detailsMap,
+      strippedDetails,
       'save',
     );
-    if (violations.length > 0) {
+    const blockingViolations = violations.filter((v) => v.level !== 'warn');
+
+    if (blockingViolations.length > 0) {
+      const nextHeaderErrors: Record<string, string> = {};
+      const nextDetailErrors: Record<string, Record<string, string>> = {};
+      const listErrors: ValidationErrorItem[] = [];
+
+      for (const v of blockingViolations) {
+        if (typeof v.scope === 'string') {
+          if (v.field) {
+            nextHeaderErrors[v.field] = v.message;
+          }
+          listErrors.push({
+            field: v.field ?? '',
+            message: v.message,
+          });
+        } else {
+          const dCode = v.scope.detail;
+          if (v.field && v.rowIndex !== undefined) {
+            if (!nextDetailErrors[dCode]) nextDetailErrors[dCode] = {};
+            nextDetailErrors[dCode][`${v.rowIndex}.${v.field}`] = v.message;
+          }
+          listErrors.push({
+            field: `${dCode}${v.rowIndex !== undefined ? `[第${v.rowIndex + 1}行]` : ''}`,
+            message: v.message,
+          });
+        }
+      }
+
+      setHeaderErrors(nextHeaderErrors);
+      setDetailCellErrors(nextDetailErrors);
       setSubmitError({
-        message: '表单规则校验未通过',
-        errors: violations.map((v) => ({
-          field:
-            typeof v.scope === 'string'
-              ? ''
-              : `${v.scope.detail}${v.rowIndex !== undefined ? `[第${v.rowIndex + 1}行]` : ''}`,
-          message: v.message,
-        })),
+        title: '表单规则校验未通过',
+        errors: listErrors,
+        isClientValidate: true,
       });
       return;
     }
+
+    setHeaderErrors({});
+    setDetailCellErrors({});
     setSubmitError(null);
-    saveMutation.mutate();
+    saveMutation.mutate(undefined);
   };
 
   const handleRequestClose = () => {
@@ -319,8 +506,35 @@ export function RuntimeDetailView({
       return;
     }
     setDraft(null);
+    setHeaderErrors({});
+    setDetailCellErrors({});
     setSubmitError(null);
     onClose();
+  };
+
+  const clearRemainingSummaryIfEmpty = (
+    nextHeaderErrs: Record<string, string>,
+    nextDetailErrs: Record<string, Record<string, string>>,
+  ) => {
+    const remainingMapped =
+      Object.keys(nextHeaderErrs).length +
+      Object.values(nextDetailErrs).reduce(
+        (sum, m) => sum + Object.keys(m).length,
+        0,
+      );
+    setSubmitError((prev) => {
+      if (!prev || prev.isClientValidate) {
+        return prev;
+      }
+      const unmappedCount = prev.errors.length;
+      if (remainingMapped + unmappedCount === 0) {
+        return null;
+      }
+      if (unmappedCount === 0) {
+        return { title: `有 ${remainingMapped} 处需要修正`, errors: [] };
+      }
+      return prev;
+    });
   };
 
   const handleHeaderFieldChange = (
@@ -328,6 +542,13 @@ export function RuntimeDetailView({
     nextVal: unknown,
     matchedOption?: RuntimeOptionItem,
   ) => {
+    if (headerErrors[field.code]) {
+      const nextHeaderErrs = { ...headerErrors };
+      delete nextHeaderErrs[field.code];
+      setHeaderErrors(nextHeaderErrs);
+      clearRemainingSummaryIfEmpty(nextHeaderErrs, detailCellErrors);
+    }
+
     let nextHeader = { ...headerValues, [field.code]: nextVal };
     if (field.source && matchedOption) {
       nextHeader = applySourceFill(nextHeader, field.source, matchedOption);
@@ -338,6 +559,23 @@ export function RuntimeDetailView({
       header: computed.header,
       details: computed.details,
     });
+  };
+
+  const handleClearDetailCellError = (
+    detailCode: string,
+    rowIndex: number,
+    fieldCode: string,
+  ) => {
+    const cellKey = `${rowIndex}.${fieldCode}`;
+    const existing = detailCellErrors[detailCode];
+    if (!existing || !existing[cellKey]) {
+      return;
+    }
+    const nextDetailMap = { ...existing };
+    delete nextDetailMap[cellKey];
+    const nextAll = { ...detailCellErrors, [detailCode]: nextDetailMap };
+    setDetailCellErrors(nextAll);
+    clearRemainingSummaryIfEmpty(headerErrors, nextAll);
   };
 
   const handleDetailRowsChange = (
@@ -354,6 +592,66 @@ export function RuntimeDetailView({
       header: computed.header,
       details: computed.details,
     });
+  };
+
+  const handleOpenPageAction = async (action: PageAction) => {
+    if (!action.targetPage || !rawRecord) {
+      toast.warning('未配置目标页面或当前单据尚未保存');
+      return;
+    }
+    try {
+      const targetMeta = await queryClient.fetchQuery({
+        queryKey: ['lowcode-runtime', 'meta', action.targetPage],
+        queryFn: () => lowcodeRuntimeApi.getMeta(action.targetPage!),
+      });
+      const normalizedTargetConfig = normalizePageConfig(targetMeta.config);
+      const sourceRecordFull: RuntimeRecord = {
+        ...rawRecord,
+        ...headerValues,
+        ...detailsMap,
+        id: recordId ?? rawRecord.id,
+      };
+      const prefill = buildOpenPagePrefill(
+        action,
+        code,
+        sourceRecordFull,
+        normalizedTargetConfig,
+      );
+      setOpenPageDrawer({
+        open: true,
+        code: targetMeta.code,
+        pageId: targetMeta.pageId,
+        pageName: targetMeta.name || normalizedTargetConfig.basic.name || action.targetPage,
+        config: normalizedTargetConfig,
+        fieldPermissions: targetMeta.fieldPermissions,
+        permissions: targetMeta.permissions,
+        initialData: prefill.initialData,
+        sourceLink: prefill.sourceLink,
+      });
+    } catch {
+      // 错误由拦截器提示
+    }
+  };
+
+  const triggerSingleAction = (action: PageAction) => {
+    if (!recordId) return;
+    if (action.handler === 'openPage') {
+      void handleOpenPageAction(action);
+      return;
+    }
+    const promptSpec = resolveActionPromptSpec(action.handler, action.label);
+    if (promptSpec) {
+      setPendingInputAction({
+        action,
+        requireLinePicker: action.handler === 'builtin.revokeLine',
+      });
+      return;
+    }
+    if (action.confirmText && action.confirmText.trim()) {
+      setPendingConfirmAction(action);
+      return;
+    }
+    void singleActionMutation.mutateAsync({ action, request: {} });
   };
 
   const visibleHeaderFields = useMemo(
@@ -408,30 +706,143 @@ export function RuntimeDetailView({
       ? `查看${pageName}`
       : `编辑${pageName}`;
 
-  const detailToolbarActions = useMemo(
-    () =>
-      (config.actions?.custom ?? []).filter((a) =>
-        a.position.includes('detailToolbar'),
-      ),
-    [config.actions?.custom],
+  const sortedActions = useMemo(
+    () => [...config.actions].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0)),
+    [config.actions],
   );
-
-  const canDeleteRecord =
-    !isNew &&
-    !isAuditLocked &&
-    canPerm(`lc:${code}:delete`) &&
-    config.actions?.builtin?.delete !== false;
-  const canPrintRecord =
-    !isNew &&
-    canPerm(`lc:${code}:other`) &&
-    config.actions?.builtin?.print !== false;
-  const canAudit = canPerm(`lc:${code}:audit`);
-  const canUnaudit = canPerm(`lc:${code}:unaudit`);
 
   const currentRecordForMenus: RuntimeRecord[] = useMemo(() => {
     if (isNew || !recordId) return [];
-    return [{ ...headerValues, id: recordId, docStatus }];
-  }, [isNew, recordId, headerValues, docStatus]);
+    return [
+      {
+        ...rawRecord,
+        ...headerValues,
+        id: recordId,
+        docStatus,
+        isHeld,
+        holdReason,
+      },
+    ];
+  }, [isNew, recordId, rawRecord, headerValues, docStatus, isHeld, holdReason]);
+
+  const deleteActionCfg = useMemo(
+    () => sortedActions.find((a) => a.handler === 'builtin.delete'),
+    [sortedActions],
+  );
+  const printActionCfg = useMemo(
+    () => sortedActions.find((a) => a.handler === 'builtin.print'),
+    [sortedActions],
+  );
+  const confirmActionCfg = useMemo(
+    () => sortedActions.find((a) => a.handler === 'builtin.flow.confirm'),
+    [sortedActions],
+  );
+  const unconfirmActionCfg = useMemo(
+    () => sortedActions.find((a) => a.handler === 'builtin.flow.unconfirm'),
+    [sortedActions],
+  );
+  const auditActionCfg = useMemo(
+    () => sortedActions.find((a) => a.handler === 'builtin.flow.audit'),
+    [sortedActions],
+  );
+  const unauditActionCfg = useMemo(
+    () => sortedActions.find((a) => a.handler === 'builtin.flow.unaudit'),
+    [sortedActions],
+  );
+  const revokeLineActionCfg = useMemo(
+    () => sortedActions.find((a) => a.handler === 'builtin.revokeLine') ?? null,
+    [sortedActions],
+  );
+
+  const detailToolbarExtraActions = useMemo(
+    () =>
+      sortedActions.filter(
+        (a) =>
+          a.scope === 'detailToolbar' &&
+          a.handler !== 'builtin.print' &&
+          a.handler !== 'builtin.delete' &&
+          a.handler !== 'builtin.flow.confirm' &&
+          a.handler !== 'builtin.flow.unconfirm' &&
+          a.handler !== 'builtin.flow.audit' &&
+          a.handler !== 'builtin.flow.unaudit',
+      ),
+    [sortedActions],
+  );
+
+  const deleteGate = useMemo(
+    () =>
+      deleteActionCfg && !isNew
+        ? evaluateActionGate(
+            code,
+            deleteActionCfg,
+            canPerm,
+            currentRecordForMenus,
+            config,
+          )
+        : { visible: false, enabled: false },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [deleteActionCfg, isNew, code, permissions, currentRecordForMenus, config],
+  );
+
+  const printGate = useMemo(
+    () =>
+      printActionCfg && !isNew
+        ? evaluateActionGate(
+            code,
+            printActionCfg,
+            canPerm,
+            currentRecordForMenus,
+            config,
+          )
+        : { visible: false, enabled: false },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [printActionCfg, isNew, code, permissions, currentRecordForMenus, config],
+  );
+
+  const confirmGate = confirmActionCfg
+    ? evaluateActionGate(
+        code,
+        confirmActionCfg,
+        canPerm,
+        currentRecordForMenus,
+        config,
+      )
+    : { visible: false, enabled: false };
+  const unconfirmGate = unconfirmActionCfg
+    ? evaluateActionGate(
+        code,
+        unconfirmActionCfg,
+        canPerm,
+        currentRecordForMenus,
+        config,
+      )
+    : { visible: false, enabled: false };
+  const auditGate = auditActionCfg
+    ? evaluateActionGate(
+        code,
+        auditActionCfg,
+        canPerm,
+        currentRecordForMenus,
+        config,
+      )
+    : { visible: false, enabled: false };
+  const unauditGate = unauditActionCfg
+    ? evaluateActionGate(
+        code,
+        unauditActionCfg,
+        canPerm,
+        currentRecordForMenus,
+        config,
+      )
+    : { visible: false, enabled: false };
+
+  const flowActionForTo = (to: number): PageAction | undefined => {
+    if (to === 1 && docStatus === 0) return confirmActionCfg;
+    if (to === 0 && docStatus === 1) return unconfirmActionCfg;
+    if (to === 2 && docStatus === 1) return auditActionCfg;
+    if (to === 1 && docStatus === 2) return unauditActionCfg;
+    return undefined;
+  };
 
   const headerMetaCard = (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/20 px-4 py-2.5 text-xs">
@@ -439,9 +850,35 @@ export function RuntimeDetailView({
         <Badge variant={isNew ? 'info' : 'secondary'}>
           {isNew ? '新增' : '编辑'}
         </Badge>
-        {isAuditEnabled ? (
+        {isAuditEnabled || docStatus === 3 ? (
           <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
         ) : null}
+        {hasProgress && !isNew ? (
+          <Badge variant={progressMeta.variant}>{progressMeta.label}</Badge>
+        ) : null}
+        {isHeld ? (
+          <Badge
+            variant="destructive"
+            title={holdReason || '单据已挂起'}
+          >
+            已挂起{holdReason ? `：${holdReason}` : ''}
+          </Badge>
+        ) : null}
+        {(config.statusFields ?? []).map((sf) => {
+          const badgeProps = getStatusFieldBadgeProps(
+            sf,
+            rawRecord?.[sf.code] ?? headerValues[sf.code],
+          );
+          return (
+            <Badge
+              key={sf.code}
+              variant={badgeProps.variant}
+              style={badgeProps.style}
+            >
+              {sf.label}：{badgeProps.label}
+            </Badge>
+          );
+        })}
         {isAuditLocked ? (
           <Badge variant="outline" className="gap-1 text-amber-700">
             <Lock className="h-3 w-3" />
@@ -470,20 +907,21 @@ export function RuntimeDetailView({
 
   const renderToolbarButtons = (includeSave: boolean) => (
     <div className="flex flex-wrap items-center gap-2">
-      {canDeleteRecord ? (
-        <Button
+      {deleteGate.visible ? (
+        <ActionButtonWithTooltip
           type="button"
           variant="destructive"
           size="sm"
-          disabled={deleteMutation.isPending}
+          disabled={!deleteGate.enabled || deleteMutation.isPending}
+          disabledReason={deleteGate.disabledReason}
           onClick={() => setDeleteConfirmOpen(true)}
         >
           <Trash2 className="h-3.5 w-3.5" />
-          删除
-        </Button>
+          {deleteActionCfg?.label || '删除'}
+        </ActionButtonWithTooltip>
       ) : null}
 
-      {canPrintRecord ? (
+      {printGate.visible ? (
         <PrintDropdownButton
           code={code}
           pageName={pageName}
@@ -491,6 +929,8 @@ export function RuntimeDetailView({
           config={config}
           selectedIds={recordId ? [recordId] : []}
           size="sm"
+          disabled={!printGate.enabled}
+          disabledReason={printGate.disabledReason}
         />
       ) : null}
 
@@ -509,31 +949,53 @@ export function RuntimeDetailView({
       {!isNew && isAuditEnabled ? (
         <AuditStatusDropdownButton
           selectedRecords={currentRecordForMenus}
-          canConfirm={canAudit && config.actions?.builtin?.confirm !== false}
-          canUnconfirm={canUnaudit && config.actions?.builtin?.confirm !== false}
-          canAudit={canAudit && config.actions?.builtin?.audit !== false}
-          canUnaudit={canUnaudit && config.actions?.builtin?.audit !== false}
-          loading={statusMutation.isPending}
+          canConfirm={confirmGate.visible}
+          canUnconfirm={unconfirmGate.visible}
+          canAudit={auditGate.visible}
+          canUnaudit={unauditGate.visible}
+          loading={singleActionMutation.isPending}
           size="sm"
-          onChangeStatus={(ids, to) =>
-            statusMutation.mutateAsync({ ids, to })
-          }
+          onChangeStatus={async (_ids, to) => {
+            const act = flowActionForTo(to);
+            if (!act) return;
+            await singleActionMutation.mutateAsync({ action: act, request: {} });
+          }}
         />
       ) : null}
 
-      {!isNew && detailToolbarActions.length > 0 ? (
-        <CustomActionsDropdownButton
-          actions={detailToolbarActions}
-          selectedRecords={currentRecordForMenus}
-          canPerm={canPerm}
-          code={code}
-          loading={actionMutation.isPending}
-          size="sm"
-          onExecute={(action, ids) =>
-            actionMutation.mutateAsync({ action, ids })
-          }
-        />
-      ) : null}
+      {!isNew
+        ? detailToolbarExtraActions.map((act) => {
+            const gate = evaluateActionGate(
+              code,
+              act,
+              canPerm,
+              currentRecordForMenus,
+              config,
+            );
+            if (!gate.visible) {
+              return null;
+            }
+            const variant =
+              act.style === 'primary'
+                ? 'default'
+                : act.style === 'danger'
+                  ? 'destructive'
+                  : 'outline';
+            return (
+              <ActionButtonWithTooltip
+                key={act.code}
+                type="button"
+                variant={variant}
+                size="sm"
+                disabled={!gate.enabled || singleActionMutation.isPending}
+                disabledReason={gate.disabledReason}
+                onClick={() => triggerSingleAction(act)}
+              >
+                {act.label}
+              </ActionButtonWithTooltip>
+            );
+          })
+        : null}
 
       {includeSave ? (
         <Button
@@ -564,8 +1026,8 @@ export function RuntimeDetailView({
       {submitError ? (
         <Alert variant="destructive" className="relative pr-9">
           <AlertCircle className="h-4 w-4" />
-          <AlertTitle>{submitError.message}</AlertTitle>
-          {submitError.errors && submitError.errors.length > 0 ? (
+          <AlertTitle>{submitError.title}</AlertTitle>
+          {submitError.errors.length > 0 ? (
             <AlertDescription>
               <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs">
                 {submitError.errors.map((item, idx) => (
@@ -631,6 +1093,7 @@ export function RuntimeDetailView({
                         evalContextData,
                       );
                     const fieldId = `rt-field-${field.code}`;
+                    const fieldError = headerErrors[field.code];
                     return (
                       <div
                         key={field.code}
@@ -649,6 +1112,7 @@ export function RuntimeDetailView({
                         <FieldControl
                           id={fieldId}
                           field={field}
+                          invalid={Boolean(fieldError)}
                           isNew={isNew}
                           readOnly={fieldReadOnly}
                           formValues={headerValues}
@@ -657,6 +1121,11 @@ export function RuntimeDetailView({
                             handleHeaderFieldChange(field, val, opt)
                           }
                         />
+                        {fieldError ? (
+                          <p role="alert" className="text-xs text-destructive">
+                            {fieldError}
+                          </p>
+                        ) : null}
                         {field.help ? (
                           <p className="text-[11px] text-muted-foreground">
                             {field.help}
@@ -708,6 +1177,26 @@ export function RuntimeDetailView({
                         detailsMap={detailsMap}
                         fieldPermissions={fieldPermissions}
                         readOnly={isAuditLocked}
+                        cellErrors={detailCellErrors[detail.code]}
+                        onClearCellError={(rowIdx, fieldCode) =>
+                          handleClearDetailCellError(
+                            detail.code,
+                            rowIdx,
+                            fieldCode,
+                          )
+                        }
+                        revokeLineAction={!isNew ? revokeLineActionCfg : null}
+                        pageCode={code}
+                        canPerm={canPerm}
+                        onRevokeLine={(detailCode, lineId) => {
+                          if (!revokeLineActionCfg) return;
+                          setPendingInputAction({
+                            action: revokeLineActionCfg,
+                            detailCode,
+                            lineId,
+                            requireLinePicker: false,
+                          });
+                        }}
                         onChange={(nextRows) =>
                           handleDetailRowsChange(detail.code, nextRows)
                         }
@@ -736,6 +1225,8 @@ export function RuntimeDetailView({
         onConfirm={() => {
           setDiscardConfirmOpen(false);
           setDraft(null);
+          setHeaderErrors({});
+          setDetailCellErrors({});
           setSubmitError(null);
           onClose();
         }}
@@ -754,6 +1245,109 @@ export function RuntimeDetailView({
           await deleteMutation.mutateAsync();
         }}
       />
+
+      <ConfirmDialog
+        open={Boolean(pendingConfirmAction)}
+        onOpenChange={(next) => {
+          if (!next) setPendingConfirmAction(null);
+        }}
+        title={pendingConfirmAction?.label ?? '确认执行操作'}
+        description={
+          pendingConfirmAction?.confirmText ?? '确认执行该业务操作吗？'
+        }
+        confirmText="确认执行"
+        cancelText="取消"
+        variant="default"
+        loading={singleActionMutation.isPending}
+        onConfirm={async () => {
+          if (!pendingConfirmAction) return;
+          const act = pendingConfirmAction;
+          setPendingConfirmAction(null);
+          await singleActionMutation.mutateAsync({ action: act, request: {} });
+        }}
+      />
+
+      <ActionInputDialog
+        open={Boolean(pendingInputAction)}
+        onOpenChange={(next) => {
+          if (!next) setPendingInputAction(null);
+        }}
+        spec={
+          pendingInputAction
+            ? resolveActionPromptSpec(
+                pendingInputAction.action.handler,
+                pendingInputAction.action.label,
+              )
+            : null
+        }
+        loading={singleActionMutation.isPending}
+        requireLinePicker={Boolean(pendingInputAction?.requireLinePicker)}
+        details={config.details}
+        detailsMap={detailsMap}
+        initialDetailCode={pendingInputAction?.detailCode}
+        initialLineId={pendingInputAction?.lineId}
+        onSubmit={async (payload) => {
+          if (!pendingInputAction) return;
+          const target = pendingInputAction;
+          setPendingInputAction(null);
+          await singleActionMutation.mutateAsync({
+            action: target.action,
+            request: payload,
+          });
+        }}
+      />
+
+      <WarningAckDialog
+        open={Boolean(pendingWarningRetry)}
+        onOpenChange={(next) => {
+          if (!next) setPendingWarningRetry(null);
+        }}
+        warnings={pendingWarningRetry?.warnings ?? []}
+        loading={saveMutation.isPending || singleActionMutation.isPending}
+        onConfirm={async () => {
+          if (!pendingWarningRetry) return;
+          const retry = pendingWarningRetry;
+          setPendingWarningRetry(null);
+          const mergedAck = Array.from(
+            new Set([
+              ...retry.acknowledged,
+              ...retry.warnings.map((w) => w.ruleId),
+            ]),
+          );
+          if (retry.kind === 'save') {
+            await saveMutation.mutateAsync({ acknowledgedWarnings: mergedAck });
+          } else {
+            await singleActionMutation.mutateAsync({
+              action: retry.action,
+              request: {
+                ...retry.request,
+                acknowledgedWarnings: mergedAck,
+              },
+            });
+          }
+        }}
+      />
+
+      {openPageDrawer ? (
+        <RuntimeDetailView
+          open={openPageDrawer.open}
+          mode="drawer"
+          code={openPageDrawer.code}
+          pageId={openPageDrawer.pageId}
+          pageName={openPageDrawer.pageName}
+          config={openPageDrawer.config}
+          recordId={null}
+          fieldPermissions={openPageDrawer.fieldPermissions}
+          permissions={openPageDrawer.permissions}
+          initialData={openPageDrawer.initialData}
+          sourceLink={openPageDrawer.sourceLink}
+          onClose={() => setOpenPageDrawer(null)}
+          onSaved={() => {
+            setOpenPageDrawer(null);
+            void invalidateAllQueries();
+          }}
+        />
+      ) : null}
 
       <RecordChangeLogDrawer
         open={changeLogOpen}

@@ -61,6 +61,12 @@ vi.mock('./runtimeApi', () => ({
     exportExcel: mocks.exportExcel,
     getPrintData: mocks.getPrintData,
   },
+  createIdempotencyKey: () => 'test-idem-key',
+  createRecordWithPipeline: mocks.createRecord,
+  updateRecordWithPipeline: mocks.updateRecord,
+  deleteRecordsWithPipeline: mocks.deleteRecords,
+  executeSingleAction: vi.fn().mockResolvedValue(null),
+  executeBatchAction: mocks.executeAction,
   schemesApi: {
     list: mocks.schemesList,
     create: vi.fn(),

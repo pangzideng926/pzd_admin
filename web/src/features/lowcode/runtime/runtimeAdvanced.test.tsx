@@ -62,6 +62,12 @@ vi.mock('./runtimeApi', () => ({
     exportExcel: mocks.exportExcel,
     getPrintData: mocks.getPrintData,
   },
+  createIdempotencyKey: () => 'test-idem-key',
+  createRecordWithPipeline: mocks.createRecord,
+  updateRecordWithPipeline: mocks.updateRecord,
+  deleteRecordsWithPipeline: mocks.deleteRecords,
+  executeSingleAction: mocks.executeAction,
+  executeBatchAction: mocks.executeAction,
   schemesApi: {
     list: mocks.schemesList,
     create: mocks.schemesCreate,
@@ -275,35 +281,42 @@ function buildAdvancedConfig(overrides?: Partial<PageConfig>): PageConfig {
         ],
       },
     ],
-    actions: {
-      builtin: {
-        add: true,
-        edit: true,
-        delete: true,
-        export: true,
-        print: true,
-        confirm: true,
-        audit: true,
+    actions: [
+      { code: 'new', label: '新增', sort: 1, scope: 'toolbar', handler: 'builtin.new', permission: 'create', enabled: true },
+      { code: 'edit', label: '编辑', sort: 2, scope: 'row', handler: 'builtin.edit', permission: 'update', enabled: true },
+      { code: 'view', label: '查看', sort: 3, scope: 'row', handler: 'builtin.view', permission: 'select', enabled: true },
+      { code: 'delete', label: '删除', sort: 4, scope: 'batch', handler: 'builtin.delete', permission: 'delete', enabled: true, blockedWhenHeld: true },
+      { code: 'import', label: '导入', sort: 5, scope: 'toolbar', handler: 'builtin.import', permission: 'import', enabled: true },
+      { code: 'export', label: '导出', sort: 6, scope: 'toolbar', handler: 'builtin.export', permission: 'export', enabled: true },
+      { code: 'print', label: '打印', sort: 7, scope: 'detailToolbar', handler: 'builtin.print', permission: 'other', enabled: true },
+      { code: 'confirm', label: '确认', sort: 8, scope: 'batch', handler: 'builtin.flow.confirm', permission: 'audit', enabled: true, blockedWhenHeld: true },
+      { code: 'unconfirm', label: '取消确认', sort: 9, scope: 'batch', handler: 'builtin.flow.unconfirm', permission: 'unaudit', enabled: true, blockedWhenHeld: true },
+      { code: 'audit', label: '审核', sort: 10, scope: 'batch', handler: 'builtin.flow.audit', permission: 'audit', enabled: true, blockedWhenHeld: true },
+      { code: 'unaudit', label: '反审核', sort: 11, scope: 'batch', handler: 'builtin.flow.unaudit', permission: 'unaudit', enabled: true, blockedWhenHeld: true },
+      {
+        code: 'sync_erp',
+        label: '同步ERP',
+        sort: 12,
+        scope: 'batch',
+        handler: 'plugin.sync_erp',
+        permission: 'other',
+        standalone: false,
+        enabled: true,
+        confirmText: '确认将所选单据同步到 ERP 吗？',
+        visibleWhen: { '==': [{ var: 'docStatus' }, 2] },
       },
-      custom: [
-        {
-          code: 'sync_erp',
-          label: '同步ERP',
-          position: ['listToolbar', 'detailToolbar'],
-          confirmText: '确认将所选单据同步到 ERP 吗？',
-          visibleWhen: { '==': [{ var: 'docStatus' }, 2] },
-          multiple: false,
-          standalone: false,
-        },
-        {
-          code: 'close_order',
-          label: '关单',
-          position: ['row'],
-          visibleWhen: { '==': [{ var: 'docStatus' }, 2] },
-          standalone: true,
-        },
-      ],
-    },
+      {
+        code: 'close_order',
+        label: '关单',
+        sort: 13,
+        scope: 'row',
+        handler: 'plugin.close_order',
+        permission: 'other',
+        standalone: true,
+        enabled: true,
+        visibleWhen: { '==': [{ var: 'docStatus' }, 2] },
+      },
+    ],
     prints: [
       { templateCode: 'tpl_sales_default', isDefault: true },
       { templateCode: 'tpl_sales_compact', isDefault: false },
@@ -672,7 +685,11 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
     await user.click(screen.getByRole('button', { name: /确认\/审核/ }));
     await user.click(await screen.findByRole('menuitem', { name: '确认' }));
     await waitFor(() => {
-      expect(mocks.changeStatus).toHaveBeenCalledWith('sales_order', ['so-1'], 1);
+      expect(mocks.executeAction).toHaveBeenCalledWith(
+        'sales_order',
+        'confirm',
+        { ids: ['so-1'] },
+      );
     });
 
     // 取消 SO-001，选中 SO-002（已审核）验证工具栏业务操作（visibleWhen + confirmText）
@@ -690,7 +707,7 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
       expect(mocks.executeAction).toHaveBeenCalledWith(
         'sales_order',
         'sync_erp',
-        ['so-2'],
+        { ids: ['so-2'] },
       );
     });
 

@@ -37,6 +37,7 @@ export interface FieldControlProps {
   readOnly?: boolean;
   isNew?: boolean;
   compact?: boolean;
+  invalid?: boolean;
   id?: string;
   ariaLabel?: string;
   /** 当前表单值上下文（用于 SQL 数据源动态参数解析） */
@@ -547,13 +548,18 @@ export function FieldControl(props: FieldControlProps) {
     readOnly = false,
     isNew = false,
     compact = false,
+    invalid = false,
     id,
     ariaLabel,
     onChange,
     onKeyDown,
   } = props;
 
-  const commonClass = compact ? 'h-8 text-xs' : undefined;
+  const invalidClass = invalid
+    ? 'border-destructive focus-visible:border-destructive focus-visible:ring-destructive/20'
+    : undefined;
+  const commonClass = cn(compact ? 'h-8 text-xs' : undefined, invalidClass);
+  const ariaInvalid = invalid ? true : undefined;
 
   switch (field.control) {
     case 'serial':
@@ -561,6 +567,7 @@ export function FieldControl(props: FieldControlProps) {
         <Input
           id={id}
           aria-label={ariaLabel ?? field.label}
+          aria-invalid={ariaInvalid}
           readOnly
           disabled
           value={
@@ -579,6 +586,7 @@ export function FieldControl(props: FieldControlProps) {
         <Input
           id={id}
           aria-label={ariaLabel ?? field.label}
+          aria-invalid={ariaInvalid}
           readOnly
           disabled
           value={
@@ -598,11 +606,12 @@ export function FieldControl(props: FieldControlProps) {
         <Textarea
           id={id}
           aria-label={ariaLabel ?? field.label}
+          aria-invalid={ariaInvalid}
           rows={compact ? 1 : 3}
           disabled={readOnly}
           placeholder={`请输入${field.label}`}
           value={value !== undefined && value !== null ? String(value) : ''}
-          className={compact ? 'min-h-8 py-1 text-xs' : undefined}
+          className={cn(compact ? 'min-h-8 py-1 text-xs' : undefined, invalidClass)}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
         />
@@ -615,6 +624,7 @@ export function FieldControl(props: FieldControlProps) {
           type="number"
           step="1"
           aria-label={ariaLabel ?? field.label}
+          aria-invalid={ariaInvalid}
           disabled={readOnly}
           placeholder={`请输入${field.label}`}
           value={value !== undefined && value !== null ? String(value) : ''}
@@ -638,6 +648,7 @@ export function FieldControl(props: FieldControlProps) {
           type="number"
           step={step}
           aria-label={ariaLabel ?? field.label}
+          aria-invalid={ariaInvalid}
           disabled={readOnly}
           placeholder={`请输入${field.label}`}
           value={value !== undefined && value !== null ? String(value) : ''}
@@ -656,6 +667,7 @@ export function FieldControl(props: FieldControlProps) {
           id={id}
           type="date"
           aria-label={ariaLabel ?? field.label}
+          aria-invalid={ariaInvalid}
           disabled={readOnly}
           value={value !== undefined && value !== null ? String(value) : ''}
           className={commonClass}
@@ -670,6 +682,7 @@ export function FieldControl(props: FieldControlProps) {
           id={id}
           type="datetime-local"
           aria-label={ariaLabel ?? field.label}
+          aria-invalid={ariaInvalid}
           disabled={readOnly}
           value={value !== undefined && value !== null ? String(value) : ''}
           className={commonClass}
@@ -680,10 +693,11 @@ export function FieldControl(props: FieldControlProps) {
 
     case 'switch':
       return (
-        <div className="flex h-8 items-center">
+        <div className={cn('flex h-8 items-center', invalid && 'rounded-md ring-1 ring-destructive/80 px-1')}>
           <Switch
             id={id}
             aria-label={ariaLabel ?? field.label}
+            aria-invalid={ariaInvalid}
             disabled={readOnly}
             checked={Boolean(value)}
             onCheckedChange={(checked) => onChange(checked)}
@@ -694,16 +708,44 @@ export function FieldControl(props: FieldControlProps) {
 
     case 'select':
     case 'radio':
-      return <SelectOrRadioControl {...props} />;
+      return (
+        <div
+          aria-invalid={ariaInvalid}
+          className={invalid ? 'rounded-md ring-1 ring-destructive/80' : undefined}
+        >
+          <SelectOrRadioControl {...props} />
+        </div>
+      );
 
     case 'multiSelect':
-      return <MultiSelectControl {...props} />;
+      return (
+        <div
+          aria-invalid={ariaInvalid}
+          className={invalid ? 'rounded-md ring-1 ring-destructive/80' : undefined}
+        >
+          <MultiSelectControl {...props} />
+        </div>
+      );
 
     case 'lookup':
-      return <LookupControl {...props} />;
+      return (
+        <div
+          aria-invalid={ariaInvalid}
+          className={invalid ? 'rounded-md ring-1 ring-destructive/80' : undefined}
+        >
+          <LookupControl {...props} />
+        </div>
+      );
 
     case 'attachment':
-      return <AttachmentControl {...props} />;
+      return (
+        <div
+          aria-invalid={ariaInvalid}
+          className={invalid ? 'rounded-md ring-1 ring-destructive/80 p-1' : undefined}
+        >
+          <AttachmentControl {...props} />
+        </div>
+      );
 
     case 'input':
     default:
@@ -711,6 +753,7 @@ export function FieldControl(props: FieldControlProps) {
         <Input
           id={id}
           aria-label={ariaLabel ?? field.label}
+          aria-invalid={ariaInvalid}
           disabled={readOnly}
           maxLength={field.length}
           placeholder={`请输入${field.label}`}
