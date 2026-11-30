@@ -7,6 +7,7 @@ using Admin.Framework.DataScope;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Config;
+using Admin.Server.Features.LowCode.Datasources;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
 using Admin.Server.Features.System.Orgs.Entities;
@@ -17,7 +18,7 @@ using SqlSugar;
 namespace Admin.Server.Features.LowCode.Runtime;
 
 /// <summary>
-/// 低代码运行时数据源选项查询服务接口（支持 dict / options / page / entity）。
+/// 低代码运行时数据源选项查询服务接口（支持 dict / options / page / entity / sql）。
 /// </summary>
 public interface ILowCodeOptionsService
 {
@@ -34,7 +35,8 @@ public sealed class LowCodeOptionsService(
     ICurrentUser currentUser,
     ICurrentTenant currentTenant,
     IDataScopeContext dataScopeContext,
-    IFieldPermissionProvider fieldPermissionProvider) : ILowCodeOptionsService
+    IFieldPermissionProvider fieldPermissionProvider,
+    ISqlDatasourceExecutor? sqlExecutor = null) : ILowCodeOptionsService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
@@ -56,7 +58,7 @@ public sealed class LowCodeOptionsService(
             "options" => QueryStaticOptions(request),
             "page" => await QueryPageOptionsAsync(request, ct),
             "entity" => await QueryEntityOptionsAsync(request, ct),
-            "sql" => throw new BizException("SQL 数据源暂未在此接口启用"),
+            "sql" => await QuerySqlOptionsAsync(request, ct),
             _ => throw new BizException($"不支持的数据源类型 '{sourceType}'")
         };
     }
@@ -476,6 +478,80 @@ public sealed class LowCodeOptionsService(
         {
             whereBuilder.Append($" AND ({string.Join(" OR ", orClauses)})");
         }
+    }
+
+    private async Task<RuntimeOptionsResponse> QuerySqlOptionsAsync(
+        RuntimeOptionsQueryRequest request,
+        CancellationToken ct)
+    {
+        if (sqlExecutor is null)
+            throw new BizException("SQL 数据源执行器未注册");
+
+        var datasourceCode = request.Source.DatasourceCode?.Trim();
+        if (string.IsNullOrEmpty(datasourceCode))
+            throw new BizException("SQL 数据源必须指定 datasourceCode");
+
+        var datasource = await db.Queryable<LcDatasource>()
+            .Where(d => d.Code == datasourceCode)
+            .FirstAsync(ct)
+            ?? throw new BizException($"SQL 数据源 '{datasourceCode}' 不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+        var declaredParams = SqlDatasourceExecutor.ParseDeclaredParams(datasource.ParamsJson);
+        var declaredSet = new HashSet<string>(declaredParams, StringComparer.Ordinal);
+        var customParams = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+        // 先读取 source.params，再读取 request.Params；任何系统参数或未声明参数均直接拒绝
+        if (request.Source.Params is { ValueKind: JsonValueKind.Object } sourceParamsEl)
+        {
+            foreach (var prop in sourceParamsEl.EnumerateObject())
+            {
+                ValidateAndAddSqlParam(prop.Name, prop.Value, datasourceCode, declaredSet, customParams);
+            }
+        }
+        else if (request.Source.Params is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) })
+        {
+            throw new BizException("数据源 source.params 必须是 JSON 对象");
+        }
+
+        if (request.Params is not null)
+        {
+            foreach (var (key, val) in request.Params)
+            {
+                ValidateAndAddSqlParam(key, val, datasourceCode, declaredSet, customParams);
+            }
+        }
+
+        var valueFilters = ExtractStringValues(request.Values);
+        var result = await sqlExecutor.ExecuteAsync(
+            datasource,
+            customParams,
+            request.Keyword,
+            request.Page,
+            request.PageSize,
+            valueFilters,
+            ct);
+
+        return new RuntimeOptionsResponse
+        {
+            Items = result.Items,
+            Total = result.Total
+        };
+    }
+
+    private static void ValidateAndAddSqlParam(
+        string key,
+        JsonElement value,
+        string datasourceCode,
+        HashSet<string> declaredSet,
+        Dictionary<string, object?> customParams)
+    {
+        if (SqlDatasourceValidator.IsSystemParameter(key))
+            throw new BizException($"不允许通过外部参数覆盖系统保留参数 '{key}'");
+
+        if (!declaredSet.Contains(key))
+            throw new BizException($"参数 '{key}' 未在 SQL 数据源 '{datasourceCode}' 中声明");
+
+        customParams[key] = SqlDatasourceExecutor.ExtractScalarParamValue(key, value);
     }
 
     private static string ResolveTargetPhysicalColumn(

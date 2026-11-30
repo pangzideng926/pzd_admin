@@ -123,6 +123,51 @@ public sealed class RuntimeOptionsQueryRequest
 
     /// <summary>按已选值回显过滤的值集合。</summary>
     public List<JsonElement>? Values { get; set; }
+
+    /// <summary>SQL 数据源动态参数值映射（不得包含系统保留参数）。</summary>
+    public Dictionary<string, JsonElement>? Params { get; set; }
+}
+
+/// <summary>
+/// 运行时列表导出 CSV 请求。
+/// </summary>
+public sealed class RuntimeExportRequest
+{
+    /// <summary>快速关键字搜索内容。</summary>
+    public string? Keyword { get; set; }
+
+    /// <summary>结构化查询条件列表（按“且”组合）。</summary>
+    public List<RuntimeQueryCondition>? Conditions { get; set; }
+
+    /// <summary>排序字段编码。</summary>
+    public string? SortBy { get; set; }
+
+    /// <summary>是否降序排序。</summary>
+    public bool? SortDesc { get; set; }
+
+    /// <summary>可选指定导出的记录 ID 列表。</summary>
+    public List<long>? Ids { get; set; }
+}
+
+/// <summary>
+/// 运行时批量打印数据组装请求。
+/// </summary>
+public sealed class RuntimePrintDataRequest
+{
+    /// <summary>待打印的单据主键 ID 列表。</summary>
+    public List<long> Ids { get; set; } = [];
+}
+
+/// <summary>
+/// 运行时列表汇总查询请求（沿用列表筛选条件）。
+/// </summary>
+public sealed class RuntimeSummaryRequest
+{
+    /// <summary>快速关键字搜索内容。</summary>
+    public string? Keyword { get; set; }
+
+    /// <summary>结构化查询条件列表（按“且”组合）。</summary>
+    public List<RuntimeQueryCondition>? Conditions { get; set; }
 }
 
 /// <summary>

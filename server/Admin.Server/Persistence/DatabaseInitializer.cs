@@ -45,6 +45,9 @@ public static class DatabaseInitializer
             typeof(LcTable),
             typeof(LcColumn),
             typeof(LcSerialSeq),
+            typeof(LcDatasource),
+            typeof(LcUserScheme),
+            typeof(LcUserColumns),
             typeof(PrintTemplate));
     }
 }
