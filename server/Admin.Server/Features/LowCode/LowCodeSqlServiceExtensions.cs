@@ -19,6 +19,7 @@ public static class LowCodeSqlServiceExtensions
         services.TryAddScoped<LowCodeSummaryCalculator>();
         services.TryAddScoped<ILowCodeSummaryService>(sp => sp.GetRequiredService<LowCodeSummaryCalculator>());
         services.TryAddScoped<ILowCodeExportPrintService, LowCodeExportPrintService>();
+        services.TryAddScoped<ILowCodeImportService, LowCodeImportService>();
 
         return services;
     }

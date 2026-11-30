@@ -11,7 +11,7 @@ namespace Admin.Server.Features.LowCode.Runtime;
 [Route("api/v1/lc")]
 public sealed class LowCodeExportPrintController(ILowCodeExportPrintService exportPrintService) : ControllerBase
 {
-    /// <summary>导出可见列数据为 UTF-8 BOM CSV 文件。</summary>
+    /// <summary>导出可见列数据（默认 UTF-8 BOM CSV，format=xlsx 时导出 Excel）。</summary>
     [HttpPost("{code}/export")]
     [OpLog("导出单据", "低代码运行时")]
     public async Task<IActionResult> Export(
@@ -19,8 +19,11 @@ public sealed class LowCodeExportPrintController(ILowCodeExportPrintService expo
         [FromBody] RuntimeExportRequest? request,
         CancellationToken ct)
     {
-        var (content, fileName) = await exportPrintService.ExportCsvAsync(code, request ?? new RuntimeExportRequest(), ct);
-        return File(content, "text/csv; charset=utf-8", fileName);
+        var (content, fileName, contentType) = await exportPrintService.ExportAsync(
+            code,
+            request ?? new RuntimeExportRequest(),
+            ct);
+        return File(content, contentType, fileName);
     }
 
     /// <summary>批量组装单据打印数据（主表平铺 + 明细数组，自动剔除 Hidden 字段）。</summary>

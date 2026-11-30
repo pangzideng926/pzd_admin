@@ -504,6 +504,7 @@ public sealed class PagePublishService(
             Add = true,
             Edit = true,
             Delete = true,
+            Import = true,
             Export = true,
             Print = true,
             Confirm = auditEnabled,
@@ -513,6 +514,7 @@ public sealed class PagePublishService(
         if (builtin.Add) result.Add(("新增", $"lc:{pageCode}:add", sort++));
         if (builtin.Edit) result.Add(("编辑", $"lc:{pageCode}:edit", sort++));
         if (builtin.Delete) result.Add(("删除", $"lc:{pageCode}:delete", sort++));
+        if (builtin.Import) result.Add(("导入", $"lc:{pageCode}:import", sort++));
         if (builtin.Export) result.Add(("导出", $"lc:{pageCode}:export", sort++));
         if (builtin.Print) result.Add(("打印", $"lc:{pageCode}:print", sort++));
         if (auditEnabled && builtin.Confirm) result.Add(("确认", $"lc:{pageCode}:confirm", sort++));

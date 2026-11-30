@@ -8,16 +8,23 @@ using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.System.Dicts.Entities;
+using MiniExcelLibs;
 using SqlSugar;
 
 namespace Admin.Server.Features.LowCode.Runtime;
 
 /// <summary>
-/// 低代码运行时导出 CSV、打印数据组装与列表汇总服务接口。
+/// 低代码运行时导出（CSV / Excel）、打印数据组装与列表汇总服务接口。
 /// </summary>
 public interface ILowCodeExportPrintService
 {
     Task<(byte[] Content, string FileName)> ExportCsvAsync(
+        string code,
+        RuntimeExportRequest request,
+        CancellationToken ct = default);
+
+    Task<(byte[] Content, string FileName, string ContentType)> ExportAsync(
         string code,
         RuntimeExportRequest request,
         CancellationToken ct = default);
@@ -65,6 +72,33 @@ public sealed class LowCodeExportPrintService(
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        var (content, fileName, _) = await ExportCoreAsync(code, request, isExcel: false, ct);
+        return (content, fileName);
+    }
+
+    public async Task<(byte[] Content, string FileName, string ContentType)> ExportAsync(
+        string code,
+        RuntimeExportRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var format = request.Format?.Trim();
+        var isExcel = format?.ToLowerInvariant() switch
+        {
+            null or "" or "csv" => false,
+            "xlsx" => true,
+            _ => throw new BizException($"不支持的导出格式 '{request.Format}'，仅支持 csv 或 xlsx")
+        };
+
+        return await ExportCoreAsync(code, request, isExcel, ct);
+    }
+
+    private async Task<(byte[] Content, string FileName, string ContentType)> ExportCoreAsync(
+        string code,
+        RuntimeExportRequest request,
+        bool isExcel,
+        CancellationToken ct)
+    {
         var (userId, tenantId) = RequireAuthenticatedContext();
         await EnsurePermissionAsync(code, "export", userId, tenantId, ct);
 
@@ -76,60 +110,89 @@ public sealed class LowCodeExportPrintService(
         var visibleFields = headerFields
             .Where(f => !LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"header.{f.Code}"))
             .ToList();
+        var hasAudit = isExcel && IsAuditEnabled(config);
 
         var parameters = new List<SugarParameter>();
         var whereBuilder = BuildBaseWhereClause(tenantId, userId, parameters);
+        var skipQuery = false;
 
         if (request.Ids is { Count: > 0 })
         {
             var distinctIds = request.Ids.Where(id => id > 0).Distinct().ToList();
             if (distinctIds.Count == 0)
             {
-                return (BuildCsvBytes(visibleFields, []), BuildExportFileName(page.Code));
+                skipQuery = true;
             }
-
-            var idPlaceholders = new List<string>(distinctIds.Count);
-            for (var i = 0; i < distinctIds.Count; i++)
+            else
             {
-                var pName = $"@exp_id_{i}";
-                idPlaceholders.Add(pName);
-                parameters.Add(new SugarParameter(pName, distinctIds[i]));
+                var idPlaceholders = new List<string>(distinctIds.Count);
+                for (var i = 0; i < distinctIds.Count; i++)
+                {
+                    var pName = $"@exp_id_{i}";
+                    idPlaceholders.Add(pName);
+                    parameters.Add(new SugarParameter(pName, distinctIds[i]));
+                }
+                whereBuilder.Append($" AND \"id\" IN ({string.Join(", ", idPlaceholders)})");
             }
-            whereBuilder.Append($" AND \"id\" IN ({string.Join(", ", idPlaceholders)})");
         }
-
-        ApplyQueryFilters(whereBuilder, parameters, headerFields, fieldsByCode, fieldPermissions, request.Conditions, request.Keyword);
-        var orderByClause = BuildOrderByClause(request.SortBy, request.SortDesc, fieldsByCode, fieldPermissions);
-
-        var physicalTable = QuoteIdent($"lc_{page.Code}");
-        var selectCols = visibleFields.Select(f => QuoteIdent(f.Code)).ToList();
 
         var rows = new List<Dictionary<string, object?>>();
-        if (selectCols.Count > 0)
+        if (!skipQuery)
         {
-            var sql = BuildPagedSelectSql(
-                selectCols,
-                physicalTable,
-                whereBuilder.ToString(),
-                orderByClause,
-                MaxExportRows,
-                0,
-                parameters);
+            ApplyQueryFilters(whereBuilder, parameters, headerFields, fieldsByCode, fieldPermissions, request.Conditions, request.Keyword);
+            var orderByClause = BuildOrderByClause(request.SortBy, request.SortDesc, fieldsByCode, fieldPermissions);
 
-            var dataTable = await db.Ado.GetDataTableAsync(sql, parameters.ToArray());
-            foreach (DataRow row in dataTable.Rows)
+            var physicalTable = QuoteIdent($"lc_{page.Code}");
+            var selectCols = visibleFields.Select(f => QuoteIdent(f.Code)).ToList();
+            if (hasAudit)
             {
-                var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
-                foreach (var f in visibleFields)
+                selectCols.Add("\"doc_status\"");
+            }
+
+            if (selectCols.Count > 0)
+            {
+                var sql = BuildPagedSelectSql(
+                    selectCols,
+                    physicalTable,
+                    whereBuilder.ToString(),
+                    orderByClause,
+                    MaxExportRows,
+                    0,
+                    parameters);
+
+                var dataTable = await db.Ado.GetDataTableAsync(sql, parameters.ToArray());
+                foreach (DataRow row in dataTable.Rows)
                 {
-                    dict[f.Code] = ReadFieldCell(row[f.Code], f);
+                    var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
+                    foreach (var f in visibleFields)
+                    {
+                        dict[f.Code] = ReadFieldCell(row[f.Code], f);
+                    }
+
+                    if (hasAudit)
+                    {
+                        dict["__doc_status"] = row["doc_status"] is null or DBNull
+                            ? 0
+                            : Convert.ToInt32(row["doc_status"], CultureInfo.InvariantCulture);
+                    }
+
+                    rows.Add(dict);
                 }
-                rows.Add(dict);
             }
         }
 
-        var bytes = BuildCsvBytes(visibleFields, rows);
-        return (bytes, BuildExportFileName(page.Code));
+        if (!isExcel)
+        {
+            var csvBytes = BuildCsvBytes(visibleFields, rows);
+            return (csvBytes, BuildExportFileName(page.Code, "csv"), "text/csv; charset=utf-8");
+        }
+
+        var dictLabels = await LoadDictLabelMapsAsync(visibleFields, tenantId, ct);
+        var xlsxBytes = BuildExcelBytes(visibleFields, rows, hasAudit, dictLabels);
+        return (
+            xlsxBytes,
+            BuildExportFileName(page.Code, "xlsx"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     }
 
     public async Task<List<Dictionary<string, object?>>> GetPrintDataAsync(
@@ -715,8 +778,242 @@ public sealed class LowCodeExportPrintService(
             : value;
     }
 
-    private static string BuildExportFileName(string pageCode)
-        => $"{pageCode}-{DateTime.UtcNow:yyyyMMddHHmmss}.csv";
+    private static string BuildExportFileName(string pageCode, string ext)
+        => $"{pageCode}-{DateTime.UtcNow:yyyyMMddHHmmss}.{ext}";
+
+    private async Task<Dictionary<string, Dictionary<string, string>>> LoadDictLabelMapsAsync(
+        IReadOnlyList<FieldConfig> visibleFields,
+        long tenantId,
+        CancellationToken ct)
+    {
+        var dictCodes = visibleFields
+            .Where(f => string.Equals(ResolveSourceType(f.Source), "dict", StringComparison.Ordinal)
+                        && !string.IsNullOrWhiteSpace(f.Source?.DictCode))
+            .Select(f => f.Source!.DictCode!.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        var result = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        if (dictCodes.Count == 0)
+            return result;
+
+        var types = await db.Queryable<SysDictType>()
+            .Where(t => t.TenantId == tenantId && dictCodes.Contains(t.Code) && t.Status == 1)
+            .ToListAsync(ct);
+
+        if (types.Count == 0)
+            return result;
+
+        var typeIds = types.Select(t => t.Id).ToList();
+        var items = await db.Queryable<SysDictData>()
+            .Where(d => d.TenantId == tenantId && typeIds.Contains(d.DictTypeId) && d.Status == 1)
+            .OrderBy(d => d.Sort)
+            .ToListAsync(ct);
+
+        var itemsByType = items.GroupBy(d => d.DictTypeId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        foreach (var dictType in types)
+        {
+            var labelMap = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (itemsByType.TryGetValue(dictType.Id, out var dictItems))
+            {
+                foreach (var item in dictItems)
+                {
+                    labelMap.TryAdd(item.Value, item.Label);
+                }
+            }
+            result[dictType.Code] = labelMap;
+        }
+
+        return result;
+    }
+
+    private static byte[] BuildExcelBytes(
+        IReadOnlyList<FieldConfig> visibleFields,
+        IReadOnlyList<Dictionary<string, object?>> rows,
+        bool hasAudit,
+        IReadOnlyDictionary<string, Dictionary<string, string>> dictLabels)
+    {
+        using var exportTable = new DataTable();
+
+        var labelCounts = visibleFields
+            .GroupBy(f => f.Label, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+
+        var fieldValueMaps = new Dictionary<string, Dictionary<string, string>?>(StringComparer.Ordinal);
+        var columnNames = new List<string>(visibleFields.Count);
+
+        foreach (var field in visibleFields)
+        {
+            var valueMap = BuildFieldLabelMap(field, dictLabels);
+            fieldValueMaps[field.Code] = valueMap;
+
+            var colName = labelCounts[field.Label] > 1
+                          || (hasAudit && string.Equals(field.Label, "单据状态", StringComparison.Ordinal))
+                          || exportTable.Columns.Contains(field.Label)
+                ? $"{field.Label} ({field.Code})"
+                : field.Label;
+
+            var colType = ResolveExcelColumnType(field, valueMap is not null);
+            var col = new DataColumn(colName, colType) { AllowDBNull = true };
+            exportTable.Columns.Add(col);
+            columnNames.Add(colName);
+        }
+
+        const string docStatusColumn = "单据状态";
+        if (hasAudit)
+        {
+            exportTable.Columns.Add(new DataColumn(docStatusColumn, typeof(string)) { AllowDBNull = true });
+        }
+
+        if (exportTable.Columns.Count == 0)
+        {
+            exportTable.Columns.Add(new DataColumn("提示", typeof(string)) { AllowDBNull = true });
+        }
+
+        foreach (var row in rows)
+        {
+            var dataRow = exportTable.NewRow();
+            for (var i = 0; i < visibleFields.Count; i++)
+            {
+                var field = visibleFields[i];
+                var colName = columnNames[i];
+                row.TryGetValue(field.Code, out var val);
+                dataRow[colName] = FormatExcelCell(val, field, fieldValueMaps[field.Code]);
+            }
+
+            if (hasAudit)
+            {
+                var status = row.TryGetValue("__doc_status", out var rawStatus) && rawStatus is int s ? s : 0;
+                dataRow[docStatusColumn] = status switch
+                {
+                    0 => "待确认",
+                    1 => "已确认",
+                    2 => "已审核",
+                    _ => status.ToString(CultureInfo.InvariantCulture)
+                };
+            }
+
+            exportTable.Rows.Add(dataRow);
+        }
+
+        using var ms = new MemoryStream();
+        MiniExcel.SaveAs(ms, exportTable);
+        return ms.ToArray();
+    }
+
+    private static Type ResolveExcelColumnType(FieldConfig field, bool hasLabelMap)
+    {
+        if (hasLabelMap || field.Control == "multiSelect")
+            return typeof(string);
+
+        return field.DataType switch
+        {
+            "int" => typeof(int),
+            "decimal" => typeof(decimal),
+            _ => typeof(string)
+        };
+    }
+
+    private static Dictionary<string, string>? BuildFieldLabelMap(
+        FieldConfig field,
+        IReadOnlyDictionary<string, Dictionary<string, string>> dictLabels)
+    {
+        var sourceType = ResolveSourceType(field.Source);
+        if (sourceType == "dict" && !string.IsNullOrWhiteSpace(field.Source?.DictCode))
+        {
+            return dictLabels.TryGetValue(field.Source.DictCode.Trim(), out var map) ? map : null;
+        }
+
+        if (sourceType == "options" && field.Source?.Options is { Count: > 0 })
+        {
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var opt in field.Source.Options)
+            {
+                var valStr = ExtractJsonScalarAsString(opt.Value);
+                if (valStr is not null)
+                {
+                    map.TryAdd(valStr, opt.Label);
+                }
+            }
+            return map;
+        }
+
+        return null;
+    }
+
+    private static object FormatExcelCell(
+        object? value,
+        FieldConfig field,
+        IReadOnlyDictionary<string, string>? labelMap)
+    {
+        if (value is null)
+            return DBNull.Value;
+
+        if (field.Control == "multiSelect")
+        {
+            if (value is IReadOnlyCollection<string> list)
+            {
+                var labels = list.Select(v => labelMap is not null && labelMap.TryGetValue(v, out var lbl) ? lbl : v);
+                return string.Join(';', labels);
+            }
+
+            var rawStr = Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+            return labelMap is not null && labelMap.TryGetValue(rawStr, out var singleLbl) ? singleLbl : rawStr;
+        }
+
+        if (labelMap is not null)
+        {
+            var strVal = Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+            return labelMap.TryGetValue(strVal, out var label) ? label : strVal;
+        }
+
+        return field.DataType switch
+        {
+            "bool" => value is bool b ? (b ? "是" : "否") : Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty,
+            "date" => value is DateTime dt ? dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty,
+            "datetime" => value is DateTime dt ? dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty,
+            "int" => value is int i ? i : Convert.ToInt32(value, CultureInfo.InvariantCulture),
+            "decimal" => value is decimal d ? d : Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+            _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty
+        };
+    }
+
+    private static string? ResolveSourceType(DataSourceRef? source)
+    {
+        if (source is null)
+            return null;
+
+        if (!string.IsNullOrWhiteSpace(source.Type))
+            return source.Type.Trim();
+
+        if (!string.IsNullOrWhiteSpace(source.DictCode))
+            return "dict";
+
+        if (source.Options is { Count: > 0 })
+            return "options";
+
+        if (!string.IsNullOrWhiteSpace(source.PageCode))
+            return "page";
+
+        if (!string.IsNullOrWhiteSpace(source.Entity))
+            return "entity";
+
+        if (!string.IsNullOrWhiteSpace(source.DatasourceCode))
+            return "sql";
+
+        return null;
+    }
+
+    private static string? ExtractJsonScalarAsString(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.String => el.GetString(),
+        JsonValueKind.Number => el.ToString(),
+        JsonValueKind.True => "true",
+        JsonValueKind.False => "false",
+        _ => null
+    };
 
     private static Dictionary<string, object?> DataRowToDictionary(DataRow row)
     {

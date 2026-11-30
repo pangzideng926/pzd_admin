@@ -132,10 +132,13 @@ public sealed class RuntimeOptionsQueryRequest
 }
 
 /// <summary>
-/// 运行时列表导出 CSV 请求。
+/// 运行时列表导出请求（支持 csv / xlsx）。
 /// </summary>
 public sealed class RuntimeExportRequest
 {
+    /// <summary>导出格式：csv（默认）或 xlsx。</summary>
+    public string? Format { get; set; }
+
     /// <summary>快速关键字搜索内容。</summary>
     public string? Keyword { get; set; }
 

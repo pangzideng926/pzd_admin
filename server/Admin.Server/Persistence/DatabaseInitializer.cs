@@ -48,6 +48,8 @@ public static class DatabaseInitializer
             typeof(LcDatasource),
             typeof(LcUserScheme),
             typeof(LcUserColumns),
+            typeof(LcImportMapping),
+            typeof(LcImportLog),
             typeof(PrintTemplate));
     }
 }
