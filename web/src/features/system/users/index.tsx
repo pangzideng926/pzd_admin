@@ -884,7 +884,7 @@ export default function UsersPage() {
       cell: ({ row }) => {
         const record = row.original;
         return (
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-nowrap items-center gap-1 whitespace-nowrap">
             <Auth code="system:user:edit">
               <Button
                 variant="ghost"
@@ -966,7 +966,7 @@ export default function UsersPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-[240px_minmax(0,1fr)]">
         <Card className="h-fit">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">

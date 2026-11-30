@@ -368,6 +368,7 @@ export function DataTable<TData>({
                   return (
                     <TableHead
                       key={header.id}
+                      className="whitespace-nowrap"
                       style={{
                         width:
                           header.column.columnDef.size !== undefined
@@ -474,7 +475,7 @@ export function DataTable<TData>({
                 <span>每页</span>
                 <SimpleSelect
                   aria-label="每页条数"
-                  className="h-7 w-[74px] text-xs"
+                  className="h-7 w-[92px] text-xs"
                   value={String(currentPageSize)}
                   onValueChange={(next) => {
                     const size = Number(next) || 10;
