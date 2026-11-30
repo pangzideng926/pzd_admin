@@ -39,35 +39,51 @@ import { MenuType, type MenuTreeNode } from '@/shared/api/types';
 import {
   PageStatus,
   suggestFieldCode,
+  toPhysicalColumnName,
   validateConfig,
+  validateConfigAgainstSystemSource,
   type AuditMode,
+  type AutoAuditConfig,
   type DetailTable,
+  type DetailTableKind,
   type DrawerPlacement,
   type Field,
   type FieldPermissionMode,
   type MenuClientType,
   type OpenMode,
+  type PageCategory,
   type PageConfig,
   type PageDto,
   type PageLayout,
+  type PageStorageMode,
   type PageValidationError,
+  type SystemFieldDescriptor,
+  type SystemPageSourceDescriptor,
 } from '@/shared/lowcode';
-import { lowcodePagesApi } from '../api';
+import { lowcodePagesApi, lowcodeSystemSourcesApi } from '../api';
 import { ActionsTab } from './ActionsTab';
 import { FieldEditor } from './FieldEditor';
 import { FieldPermMatrixSection } from './FieldPermMatrixSection';
+import { JsonLogicEditor } from './JsonLogicEditor';
 import { PreviewTab } from './PreviewTab';
 import { PrintsTab } from './PrintsTab';
 import { PublishDialog } from './PublishDialog';
 import { RulesTab } from './RulesTab';
 import { SortableList } from './SortableList';
+import { StatusFieldsSection } from './StatusFieldsSection';
+import { TransitionsTab } from './TransitionsTab';
 import {
+  DETAIL_KIND_OPTIONS,
+  PAGE_CATEGORY_OPTIONS,
+  PAGE_STORAGE_OPTIONS,
+  applySystemSourceToConfig,
   buildPreviewPermissionCodes,
   createDefaultDetailTable,
   createDefaultField,
   createDefaultPageConfig,
   makeUniqueCode,
   parseDraftConfig,
+  syncBuiltinActionsForAudit,
 } from './defaults';
 
 function mapMenuTreeNodes(nodes: readonly MenuTreeNode[]): TreeNodeData[] {
@@ -137,6 +153,54 @@ export default function LowCodeConfigPage() {
   const isPublished = !isCreatingNew && selectedPage?.status === PageStatus.Published;
   const hasEditorOpen = isCreatingNew || Boolean(selectedPage);
 
+  const systemSourcesQuery = useQuery({
+    queryKey: ['lowcode', 'system-sources'],
+    queryFn: () => lowcodeSystemSourcesApi.list(),
+    enabled:
+      hasEditorOpen &&
+      (config.basic.storage === 'system' || Boolean(config.basic.systemSource)),
+    staleTime: 60 * 1000,
+  });
+
+  const systemSources = useMemo(
+    () => systemSourcesQuery.data ?? [],
+    [systemSourcesQuery.data],
+  );
+
+  const selectedSystemSource = useMemo<SystemPageSourceDescriptor | null>(() => {
+    if (config.basic.storage !== 'system' || !config.basic.systemSource) {
+      return null;
+    }
+    return (
+      systemSources.find((s) => s.code === config.basic.systemSource) ?? null
+    );
+  }, [config.basic.storage, config.basic.systemSource, systemSources]);
+
+  const isSystemStorage = config.basic.storage === 'system';
+
+  const sysHeaderFieldMap = useMemo(() => {
+    const map = new Map<string, SystemFieldDescriptor>();
+    for (const f of selectedSystemSource?.headerFields ?? []) {
+      map.set(f.code.toLowerCase(), f);
+    }
+    return map;
+  }, [selectedSystemSource]);
+
+  const sysDetailFieldsByCode = useMemo(() => {
+    const map = new Map<string, Map<string, SystemFieldDescriptor>>();
+    if (!selectedSystemSource) return map;
+    for (const dt of selectedSystemSource.detailTables ?? []) {
+      const fMap = new Map<string, SystemFieldDescriptor>();
+      const declared =
+        selectedSystemSource.detailFieldsByTable?.[dt.code] ?? dt.fields ?? [];
+      for (const f of declared) {
+        fMap.set(f.code.toLowerCase(), f);
+      }
+      map.set(dt.code.toLowerCase(), fMap);
+    }
+    return map;
+  }, [selectedSystemSource]);
+
   const menuTreeNodes = useMemo(
     () => mapMenuTreeNodes(menuTreeQuery.data ?? []),
     [menuTreeQuery.data],
@@ -201,8 +265,18 @@ export default function LowCodeConfigPage() {
     },
   });
 
+  const runFullValidation = (target: PageConfig): PageValidationError[] => {
+    const errors = validateConfig(target);
+    if (target.basic.storage === 'system' && selectedSystemSource) {
+      errors.push(
+        ...validateConfigAgainstSystemSource(target, selectedSystemSource),
+      );
+    }
+    return errors;
+  };
+
   const handleSaveDraft = async (): Promise<PageDto | null> => {
-    const errors = validateConfig(config);
+    const errors = runFullValidation(config);
     if (errors.length > 0) {
       setValidationErrors(errors);
       toast.error(`配置存在 ${errors.length} 项校验错误，请修正后再保存`);
@@ -218,7 +292,7 @@ export default function LowCodeConfigPage() {
   };
 
   const handleOpenPublish = async () => {
-    const errors = validateConfig(config);
+    const errors = runFullValidation(config);
     if (errors.length > 0) {
       setValidationErrors(errors);
       toast.error(`配置存在 ${errors.length} 项校验错误，请修正后再发布`);
@@ -555,7 +629,7 @@ export default function LowCodeConfigPage() {
                       单身 ({config.details.length})
                     </TabsTrigger>
                     <TabsTrigger value="actions">
-                      操作 ({config.actions.custom.length})
+                      操作 ({config.actions.length})
                     </TabsTrigger>
                     <TabsTrigger value="prints">
                       打印 ({config.prints.length})
@@ -563,6 +637,7 @@ export default function LowCodeConfigPage() {
                     <TabsTrigger value="rules">
                       校验规则 ({config.rules.length})
                     </TabsTrigger>
+                    <TabsTrigger value="transitions">流转</TabsTrigger>
                     <TabsTrigger value="menu">菜单与权限</TabsTrigger>
                     <TabsTrigger value="preview">预览</TabsTrigger>
                   </TabsList>
@@ -629,6 +704,141 @@ export default function LowCodeConfigPage() {
                       </div>
 
                       <div className="space-y-1.5">
+                        <Label htmlFor="basic-category">单据身份 (category)</Label>
+                        <SimpleSelect
+                          id="basic-category"
+                          aria-label="单据身份"
+                          value={config.basic.category ?? 'business'}
+                          onValueChange={(val) =>
+                            updateConfigState((prev) => ({
+                              ...prev,
+                              basic: {
+                                ...prev.basic,
+                                category: val as PageCategory,
+                              },
+                            }))
+                          }
+                          options={PAGE_CATEGORY_OPTIONS.map((o) => ({
+                            label: o.label,
+                            value: o.value,
+                          }))}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="basic-storage">
+                          存储方式 (storage)
+                          {isPublished ? (
+                            <span className="ml-1.5 text-xs text-muted-foreground">
+                              （已发布不可修改）
+                            </span>
+                          ) : null}
+                        </Label>
+                        <SimpleSelect
+                          id="basic-storage"
+                          aria-label="存储方式"
+                          disabled={isPublished}
+                          value={config.basic.storage ?? 'auto'}
+                          onValueChange={(val) => {
+                            const nextStorage = val as PageStorageMode;
+                            updateConfigState((prev) => ({
+                              ...prev,
+                              basic: {
+                                ...prev.basic,
+                                storage: nextStorage,
+                                systemSource:
+                                  nextStorage === 'system'
+                                    ? prev.basic.systemSource
+                                    : undefined,
+                              },
+                            }));
+                          }}
+                          options={PAGE_STORAGE_OPTIONS.map((o) => ({
+                            label: o.label,
+                            value: o.value,
+                          }))}
+                        />
+                      </div>
+
+                      {isSystemStorage ? (
+                        <div className="space-y-1.5 sm:col-span-2">
+                          <Label htmlFor="basic-system-source">
+                            绑定系统数据源 (systemSource){' '}
+                            <span className="text-destructive">*</span>
+                            {isPublished ? (
+                              <span className="ml-1.5 text-xs text-muted-foreground">
+                                （已发布不可修改）
+                              </span>
+                            ) : null}
+                          </Label>
+                          <SimpleSelect
+                            id="basic-system-source"
+                            aria-label="系统数据源"
+                            disabled={isPublished}
+                            placeholder={
+                              systemSourcesQuery.isLoading
+                                ? '正在加载系统数据源...'
+                                : '请选择系统数据源'
+                            }
+                            value={config.basic.systemSource ?? ''}
+                            onValueChange={(sourceCode) => {
+                              const matched = systemSources.find(
+                                (s) => s.code === sourceCode,
+                              );
+                              if (matched) {
+                                updateConfigState((prev) =>
+                                  applySystemSourceToConfig(prev, matched),
+                                );
+                                setSelectedHeaderFieldIdx(0);
+                                setSelectedDetailIdx(0);
+                                setSelectedDetailFieldIdx(0);
+                              } else {
+                                updateConfigState((prev) => ({
+                                  ...prev,
+                                  basic: {
+                                    ...prev.basic,
+                                    systemSource: sourceCode || undefined,
+                                  },
+                                }));
+                              }
+                            }}
+                            options={[
+                              ...(config.basic.systemSource &&
+                              !systemSources.some(
+                                (s) => s.code === config.basic.systemSource,
+                              )
+                                ? [
+                                    {
+                                      label: config.basic.systemSource,
+                                      value: config.basic.systemSource,
+                                    },
+                                  ]
+                                : []),
+                              ...systemSources.map((s) => ({
+                                label: `${s.name} (${s.code} · ${s.headerTable})`,
+                                value: s.code,
+                              })),
+                            ]}
+                          />
+                          {selectedSystemSource ? (
+                            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+                              <span>
+                                主表：<code className="font-mono">{selectedSystemSource.headerTable}</code>
+                              </span>
+                              <span>·</span>
+                              <span>
+                                明细表：{selectedSystemSource.detailTables.length} 张
+                              </span>
+                              <span>·</span>
+                              <span>
+                                允许动作：{selectedSystemSource.allowedActions.length} 项
+                              </span>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      <div className="space-y-1.5">
                         <Label htmlFor="basic-layout">布局模式</Label>
                         <SimpleSelect
                           id="basic-layout"
@@ -656,29 +866,94 @@ export default function LowCodeConfigPage() {
                           id="basic-audit"
                           aria-label="审核模式"
                           value={config.basic.audit}
-                          onValueChange={(val) =>
+                          onValueChange={(val) => {
+                            const nextAudit = val as AuditMode;
                             updateConfigState((prev) => ({
                               ...prev,
                               basic: {
                                 ...prev.basic,
-                                audit: val as AuditMode,
+                                audit: nextAudit,
                               },
-                              actions: {
-                                ...prev.actions,
-                                builtin: {
-                                  ...prev.actions.builtin,
-                                  confirm: val === 'confirmAudit',
-                                  audit: val === 'confirmAudit',
-                                },
-                              },
-                            }))
-                          }
+                              actions: syncBuiltinActionsForAudit(
+                                prev.actions,
+                                nextAudit,
+                              ),
+                            }));
+                          }}
                           options={[
                             { label: '无审核流程 (none)', value: 'none' },
                             { label: '确认与审核 (confirmAudit)', value: 'confirmAudit' },
                           ]}
                         />
                       </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="basic-auto-audit">保存即审核 (autoAudit)</Label>
+                        <SimpleSelect
+                          id="basic-auto-audit"
+                          aria-label="保存即审核"
+                          value={
+                            typeof config.basic.autoAudit === 'object' &&
+                            config.basic.autoAudit !== null
+                              ? 'param'
+                              : config.basic.autoAudit === true
+                                ? 'always'
+                                : 'off'
+                          }
+                          onValueChange={(val) => {
+                            let nextAutoAudit: AutoAuditConfig | undefined;
+                            if (val === 'always') {
+                              nextAutoAudit = true;
+                            } else if (val === 'param') {
+                              nextAutoAudit = {
+                                param:
+                                  typeof config.basic.autoAudit === 'object' &&
+                                  config.basic.autoAudit !== null
+                                    ? config.basic.autoAudit.param
+                                    : '',
+                              };
+                            } else {
+                              nextAutoAudit = undefined;
+                            }
+                            updateConfigState((prev) => ({
+                              ...prev,
+                              basic: {
+                                ...prev.basic,
+                                autoAudit: nextAutoAudit,
+                              },
+                            }));
+                          }}
+                          options={[
+                            { label: '关闭 (false)', value: 'off' },
+                            { label: '恒开启 (true)', value: 'always' },
+                            { label: '绑定系统参数 ({ param })', value: 'param' },
+                          ]}
+                        />
+                      </div>
+
+                      {typeof config.basic.autoAudit === 'object' &&
+                      config.basic.autoAudit !== null ? (
+                        <div className="space-y-1.5">
+                          <Label htmlFor="basic-auto-audit-param">
+                            自动审核参数键 (autoAudit.param)
+                          </Label>
+                          <Input
+                            id="basic-auto-audit-param"
+                            aria-label="自动审核参数键"
+                            placeholder="例如：po.auto_audit"
+                            value={config.basic.autoAudit.param}
+                            onChange={(e) =>
+                              updateConfigState((prev) => ({
+                                ...prev,
+                                basic: {
+                                  ...prev.basic,
+                                  autoAudit: { param: e.target.value },
+                                },
+                              }))
+                            }
+                          />
+                        </div>
+                      ) : null}
 
                       <div className="space-y-1.5">
                         <Label htmlFor="basic-open-mode">详情打开方式</Label>
@@ -813,6 +1088,42 @@ export default function LowCodeConfigPage() {
                         </label>
                       </div>
                     </div>
+
+                    <div className="space-y-2 rounded-xl border border-border bg-muted/20 p-3.5">
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-semibold text-foreground">
+                          执行进度完工判定公式 (progress.done)
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          可选：配置单据自动标记为完工状态的 JSON Logic 条件表达式
+                        </p>
+                      </div>
+                      <JsonLogicEditor
+                        key={`basic-progress-${selectedPageId ?? (isCreatingNew ? 'new' : 'none')}`}
+                        idPrefix="basic-progress-done"
+                        mode="condition"
+                        allowClear
+                        value={config.basic.progress?.done}
+                        headerFields={config.header.fields}
+                        details={config.details}
+                        statusFields={config.statusFields}
+                        onChange={(done) =>
+                          updateConfigState((prev) => ({
+                            ...prev,
+                            basic: {
+                              ...prev.basic,
+                              progress: done !== undefined ? { done } : undefined,
+                            },
+                          }))
+                        }
+                      />
+                    </div>
+
+                    <StatusFieldsSection
+                      config={config}
+                      systemSource={selectedSystemSource}
+                      onChange={updateConfigState}
+                    />
 
                     <div className="space-y-1.5">
                       <Label htmlFor="basic-description">页面描述</Label>
@@ -1005,6 +1316,9 @@ export default function LowCodeConfigPage() {
                           }}
                           renderItem={(item, idx, dragHandle) => {
                             const selected = selectedHeaderFieldIdx === idx;
+                            const isSys =
+                              isSystemStorage &&
+                              sysHeaderFieldMap.has(item.field.code.toLowerCase());
                             return (
                               <div
                                 className={cn(
@@ -1020,11 +1334,24 @@ export default function LowCodeConfigPage() {
                                   className="min-w-0 flex-1 cursor-pointer text-left"
                                   onClick={() => setSelectedHeaderFieldIdx(idx)}
                                 >
-                                  <div className="truncate text-xs font-medium text-foreground">
-                                    {item.field.label || '未命名字段'}
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate text-xs font-medium text-foreground">
+                                      {item.field.label || '未命名字段'}
+                                    </span>
+                                    {isSystemStorage ? (
+                                      <Badge
+                                        variant={isSys ? 'info' : 'purple'}
+                                        className="px-1 py-0 text-[10px]"
+                                      >
+                                        {isSys ? '系统字段' : '扩展列 (ext_)'}
+                                      </Badge>
+                                    ) : null}
                                   </div>
                                   <div className="truncate font-mono text-[11px] text-muted-foreground">
-                                    {item.field.code} · {item.field.control}
+                                    {isSystemStorage && !isSys
+                                      ? toPhysicalColumnName(item.field.code, true)
+                                      : item.field.code}{' '}
+                                    · {item.field.control}
                                   </div>
                                 </button>
                                 <Button
@@ -1050,6 +1377,14 @@ export default function LowCodeConfigPage() {
                             field={activeHeaderField}
                             scope="header"
                             groups={config.header.groups}
+                            isSystemStorage={isSystemStorage}
+                            systemField={
+                              isSystemStorage
+                                ? (sysHeaderFieldMap.get(
+                                    activeHeaderField.code.toLowerCase(),
+                                  ) ?? null)
+                                : null
+                            }
                             onChange={(nextField) =>
                               handleUpdateHeaderField(selectedHeaderFieldIdx, nextField)
                             }
@@ -1154,7 +1489,7 @@ export default function LowCodeConfigPage() {
                         ) : (
                           <>
                             <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-3.5">
-                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
                                 <div className="space-y-1">
                                   <Label htmlFor="detail-title" className="text-xs">
                                     明细表标题
@@ -1168,8 +1503,9 @@ export default function LowCodeConfigPage() {
                                         activeDetail.title,
                                       );
                                       const autoCode =
-                                        !activeDetail.code ||
-                                        activeDetail.code === prevSuggested;
+                                        !isSystemStorage &&
+                                        (!activeDetail.code ||
+                                          activeDetail.code === prevSuggested);
                                       handleUpdateDetail(selectedDetailIdx, {
                                         ...activeDetail,
                                         title: nextTitle,
@@ -1187,6 +1523,18 @@ export default function LowCodeConfigPage() {
                                   </Label>
                                   <Input
                                     id="detail-code"
+                                    readOnly={
+                                      isSystemStorage &&
+                                      sysDetailFieldsByCode.has(
+                                        activeDetail.code.toLowerCase(),
+                                      )
+                                    }
+                                    disabled={
+                                      isSystemStorage &&
+                                      sysDetailFieldsByCode.has(
+                                        activeDetail.code.toLowerCase(),
+                                      )
+                                    }
                                     value={activeDetail.code}
                                     onChange={(e) =>
                                       handleUpdateDetail(selectedDetailIdx, {
@@ -1194,6 +1542,27 @@ export default function LowCodeConfigPage() {
                                         code: e.target.value,
                                       })
                                     }
+                                  />
+                                </div>
+
+                                <div className="space-y-1">
+                                  <Label htmlFor="detail-kind" className="text-xs">
+                                    明细表类型 (kind)
+                                  </Label>
+                                  <SimpleSelect
+                                    id="detail-kind"
+                                    aria-label="明细表类型"
+                                    value={activeDetail.kind ?? 'edit'}
+                                    onValueChange={(val) =>
+                                      handleUpdateDetail(selectedDetailIdx, {
+                                        ...activeDetail,
+                                        kind: val as DetailTableKind,
+                                      })
+                                    }
+                                    options={DETAIL_KIND_OPTIONS.map((o) => ({
+                                      label: o.label,
+                                      value: o.value,
+                                    }))}
                                   />
                                 </div>
 
@@ -1219,6 +1588,7 @@ export default function LowCodeConfigPage() {
                               <div className="flex flex-wrap items-center gap-6">
                                 <label className="flex items-center gap-2 text-xs font-medium">
                                   <Switch
+                                    aria-label="允许新增行"
                                     checked={activeDetail.allowAdd}
                                     onCheckedChange={(allowAdd) =>
                                       handleUpdateDetail(selectedDetailIdx, {
@@ -1231,6 +1601,7 @@ export default function LowCodeConfigPage() {
                                 </label>
                                 <label className="flex items-center gap-2 text-xs font-medium">
                                   <Switch
+                                    aria-label="允许删除行"
                                     checked={activeDetail.allowDelete}
                                     onCheckedChange={(allowDelete) =>
                                       handleUpdateDetail(selectedDetailIdx, {
@@ -1240,6 +1611,19 @@ export default function LowCodeConfigPage() {
                                     }
                                   />
                                   <span>允许删除行</span>
+                                </label>
+                                <label className="flex items-center gap-2 text-xs font-medium">
+                                  <Switch
+                                    aria-label="默认保留空行"
+                                    checked={activeDetail.blankRow !== false}
+                                    onCheckedChange={(blankRow) =>
+                                      handleUpdateDetail(selectedDetailIdx, {
+                                        ...activeDetail,
+                                        blankRow,
+                                      })
+                                    }
+                                  />
+                                  <span>默认保留空行 (blankRow)</span>
                                 </label>
                               </div>
 
@@ -1328,6 +1712,14 @@ export default function LowCodeConfigPage() {
                                   }}
                                   renderItem={(item, idx, dragHandle) => {
                                     const selected = selectedDetailFieldIdx === idx;
+                                    const sysDetailMap = sysDetailFieldsByCode.get(
+                                      activeDetail.code.toLowerCase(),
+                                    );
+                                    const isSys =
+                                      isSystemStorage &&
+                                      Boolean(
+                                        sysDetailMap?.has(item.field.code.toLowerCase()),
+                                      );
                                     return (
                                       <div
                                         className={cn(
@@ -1343,11 +1735,24 @@ export default function LowCodeConfigPage() {
                                           className="min-w-0 flex-1 cursor-pointer text-left"
                                           onClick={() => setSelectedDetailFieldIdx(idx)}
                                         >
-                                          <div className="truncate text-xs font-medium text-foreground">
-                                            {item.field.label || '未命名字段'}
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="truncate text-xs font-medium text-foreground">
+                                              {item.field.label || '未命名字段'}
+                                            </span>
+                                            {isSystemStorage ? (
+                                              <Badge
+                                                variant={isSys ? 'info' : 'purple'}
+                                                className="px-1 py-0 text-[10px]"
+                                              >
+                                                {isSys ? '系统字段' : '扩展列 (ext_)'}
+                                              </Badge>
+                                            ) : null}
                                           </div>
                                           <div className="truncate font-mono text-[11px] text-muted-foreground">
-                                            {item.field.code} · {item.field.control}
+                                            {isSystemStorage && !isSys
+                                              ? toPhysicalColumnName(item.field.code, true)
+                                              : item.field.code}{' '}
+                                            · {item.field.control}
                                           </div>
                                         </button>
                                         <Button
@@ -1387,6 +1792,15 @@ export default function LowCodeConfigPage() {
                                     key={`detail-${selectedDetailIdx}-${selectedDetailFieldIdx}`}
                                     field={activeDetailField}
                                     scope="detail"
+                                    isSystemStorage={isSystemStorage}
+                                    systemField={
+                                      isSystemStorage
+                                        ? (sysDetailFieldsByCode
+                                            .get(activeDetail.code.toLowerCase())
+                                            ?.get(activeDetailField.code.toLowerCase()) ??
+                                            null)
+                                        : null
+                                    }
                                     onChange={(nextField) =>
                                       handleUpdateDetail(selectedDetailIdx, {
                                         ...activeDetail,
@@ -1535,7 +1949,11 @@ export default function LowCodeConfigPage() {
 
                   {/* Tab 4: 操作 */}
                   <TabsContent value="actions">
-                    <ActionsTab config={config} onChange={updateConfigState} />
+                    <ActionsTab
+                      config={config}
+                      systemSource={selectedSystemSource}
+                      onChange={updateConfigState}
+                    />
                   </TabsContent>
 
                   {/* Tab 5: 打印 */}
@@ -1549,7 +1967,19 @@ export default function LowCodeConfigPage() {
 
                   {/* Tab 6: 校验规则 */}
                   <TabsContent value="rules">
-                    <RulesTab config={config} onChange={updateConfigState} />
+                    <RulesTab
+                      config={config}
+                      systemSource={selectedSystemSource}
+                      onChange={updateConfigState}
+                    />
+                  </TabsContent>
+
+                  {/* Tab 7: 流转 */}
+                  <TabsContent value="transitions">
+                    <TransitionsTab
+                      config={config}
+                      onNavigateTab={(tab) => setActiveTab(tab)}
+                    />
                   </TabsContent>
 
                   {/* Tab 8: 预览 */}

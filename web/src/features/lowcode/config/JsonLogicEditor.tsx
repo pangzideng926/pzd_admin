@@ -8,7 +8,13 @@ import { Segmented } from '@/components/ui/segmented';
 import { SimpleSelect } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import type { DetailTable, Field, JsonLogic, RuleScope } from '@/shared/lowcode';
+import type {
+  DetailTable,
+  Field,
+  JsonLogic,
+  RuleScope,
+  StatusField,
+} from '@/shared/lowcode';
 
 export interface JsonLogicEditorProps {
   idPrefix: string;
@@ -17,6 +23,7 @@ export interface JsonLogicEditorProps {
   scope?: RuleScope;
   headerFields: readonly Field[];
   details: readonly DetailTable[];
+  statusFields?: readonly StatusField[];
   onChange: (next: JsonLogic | undefined) => void;
   allowClear?: boolean;
 }
@@ -37,6 +44,7 @@ function buildFieldRefOptions(
   scope: RuleScope | undefined,
   headerFields: readonly Field[],
   details: readonly DetailTable[],
+  statusFields: readonly StatusField[] = [],
 ): FieldRefOption[] {
   const options: FieldRefOption[] = [];
   const isDetailScope = scope && typeof scope === 'object' && typeof scope.detail === 'string';
@@ -45,26 +53,39 @@ function buildFieldRefOptions(
     const detail = details.find((d) => d.code === scope.detail);
     for (const f of detail?.fields ?? []) {
       options.push({
-        label: `当前明细 · ${f.label || f.code} (${f.code})`,
-        value: f.code,
+        label: `当前明细 · ${f.label || f.code} (line.${f.code})`,
+        value: `line.${f.code}`,
       });
     }
     for (const f of headerFields) {
       options.push({
-        label: `单头 · ${f.label || f.code} (header.${f.code})`,
-        value: `header.${f.code}`,
+        label: `单头 · ${f.label || f.code} (head.${f.code})`,
+        value: `head.${f.code}`,
       });
     }
   } else {
     for (const f of headerFields) {
       options.push({
-        label: `单头 · ${f.label || f.code} (${f.code})`,
-        value: f.code,
+        label: `单头 · ${f.label || f.code} (head.${f.code})`,
+        value: `head.${f.code}`,
       });
     }
   }
 
-  options.push({ label: '系统 · 单据状态 (doc_status)', value: 'doc_status' });
+  for (const sf of statusFields) {
+    options.push({
+      label: `状态 · ${sf.label || sf.code} (head.${sf.code})`,
+      value: `head.${sf.code}`,
+    });
+  }
+
+  options.push(
+    { label: '系统 · 单据状态 (head.doc_status)', value: 'head.doc_status' },
+    { label: '用户 · 用户ID (user.id)', value: 'user.id' },
+    { label: '用户 · 账号 (user.account)', value: 'user.account' },
+    { label: '用户 · 机构ID (user.orgId)', value: 'user.orgId' },
+    { label: '日期 · 今天 (today)', value: 'today' },
+  );
   return options;
 }
 
@@ -192,6 +213,7 @@ export function JsonLogicEditor({
   scope = 'header',
   headerFields,
   details,
+  statusFields = [],
   onChange,
   allowClear = false,
 }: JsonLogicEditorProps) {
@@ -200,11 +222,26 @@ export function JsonLogicEditor({
     value !== undefined && value !== null ? JSON.stringify(value, null, 2) : '',
   );
   const [jsonError, setJsonError] = useState<string | null>(null);
+  const [helperTarget, setHelperTarget] = useState<'left' | 'right'>('left');
+  const [paramKeyInput, setParamKeyInput] = useState('');
 
   const fieldOptions = useMemo(
-    () => buildFieldRefOptions(scope, headerFields, details),
-    [scope, headerFields, details],
+    () => buildFieldRefOptions(scope, headerFields, details, statusFields),
+    [scope, headerFields, details, statusFields],
   );
+
+  const isDetailScope = Boolean(
+    scope && typeof scope === 'object' && typeof scope.detail === 'string',
+  );
+  const scopedDetail = isDetailScope
+    ? details.find((d) => d.code === (scope as { detail: string }).detail)
+    : undefined;
+  const sourceCapableFields = useMemo(() => {
+    const list = isDetailScope
+      ? [...(scopedDetail?.fields ?? []), ...headerFields]
+      : [...headerFields];
+    return list.filter((f) => Boolean(f.source));
+  }, [isDetailScope, scopedDetail, headerFields]);
 
   // 汇总/计数可选明细表及明细字段
   const firstDetail = details[0];
@@ -386,6 +423,43 @@ export function JsonLogicEditor({
       onChange(parsed);
     } catch {
       setJsonError('JSON 格式无效，请检查括号与引号');
+    }
+  };
+
+  const handleInsertVariable = (varPath: string) => {
+    const trimmed = varPath.trim();
+    if (!trimmed) return;
+
+    if (editorMode === 'json') {
+      const snippet = JSON.stringify({ var: trimmed });
+      const nextRaw = rawText.trim() ? `${rawText.trim()} ${snippet}` : snippet;
+      setRawText(nextRaw);
+      try {
+        const parsed = JSON.parse(nextRaw) as JsonLogic;
+        setJsonError(null);
+        onChange(parsed);
+      } catch {
+        // 多表达式拼接过程中可能暂时非合法完整 JSON
+      }
+      return;
+    }
+
+    if (mode === 'compute') {
+      if (computeKind !== 'arithmetic') {
+        setComputeKind('arithmetic');
+      }
+      if (helperTarget === 'left') {
+        emitArithmetic({ ...arithState, leftType: 'var', leftVal: trimmed });
+      } else {
+        emitArithmetic({ ...arithState, rightType: 'var', rightVal: trimmed });
+      }
+      return;
+    }
+
+    if (helperTarget === 'left') {
+      emitCondition({ ...condState, leftType: 'var', leftVar: trimmed });
+    } else {
+      emitCondition({ ...condState, rightType: 'var', rightVal: trimmed });
     }
   };
 
@@ -943,6 +1017,129 @@ export function JsonLogicEditor({
           {jsonError ? <p className="text-xs text-destructive">{jsonError}</p> : null}
         </div>
       )}
+
+      {/* 变量助手：支持 head.* / line.* / ref.* / param.* / user.* / today */}
+      <div className="space-y-2 rounded-md border border-border/70 bg-background/70 p-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-foreground">
+            变量助手（点击填入{editorMode === 'json' ? '源码' : helperTarget === 'left' ? '左值' : '右值'}）
+          </span>
+          {editorMode === 'visual' ? (
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                size="sm"
+                variant={helperTarget === 'left' ? 'default' : 'outline'}
+                className="h-5 px-2 text-[10px]"
+                onClick={() => setHelperTarget('left')}
+              >
+                填入左值
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={helperTarget === 'right' ? 'default' : 'outline'}
+                className="h-5 px-2 text-[10px]"
+                onClick={() => setHelperTarget('right')}
+              >
+                填入右值
+              </Button>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap gap-1">
+          {headerFields.slice(0, 6).map((f) => (
+            <Button
+              key={`head-${f.code}`}
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-6 px-1.5 font-mono text-[10px]"
+              onClick={() => handleInsertVariable(`head.${f.code}`)}
+            >
+              head.{f.code}
+            </Button>
+          ))}
+          {isDetailScope &&
+            (scopedDetail?.fields ?? []).slice(0, 6).map((f) => (
+              <Button
+                key={`line-${f.code}`}
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-6 px-1.5 font-mono text-[10px]"
+                onClick={() => handleInsertVariable(`line.${f.code}`)}
+              >
+                line.{f.code}
+              </Button>
+            ))}
+          {sourceCapableFields.slice(0, 4).map((f) => (
+            <Button
+              key={`ref-${f.code}`}
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-6 px-1.5 font-mono text-[10px]"
+              onClick={() => handleInsertVariable(`ref.${f.code}.code`)}
+            >
+              ref.{f.code}.*
+            </Button>
+          ))}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-6 px-1.5 font-mono text-[10px]"
+            onClick={() => handleInsertVariable('user.id')}
+          >
+            user.id
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-6 px-1.5 font-mono text-[10px]"
+            onClick={() => handleInsertVariable('user.orgId')}
+          >
+            user.orgId
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-6 px-1.5 font-mono text-[10px]"
+            onClick={() => handleInsertVariable('today')}
+          >
+            today
+          </Button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <Input
+            aria-label="参数键变量输入"
+            value={paramKeyInput}
+            placeholder="输入 param.* 参数键（如 po.max_discount）"
+            className="h-7 flex-1 font-mono text-[11px]"
+            onChange={(e) => setParamKeyInput(e.target.value)}
+          />
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-[11px]"
+            disabled={!paramKeyInput.trim()}
+            onClick={() => {
+              const raw = paramKeyInput.trim();
+              const path = raw.startsWith('param.') ? raw : `param.${raw}`;
+              handleInsertVariable(path);
+              setParamKeyInput('');
+            }}
+          >
+            插入 param.*
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }

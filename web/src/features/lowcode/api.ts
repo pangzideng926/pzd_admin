@@ -7,6 +7,7 @@ import type {
   PageDto,
   PageVersionDto,
   PublishPreviewDto,
+  SystemPageSourceDescriptor,
 } from '@/shared/lowcode';
 
 /** 页面配置保存请求 */
@@ -340,5 +341,12 @@ export const lowcodeFieldPermMatrixApi = {
       `/lc/pages/${encodeURIComponent(pageId)}/field-perms`,
       data,
     );
+  },
+};
+
+/** 低代码系统数据源元信息查询接口 */
+export const lowcodeSystemSourcesApi = {
+  list(): Promise<SystemPageSourceDescriptor[]> {
+    return http.get<SystemPageSourceDescriptor[]>('/lowcode/system-sources');
   },
 };

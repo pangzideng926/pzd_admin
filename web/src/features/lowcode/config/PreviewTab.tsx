@@ -218,7 +218,7 @@ export function PreviewTab({
     const dynamicReadOnly = evaluateCondition(field.form?.readonlyWhen, evalContext);
     return {
       hidden: permMode === 'Hidden' || dynamicHidden,
-      readOnly: permMode === 'ReadOnly' || dynamicReadOnly,
+      readOnly: permMode === 'ReadOnly' || Boolean(field.form?.readonly) || dynamicReadOnly,
       permMode,
     };
   };
@@ -697,19 +697,17 @@ export function PreviewTab({
               {config.basic.name || '未命名页面'}（列表预览）
             </h3>
             <div className="flex flex-wrap items-center gap-1.5">
-              {config.actions.builtin.add ? (
-                <Badge variant="outline">新增</Badge>
-              ) : null}
-              {config.actions.builtin.export ? (
-                <Badge variant="outline">导出</Badge>
-              ) : null}
-              {config.actions.builtin.print ? (
-                <Badge variant="outline">打印</Badge>
-              ) : null}
-              {config.actions.custom
-                .filter((a) => a.position.includes('listToolbar'))
+              {config.actions
+                .filter(
+                  (a) =>
+                    a.enabled !== false &&
+                    (a.scope === 'toolbar' || a.handler === 'builtin.print'),
+                )
                 .map((a) => (
-                  <Badge key={a.code} variant="info">
+                  <Badge
+                    key={a.code}
+                    variant={a.handler.startsWith('builtin.') ? 'outline' : 'info'}
+                  >
                     {a.label}
                   </Badge>
                 ))}

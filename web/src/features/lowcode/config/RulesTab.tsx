@@ -1,8 +1,17 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Calculator, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Calculator,
+  Info,
+  Link2,
+  Plus,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SimpleSelect } from '@/components/ui/select';
@@ -10,10 +19,15 @@ import { cn } from '@/lib/utils';
 import {
   detectRuleCycles,
   type PageConfig,
+  type RequireLinkedDirection,
+  type RequireLinkedStatus,
   type Rule,
+  type RuleLevel,
   type RuleScope,
+  type RuleStage,
   type RuleTrigger,
   type RuleType,
+  type SystemPageSourceDescriptor,
 } from '@/shared/lowcode';
 import { JsonLogicEditor } from './JsonLogicEditor';
 import { SortableList } from './SortableList';
@@ -21,8 +35,18 @@ import { makeUniqueCode } from './defaults';
 
 export interface RulesTabProps {
   config: PageConfig;
+  systemSource?: SystemPageSourceDescriptor | null;
   onChange: (updater: (prev: PageConfig) => PageConfig) => void;
 }
+
+const RULE_STAGE_OPTIONS: ReadonlyArray<{ value: RuleStage; label: string }> = [
+  { value: 'save', label: '保存 (save)' },
+  { value: 'confirm', label: '确认 (confirm)' },
+  { value: 'audit', label: '审核 (audit)' },
+  { value: 'unaudit', label: '反审核 (unaudit)' },
+  { value: 'delete', label: '删除 (delete)' },
+  { value: 'action', label: '操作 (action)' },
+];
 
 function formatScopeLabel(scope: RuleScope, config: PageConfig): string {
   if (scope === 'header') {
@@ -44,15 +68,34 @@ function selectValueToScope(val: string): RuleScope {
 }
 
 /**
- * Tab 6: 计算与校验规则配置（支持拖拽排序、可视化公式/条件、JSON源码与循环依赖实时预警）
+ * Tab 6: 计算、校验与关联单据规则配置（支持 compute / validate / requireLinked、warn 级别、生效阶段与系统表提示）
  */
-export function RulesTab({ config, onChange }: RulesTabProps) {
+export function RulesTab({ config, systemSource, onChange }: RulesTabProps) {
   const [selectedRuleIdx, setSelectedRuleIdx] = useState(0);
 
   const rules = config.rules;
   const activeRule = rules[selectedRuleIdx] ?? null;
+  const isSystemStorage = config.basic.storage === 'system';
 
   const detectedCycles = useMemo(() => detectRuleCycles(rules), [rules]);
+
+  const systemFieldCodeSet = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    if (!systemSource) return map;
+    map.set(
+      'header',
+      new Set((systemSource.headerFields ?? []).map((f) => f.code.toLowerCase())),
+    );
+    for (const [dCode, fields] of Object.entries(
+      systemSource.detailFieldsByTable ?? {},
+    )) {
+      map.set(
+        dCode.toLowerCase(),
+        new Set((fields ?? []).map((f) => f.code.toLowerCase())),
+      );
+    }
+    return map;
+  }, [systemSource]);
 
   const scopeOptions = useMemo(
     () => [
@@ -65,28 +108,45 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
     [config.details],
   );
 
-  const targetFieldOptions = useMemo(() => {
+  const scopedFields = useMemo(() => {
     if (!activeRule) return [];
-    const fields =
-      activeRule.scope === 'header'
-        ? config.header.fields
-        : (config.details.find(
-            (d) =>
-              typeof activeRule.scope === 'object' && d.code === activeRule.scope.detail,
-          )?.fields ?? []);
-    return fields.map((f) => ({
-      label: `${f.label || f.code} (${f.code})`,
-      value: f.code,
-    }));
+    return activeRule.scope === 'header'
+      ? config.header.fields
+      : (config.details.find(
+          (d) =>
+            typeof activeRule.scope === 'object' && d.code === activeRule.scope.detail,
+        )?.fields ?? []);
   }, [activeRule, config.header.fields, config.details]);
+
+  const targetFieldOptions = useMemo(
+    () =>
+      scopedFields.map((f) => ({
+        label: `${f.label || f.code} (${f.code})`,
+        value: f.code,
+      })),
+    [scopedFields],
+  );
+
+  const isComputeTargetingSystemField = useMemo(() => {
+    if (!isSystemStorage || !activeRule || activeRule.type !== 'compute' || !activeRule.target) {
+      return false;
+    }
+    const scopeKey =
+      activeRule.scope === 'header'
+        ? 'header'
+        : activeRule.scope.detail.toLowerCase();
+    return systemFieldCodeSet.get(scopeKey)?.has(activeRule.target.toLowerCase()) ?? false;
+  }, [isSystemStorage, activeRule, systemFieldCodeSet]);
 
   const handleAddRule = (type: RuleType) => {
     const existingIds = new Set(rules.map((r) => r.id));
-    const prefix = type === 'compute' ? 'calc' : 'val';
+    const prefix =
+      type === 'compute' ? 'calc' : type === 'requireLinked' ? 'link' : 'val';
     const id = makeUniqueCode(`${prefix}_${rules.length + 1}`, existingIds);
     const defaultTarget =
-      config.header.fields.find((f) => f.dataType === 'decimal' || f.dataType === 'int')?.code ??
-      config.header.fields[0]?.code;
+      config.header.fields.find(
+        (f) => f.dataType === 'decimal' || f.dataType === 'int',
+      )?.code ?? config.header.fields[0]?.code;
 
     const nextRule: Rule =
       type === 'compute'
@@ -97,14 +157,30 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
             target: defaultTarget,
             logic: { '+': [{ var: defaultTarget || 'total_amount' }, 0] },
           }
-        : {
-            id,
-            type: 'validate',
-            scope: 'header',
-            trigger: 'save',
-            message: '校验条件未满足',
-            logic: { '>=': [{ var: 'doc_status' }, 0] },
-          };
+        : type === 'requireLinked'
+          ? {
+              id,
+              type: 'requireLinked',
+              scope: 'header',
+              level: 'error',
+              stages: ['audit'],
+              message: '必须存在已审核的关联单据',
+              linked: {
+                page: '',
+                status: 'audited',
+                direction: 'up',
+              },
+            }
+          : {
+              id,
+              type: 'validate',
+              scope: 'header',
+              level: 'error',
+              trigger: 'save',
+              stages: ['save'],
+              message: '校验条件未满足',
+              logic: { '>=': [{ var: 'doc_status' }, 0] },
+            };
 
     onChange((prev) => ({
       ...prev,
@@ -130,6 +206,15 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
 
   return (
     <div className="space-y-4">
+      {isSystemStorage ? (
+        <Alert variant="info">
+          <Info className="h-4 w-4" />
+          <AlertDescription className="text-xs">
+            绑定系统表时页面校验与计算规则仅 Web 界面生效；全终端硬约束写在领域门禁中
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {detectedCycles.length > 0 ? (
         <Alert variant="destructive">
           <AlertTriangle className="h-4 w-4" />
@@ -154,7 +239,7 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
             <span className="text-sm font-semibold text-foreground">
               规则列表 ({rules.length})
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 type="button"
                 variant="outline"
@@ -175,12 +260,22 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
                 <Plus className="h-3 w-3" />
                 添加校验规则
               </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => handleAddRule('requireLinked')}
+              >
+                <Plus className="h-3 w-3" />
+                关联单据规则
+              </Button>
             </div>
           </div>
 
           {rules.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border py-12 text-center text-xs text-muted-foreground">
-              暂无规则，点击上方按钮添加自动计算公式或保存校验规则。
+              暂无规则，点击上方按钮添加计算公式、校验规则或关联单据前置约束。
             </div>
           ) : (
             <SortableList
@@ -199,6 +294,7 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
               renderItem={(item, idx, dragHandle) => {
                 const selected = selectedRuleIdx === idx;
                 const isCompute = item.rule.type === 'compute';
+                const isLinked = item.rule.type === 'requireLinked';
                 return (
                   <div
                     className={cn(
@@ -214,23 +310,37 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
                       className="min-w-0 flex-1 cursor-pointer text-left"
                       onClick={() => setSelectedRuleIdx(idx)}
                     >
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {isCompute ? (
                           <Calculator className="h-3.5 w-3.5 shrink-0 text-primary" />
+                        ) : isLinked ? (
+                          <Link2 className="h-3.5 w-3.5 shrink-0 text-purple-600" />
                         ) : (
                           <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-amber-600" />
                         )}
                         <span className="truncate text-xs font-medium text-foreground">
                           {isCompute
                             ? `计算 → ${item.rule.target || '(未选目标)'}`
-                            : item.rule.message || '保存校验规则'}
+                            : isLinked
+                              ? `关联 ${item.rule.linked?.page || '(未选页面)'}`
+                              : item.rule.message || '保存校验规则'}
                         </span>
                         <Badge
-                          variant={isCompute ? 'info' : 'warning'}
+                          variant={
+                            isCompute ? 'info' : isLinked ? 'purple' : 'warning'
+                          }
                           className="shrink-0 px-1.5 py-0 text-[10px]"
                         >
-                          {isCompute ? '计算' : '校验'}
+                          {isCompute ? '计算' : isLinked ? '关联单据' : '校验'}
                         </Badge>
+                        {!isCompute && item.rule.level === 'warn' ? (
+                          <Badge
+                            variant="outline"
+                            className="shrink-0 px-1 py-0 text-[10px]"
+                          >
+                            warn
+                          </Badge>
+                        ) : null}
                       </div>
                       <div className="truncate font-mono text-[11px] text-muted-foreground">
                         {item.rule.id} · {formatScopeLabel(item.rule.scope, config)}
@@ -257,7 +367,7 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
         <div className="rounded-xl border border-border bg-card p-4 xl:col-span-7">
           {!activeRule ? (
             <div className="py-14 text-center text-xs text-muted-foreground">
-              请先添加或选择一条规则，配置作用范围、触发时机与 JSON Logic 表达式
+              请先添加或选择一条规则，配置作用范围、校验级别、生效阶段与表达式
             </div>
           ) : (
             <div className="space-y-4">
@@ -294,19 +404,38 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
                         type: nextType,
                         target:
                           nextType === 'compute'
-                            ? activeRule.target ?? targetFieldOptions[0]?.value
+                            ? (activeRule.target ?? targetFieldOptions[0]?.value)
                             : undefined,
                         trigger:
-                          nextType === 'validate' ? activeRule.trigger ?? 'save' : undefined,
-                        message:
                           nextType === 'validate'
-                            ? activeRule.message ?? '校验条件未满足'
+                            ? (activeRule.trigger ?? 'save')
                             : undefined,
+                        level:
+                          nextType === 'compute'
+                            ? undefined
+                            : (activeRule.level ?? 'error'),
+                        stages:
+                          nextType === 'compute'
+                            ? undefined
+                            : (activeRule.stages ?? ['save']),
+                        linked:
+                          nextType === 'requireLinked'
+                            ? (activeRule.linked ?? {
+                                page: '',
+                                status: 'audited',
+                                direction: 'up',
+                              })
+                            : undefined,
+                        message:
+                          nextType === 'compute'
+                            ? undefined
+                            : (activeRule.message ?? '校验条件未满足'),
                       });
                     }}
                     options={[
                       { label: '自动计算 (compute)', value: 'compute' },
                       { label: '条件校验 (validate)', value: 'validate' },
+                      { label: '关联单据约束 (requireLinked)', value: 'requireLinked' },
                     ]}
                   />
                 </div>
@@ -325,7 +454,9 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
                         nextScope === 'header'
                           ? config.header.fields
                           : (config.details.find(
-                              (d) => typeof nextScope === 'object' && d.code === nextScope.detail,
+                              (d) =>
+                                typeof nextScope === 'object' &&
+                                d.code === nextScope.detail,
                             )?.fields ?? []);
                       handleUpdateRule(selectedRuleIdx, {
                         ...activeRule,
@@ -334,6 +465,7 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
                           activeRule.type === 'compute'
                             ? nextFields[0]?.code
                             : activeRule.target,
+                        field: undefined,
                       });
                     }}
                     options={scopeOptions}
@@ -367,30 +499,191 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
                         : targetFieldOptions
                     }
                   />
+                  {isComputeTargetingSystemField ? (
+                    <p className="text-[11px] text-destructive">
+                      绑定系统表时计算规则仅允许写入扩展字段（ext_），禁止指向系统字段。
+                    </p>
+                  ) : null}
                 </div>
               ) : (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="rule-trigger" className="text-xs">
-                      触发时机 (trigger)
-                    </Label>
-                    <SimpleSelect
-                      id="rule-trigger"
-                      aria-label="校验触发时机"
-                      value={activeRule.trigger ?? 'save'}
-                      onValueChange={(val) =>
-                        handleUpdateRule(selectedRuleIdx, {
-                          ...activeRule,
-                          trigger: val as RuleTrigger,
-                        })
-                      }
-                      options={[
-                        { label: '仅保存时校验 (save)', value: 'save' },
-                        { label: '值变更及保存时 (change)', value: 'change' },
-                      ]}
-                    />
+                <div className="space-y-3">
+                  {activeRule.type === 'requireLinked' ? (
+                    <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-muted/20 p-3 sm:grid-cols-3">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="rule-linked-page" className="text-xs">
+                          关联单据编码 (linked.page){' '}
+                          <span className="text-destructive">*</span>
+                        </Label>
+                        <Input
+                          id="rule-linked-page"
+                          aria-label="关联单据页面编码"
+                          value={activeRule.linked?.page ?? ''}
+                          placeholder="例如：purchase_order"
+                          onChange={(e) =>
+                            handleUpdateRule(selectedRuleIdx, {
+                              ...activeRule,
+                              linked: {
+                                page: e.target.value,
+                                status: activeRule.linked?.status ?? 'audited',
+                                direction: activeRule.linked?.direction ?? 'up',
+                              },
+                            })
+                          }
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="rule-linked-status" className="text-xs">
+                          要求达到状态 (linked.status)
+                        </Label>
+                        <SimpleSelect
+                          id="rule-linked-status"
+                          aria-label="关联单据要求状态"
+                          value={activeRule.linked?.status ?? 'audited'}
+                          onValueChange={(val) =>
+                            handleUpdateRule(selectedRuleIdx, {
+                              ...activeRule,
+                              linked: {
+                                page: activeRule.linked?.page ?? '',
+                                status: val as RequireLinkedStatus,
+                                direction: activeRule.linked?.direction ?? 'up',
+                              },
+                            })
+                          }
+                          options={[
+                            { label: '已确认 (confirmed)', value: 'confirmed' },
+                            { label: '已审核 (audited)', value: 'audited' },
+                          ]}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="rule-linked-direction" className="text-xs">
+                          关联方向 (linked.direction)
+                        </Label>
+                        <SimpleSelect
+                          id="rule-linked-direction"
+                          aria-label="关联方向"
+                          value={activeRule.linked?.direction ?? 'up'}
+                          onValueChange={(val) =>
+                            handleUpdateRule(selectedRuleIdx, {
+                              ...activeRule,
+                              linked: {
+                                page: activeRule.linked?.page ?? '',
+                                status: activeRule.linked?.status ?? 'audited',
+                                direction: val as RequireLinkedDirection,
+                              },
+                            })
+                          }
+                          options={[
+                            { label: '上游单据 (up)', value: 'up' },
+                            { label: '下游单据 (down)', value: 'down' },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="rule-level" className="text-xs">
+                        告警级别 (level)
+                      </Label>
+                      <SimpleSelect
+                        id="rule-level"
+                        aria-label="告警级别"
+                        value={activeRule.level ?? 'error'}
+                        onValueChange={(val) =>
+                          handleUpdateRule(selectedRuleIdx, {
+                            ...activeRule,
+                            level: val as RuleLevel,
+                          })
+                        }
+                        options={[
+                          { label: '错误阻止 (error)', value: 'error' },
+                          { label: '提示确认放行 (warn)', value: 'warn' },
+                        ]}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="rule-field" className="text-xs">
+                        定位字段 (field)
+                      </Label>
+                      <SimpleSelect
+                        id="rule-field"
+                        aria-label="定位字段"
+                        allowClear
+                        clearLabel="不指定具体字段"
+                        value={activeRule.field ?? ''}
+                        onValueChange={(val) =>
+                          handleUpdateRule(selectedRuleIdx, {
+                            ...activeRule,
+                            field: val || undefined,
+                          })
+                        }
+                        options={targetFieldOptions}
+                      />
+                    </div>
+
+                    {activeRule.type === 'validate' ? (
+                      <div className="space-y-1.5">
+                        <Label htmlFor="rule-trigger" className="text-xs">
+                          触发时机 (trigger)
+                        </Label>
+                        <SimpleSelect
+                          id="rule-trigger"
+                          aria-label="校验触发时机"
+                          value={activeRule.trigger ?? 'save'}
+                          onValueChange={(val) =>
+                            handleUpdateRule(selectedRuleIdx, {
+                              ...activeRule,
+                              trigger: val as RuleTrigger,
+                            })
+                          }
+                          options={[
+                            { label: '仅保存时校验 (save)', value: 'save' },
+                            { label: '值变更及保存时 (change)', value: 'change' },
+                          ]}
+                        />
+                      </div>
+                    ) : null}
                   </div>
-                  <div className="space-y-1.5 sm:col-span-2">
+
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">生效阶段 (stages，可多选)</Label>
+                    <div className="flex flex-wrap gap-3 rounded-lg border border-border bg-muted/20 px-3 py-2">
+                      {RULE_STAGE_OPTIONS.map((stage) => {
+                        const currentStages =
+                          activeRule.stages && activeRule.stages.length > 0
+                            ? activeRule.stages
+                            : ['save'];
+                        const checked = currentStages.includes(stage.value);
+                        return (
+                          <label
+                            key={stage.value}
+                            className="inline-flex cursor-pointer items-center gap-1.5 text-xs"
+                          >
+                            <Checkbox
+                              checked={checked}
+                              onCheckedChange={(isChecked) => {
+                                const nextSet = new Set(currentStages);
+                                if (isChecked === true) nextSet.add(stage.value);
+                                else nextSet.delete(stage.value);
+                                handleUpdateRule(selectedRuleIdx, {
+                                  ...activeRule,
+                                  stages: Array.from(nextSet) as RuleStage[],
+                                });
+                              }}
+                            />
+                            <span>{stage.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
                     <Label htmlFor="rule-message" className="text-xs">
                       校验失败提示文案 (message)
                     </Label>
@@ -414,14 +707,19 @@ export function RulesTab({ config, onChange }: RulesTabProps) {
                 key={`rule-${selectedRuleIdx}-${activeRule.type}`}
                 idPrefix={`rule-${selectedRuleIdx}`}
                 mode={activeRule.type === 'compute' ? 'compute' : 'condition'}
+                allowClear={activeRule.type === 'requireLinked'}
                 value={activeRule.logic}
                 scope={activeRule.scope}
                 headerFields={config.header.fields}
                 details={config.details}
+                statusFields={config.statusFields}
                 onChange={(logic) =>
                   handleUpdateRule(selectedRuleIdx, {
                     ...activeRule,
-                    logic: logic ?? null,
+                    logic:
+                      activeRule.type === 'requireLinked'
+                        ? logic
+                        : (logic ?? null),
                   })
                 }
               />

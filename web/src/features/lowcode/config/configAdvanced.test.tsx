@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   authMe: vi.fn(),
   dsAll: vi.fn(),
   extList: vi.fn(),
+  systemSourcesList: vi.fn(),
   permMatrixGet: vi.fn(),
   permMatrixSave: vi.fn(),
   printPage: vi.fn(),
@@ -40,6 +41,9 @@ vi.mock('../api', () => ({
   },
   lowcodeExtensibilityApi: {
     list: mocks.extList,
+  },
+  lowcodeSystemSourcesApi: {
+    list: mocks.systemSourcesList,
   },
   lowcodeFieldPermMatrixApi: {
     get: mocks.permMatrixGet,
@@ -296,6 +300,36 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
       ],
     });
 
+    mocks.systemSourcesList.mockResolvedValue([
+      {
+        code: 'demo_order',
+        name: '示例销售订单',
+        category: 'business',
+        auditMode: 'confirmAudit',
+        headerTable: 'sys_demo_order',
+        detailTables: [],
+        headerFields: [
+          {
+            code: 'order_no',
+            label: '订单号',
+            dataType: 'string',
+            length: 64,
+            control: 'serial',
+            editable: true,
+            required: true,
+            unique: true,
+            filterable: true,
+            sortable: true,
+          },
+        ],
+        detailFieldsByTable: {},
+        allowedActions: ['builtin.new', 'builtin.view'],
+        statusFields: ['doc_status'],
+        filterableFields: ['order_no'],
+        sortableFields: ['order_no'],
+      },
+    ]);
+
     mocks.printPage.mockResolvedValue({
       items: [
         {
@@ -385,21 +419,23 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
     mocks.permMatrixSave.mockResolvedValue(undefined);
   });
 
-  it('按规格顺序展示全部 8 个 Tab 并支持 SQL 数据源下拉选择', async () => {
+  it('按规格顺序展示全部 9 个主 Tab 并支持 SQL 数据源下拉选择', async () => {
     const user = userEvent.setup();
     renderConfig(<LowCodeConfigPage />);
 
     await user.click(await screen.findByText('采购订单'));
 
-    const tabs = screen.getAllByRole('tab');
+    const mainTabList = screen.getAllByRole('tablist')[0];
+    const tabs = within(mainTabList).getAllByRole('tab');
     const tabLabels = tabs.map((t) => t.textContent?.trim());
     expect(tabLabels).toEqual([
       '基本信息',
       '单头 (3)',
       '单身 (1)',
-      '操作 (0)',
+      '操作 (16)',
       '打印 (0)',
       '校验规则 (2)',
+      '流转',
       '菜单与权限',
       '预览',
     ]);
@@ -415,12 +451,12 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
     expect(await screen.findByText('@region')).toBeInTheDocument();
   });
 
-  it('支持 Tab 4 操作配置：内置审核开关依赖提示 + 从扩展点下拉选择 handler', async () => {
+  it('支持 Tab 4 统一 PageAction[] 配置：审核依赖提示、插件/下推动作与独立权限', async () => {
     const user = userEvent.setup();
     renderConfig(<LowCodeConfigPage />);
 
     await user.click(await screen.findByText('采购订单'));
-    await user.click(screen.getByRole('tab', { name: /操作 \(0\)/ }));
+    await user.click(screen.getByRole('tab', { name: /操作 \(16\)/ }));
 
     expect(
       screen.getByText(/purchase_order · 采购订单生命周期处理器/),
@@ -430,11 +466,11 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
     await user.type(screen.getByLabelText('新增自定义操作名称'), '重算金额');
     await user.click(screen.getByRole('button', { name: /添加操作/ }));
 
-    expect(screen.getByRole('tab', { name: /操作 \(1\)/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /操作 \(17\)/ })).toBeInTheDocument();
     const handlerSelect = screen.getByLabelText('后端动作处理器');
     await user.click(handlerSelect);
     await user.click(
-      await screen.findByText('标记加急 (mark_urgent · 全局)'),
+      await screen.findByText('插件 · 标记加急 (plugin.mark_urgent · 全局)'),
     );
 
     // 默认未开启独立授权，只读权限预览不生成 action:*；开启独立授权后提示并生成独立权限码
@@ -448,7 +484,8 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
       screen.queryByText(`lc:purchase_order:action:${actionCode}`),
     ).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('tab', { name: /操作 \(1\)/ }));
+    await user.click(screen.getByRole('tab', { name: /操作 \(17\)/ }));
+    await user.click(screen.getByText('重算金额'));
     const standaloneSwitch = screen.getByRole('switch', { name: '独立授权' });
     expect(standaloneSwitch).not.toBeChecked();
     await user.click(standaloneSwitch);
@@ -457,20 +494,25 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
       screen.getByText(new RegExp(`lc:purchase_order:action:${actionCode}`)),
     ).toBeInTheDocument();
 
+    // 添加 convert 下推操作并填写目标页面编码
+    await user.click(screen.getByRole('button', { name: /\+ convert 下推/ }));
+    expect(screen.getByRole('tab', { name: /操作 \(18\)/ })).toBeInTheDocument();
+    await user.type(screen.getByLabelText('目标页面编码'), 'inbound_order');
+
     await user.click(screen.getByRole('tab', { name: '菜单与权限' }));
     expect(
       screen.getByText(`lc:purchase_order:action:${actionCode}`),
     ).toBeInTheDocument();
 
-    // 切换到无审核模式后，确认/审核开关置灰并显示依赖提示
+    // 切换到无审核模式后，流转操作禁用并显示依赖提示
     await user.click(screen.getByRole('tab', { name: '基本信息' }));
     await user.click(screen.getByLabelText('审核模式'));
     await user.click(await screen.findByText('无审核流程 (none)'));
 
-    await user.click(screen.getByRole('tab', { name: /操作 \(1\)/ }));
-    expect(screen.getByText('“确认”与“审核”按钮依赖审核模式')).toBeInTheDocument();
-    expect(screen.getByLabelText('内置操作-确认 / 取消确认')).toBeDisabled();
-    expect(screen.getByLabelText('内置操作-审核 / 反审核')).toBeDisabled();
+    await user.click(screen.getByRole('tab', { name: /操作 \(18\)/ }));
+    expect(screen.getByText('“确认”与“审核”等流转动作依赖审核模式')).toBeInTheDocument();
+    await user.click(screen.getByText('确认'));
+    expect(screen.getByRole('switch', { name: '启用操作' })).toBeDisabled();
   });
 
   it('支持 Tab 5 打印绑定与唯一默认模板切换', async () => {
@@ -631,5 +673,56 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
         }),
       );
     });
+  });
+
+  it('支持 Tab 6 warn 级校验、requireLinked 规则、流转预览及系统表限制提示', async () => {
+    const user = userEvent.setup();
+    renderConfig(<LowCodeConfigPage />);
+
+    await user.click(await screen.findByText('采购订单'));
+    await user.click(screen.getByRole('tab', { name: /校验规则 \(2\)/ }));
+
+    // 1. 添加 warn 级别校验规则并设置定位字段与生效阶段
+    await user.click(screen.getByRole('button', { name: /添加校验规则/ }));
+    expect(screen.getByRole('tab', { name: /校验规则 \(3\)/ })).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText('告警级别'));
+    await user.click(await screen.findByText('提示确认放行 (warn)'));
+
+    await user.click(screen.getByLabelText('定位字段'));
+    await user.click(await screen.findByText('总金额 (total_amount)'));
+
+    // 2. 添加 requireLinked 规则
+    await user.click(screen.getByRole('button', { name: /关联单据规则/ }));
+    expect(screen.getByRole('tab', { name: /校验规则 \(4\)/ })).toBeInTheDocument();
+    await user.type(screen.getByLabelText('关联单据页面编码'), 'sales_quote');
+
+    // 3. 在只读“流转”页签查看关联单据规则预览
+    await user.click(screen.getByRole('tab', { name: '流转' }));
+    expect(screen.getByText('单据流转与关联视图（只读预览）')).toBeInTheDocument();
+    expect(screen.getByText('sales_quote → purchase_order')).toBeInTheDocument();
+
+    // 4. 切换到新建系统绑定页面，验证规则页签提示与操作处理器受限
+    await user.click(screen.getByRole('button', { name: /新建页面/ }));
+    await user.click(screen.getByLabelText('存储方式'));
+    await user.click(await screen.findByText('绑定系统表 (system)'));
+    await user.click(await screen.findByLabelText('系统数据源'));
+    await user.click(
+      await screen.findByText('示例销售订单 (demo_order · sys_demo_order)'),
+    );
+
+    await user.click(screen.getByRole('tab', { name: /校验规则/ }));
+    expect(
+      screen.getByText(
+        '绑定系统表时页面校验与计算规则仅 Web 界面生效；全终端硬约束写在领域门禁中',
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /操作/ }));
+    expect(screen.getByText(/受限于系统源 demo_order/)).toBeInTheDocument();
+    await user.click(screen.getByLabelText('后端动作处理器'));
+    expect(
+      screen.queryByText(/单据下推 \/ 转换 \(convert\)/),
+    ).not.toBeInTheDocument();
   });
 });
