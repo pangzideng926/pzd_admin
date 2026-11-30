@@ -1,14 +1,16 @@
 import dayjs from 'dayjs';
 import { ApiClientError } from '@/shared/api/client';
 import type { ValidationErrorItem } from '@/shared/api/types';
-import type {
-  DataSourceRef,
-  Field,
-  FieldPermissionMode,
-  PageConfig,
+import {
+  applyComputeRules,
+  type DataSourceRef,
+  type Field,
+  type FieldPermissionMode,
+  type PageConfig,
 } from '@/shared/lowcode';
 import type {
   RuntimeCondition,
+  RuntimeConditionOp,
   RuntimeOptionItem,
   RuntimeRecord,
 } from '../api';
@@ -421,4 +423,350 @@ export function extractSubmitError(error: unknown): {
     return { message, errors };
   }
   return { message: '保存失败' };
+}
+
+/** 运行时系统字段元数据 */
+export interface SystemFieldColumnDef {
+  code: 'id' | 'createdAt' | 'updatedAt' | 'updatedByName' | 'rowVersion';
+  label: string;
+  sortable: boolean;
+  width: number;
+}
+
+/** 列表可选展示的系统字段列表 */
+export const SYSTEM_LIST_COLUMNS: readonly SystemFieldColumnDef[] = [
+  { code: 'id', label: '单据 ID', sortable: true, width: 150 },
+  { code: 'createdAt', label: '创建时间', sortable: true, width: 170 },
+  { code: 'updatedAt', label: '更新时间', sortable: true, width: 170 },
+  { code: 'updatedByName', label: '最后修改人', sortable: false, width: 120 },
+  { code: 'rowVersion', label: '版本号', sortable: false, width: 90 },
+];
+
+/** 解析单据状态展示标签与样式变体 */
+export function getDocStatusMeta(status: unknown): {
+  value: number;
+  label: string;
+  variant: 'warning' | 'info' | 'success' | 'secondary';
+} {
+  const num = Number(status ?? 0);
+  switch (num) {
+    case 1:
+      return { value: 1, label: '已确认', variant: 'info' };
+    case 2:
+      return { value: 2, label: '已审核', variant: 'success' };
+    case 0:
+    default:
+      return { value: 0, label: '待确认', variant: 'warning' };
+  }
+}
+
+/** 判断记录是否处于审核锁定状态（仅 confirmAudit 且 docStatus >= 1 时锁定） */
+export function isRecordAuditLocked(
+  config: PageConfig,
+  docStatus: unknown,
+): boolean {
+  if (config.basic.audit !== 'confirmAudit') {
+    return false;
+  }
+  const num = Number(docStatus ?? 0);
+  return Number.isFinite(num) && num >= 1;
+}
+
+/** 生成今天 / 本周 / 本月日期区间（YYYY-MM-DD） */
+export function buildQuickDateRange(
+  preset: 'today' | 'week' | 'month',
+): { start: string; end: string } {
+  const now = dayjs();
+  const end = now.format('YYYY-MM-DD');
+  if (preset === 'today') {
+    return { start: end, end };
+  }
+  if (preset === 'week') {
+    // 以周一作为本周第一天
+    const dayOfWeek = now.day();
+    const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+    const start = now.subtract(diffToMonday, 'day').format('YYYY-MM-DD');
+    return { start, end };
+  }
+  return {
+    start: now.startOf('month').format('YYYY-MM-DD'),
+    end,
+  };
+}
+
+/** 解析用户查询方案 JSON */
+export function parseSchemeQueryJson(queryJson: string | undefined | null): {
+  keyword: string;
+  conditions: RuntimeCondition[];
+} {
+  if (!queryJson || !queryJson.trim()) {
+    return { keyword: '', conditions: [] };
+  }
+  try {
+    const parsed = JSON.parse(queryJson) as {
+      keyword?: unknown;
+      conditions?: unknown;
+    };
+    const keyword = typeof parsed.keyword === 'string' ? parsed.keyword : '';
+    const conditions = Array.isArray(parsed.conditions)
+      ? parsed.conditions
+          .filter(
+            (c): c is RuntimeCondition =>
+              Boolean(c) &&
+              typeof c === 'object' &&
+              typeof (c as RuntimeCondition).field === 'string' &&
+              typeof (c as RuntimeCondition).op === 'string',
+          )
+          .map((c) => ({
+            field: c.field,
+            op: c.op as RuntimeConditionOp,
+            value: c.value,
+            valueEnd: c.valueEnd,
+          }))
+      : [];
+    return { keyword, conditions };
+  } catch {
+    return { keyword: '', conditions: [] };
+  }
+}
+
+/** 解析 SQL 数据源动态参数绑定（支持字段编码、header.字段编码 与 {{字段}} 模板写法） */
+export function resolveSqlSourceParams(
+  paramBindings: Record<string, string> | undefined,
+  formValues: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!paramBindings) {
+    return undefined;
+  }
+  const entries = Object.entries(paramBindings).filter(([key]) => Boolean(key.trim()));
+  if (entries.length === 0) {
+    return undefined;
+  }
+  const resolved: Record<string, unknown> = {};
+  for (const [paramKey, rawPath] of entries) {
+    let cleanPath = (rawPath ?? '').trim();
+    if (cleanPath.startsWith('{{') && cleanPath.endsWith('}}')) {
+      cleanPath = cleanPath.slice(2, -2).trim();
+    }
+    if (cleanPath.startsWith('header.')) {
+      cleanPath = cleanPath.slice('header.'.length);
+    }
+    if (formValues && cleanPath in formValues) {
+      resolved[paramKey] = formValues[cleanPath] ?? null;
+    } else if (formValues && rawPath in formValues) {
+      resolved[paramKey] = formValues[rawPath] ?? null;
+    } else {
+      resolved[paramKey] = null;
+    }
+  }
+  return resolved;
+}
+
+/** 格式化后端返回的全量汇总数值 */
+export function formatSummaryValue(
+  value: number | null | undefined,
+  field: Field,
+): string {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+    return '-';
+  }
+  const num = Number(value);
+  if (field.list?.summary === 'count') {
+    return String(Math.round(num));
+  }
+  const scale = field.scale ?? (field.dataType === 'decimal' ? 2 : 0);
+  return scale > 0 ? num.toFixed(scale) : String(Math.round(num * 100) / 100);
+}
+
+/** 安全执行页面计算规则（捕获循环依赖等异常避免崩溃） */
+export function applyComputeRulesSafe(
+  config: PageConfig,
+  header: Record<string, unknown>,
+  details: Record<string, RuntimeRecord[]>,
+): { header: Record<string, unknown>; details: Record<string, RuntimeRecord[]> } {
+  try {
+    const res = applyComputeRules(config, header, details);
+    return {
+      header: res.header,
+      details: res.details as Record<string, RuntimeRecord[]>,
+    };
+  } catch {
+    return { header, details };
+  }
+}
+
+export interface QuickFilterDraftRow {
+  id: string;
+  field: string;
+  op: RuntimeConditionOp;
+  value: string;
+  valueEnd: string;
+}
+
+export interface QuickFilterOptionField {
+  code: string;
+  label: string;
+  dataType: Field['dataType'];
+  control: Field['control'];
+  isDocStatus?: boolean;
+}
+
+export const CONDITION_OPERATORS: Array<{
+  value: RuntimeConditionOp;
+  label: string;
+}> = [
+  { value: 'contains', label: '包含' },
+  { value: 'eq', label: '等于' },
+  { value: 'neq', label: '不等于' },
+  { value: 'between', label: '区间' },
+  { value: 'gt', label: '大于' },
+  { value: 'lt', label: '小于' },
+  { value: 'isEmpty', label: '为空' },
+];
+
+let quickFilterRowSeq = 1;
+export function nextQuickFilterRowId(): string {
+  quickFilterRowSeq += 1;
+  return `qf-${quickFilterRowSeq}`;
+}
+
+function convertFilterScalarValue(
+  raw: string,
+  field: QuickFilterOptionField | undefined,
+): unknown {
+  if (!field) {
+    return raw;
+  }
+  if (
+    field.isDocStatus ||
+    field.dataType === 'int' ||
+    field.dataType === 'decimal'
+  ) {
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : raw;
+  }
+  if (field.dataType === 'bool' || field.control === 'switch') {
+    return raw === 'true';
+  }
+  return raw;
+}
+
+/** 将草稿条件行转换为后端 RuntimeCondition[] */
+export function serializeQuickFilterRows(
+  rows: readonly QuickFilterDraftRow[],
+  filterableFields: readonly QuickFilterOptionField[],
+): RuntimeCondition[] {
+  const fieldMap = new Map(filterableFields.map((f) => [f.code, f]));
+  const result: RuntimeCondition[] = [];
+
+  for (const row of rows) {
+    if (!row.field) {
+      continue;
+    }
+    const def = fieldMap.get(row.field);
+    if (row.op === 'isEmpty') {
+      result.push({ field: row.field, op: 'isEmpty' });
+      continue;
+    }
+    if (row.op === 'between') {
+      const start = row.value.trim();
+      const end = row.valueEnd.trim();
+      if (!start && !end) {
+        continue;
+      }
+      result.push({
+        field: row.field,
+        op: 'between',
+        ...(start ? { value: convertFilterScalarValue(start, def) } : {}),
+        ...(end ? { valueEnd: convertFilterScalarValue(end, def) } : {}),
+      });
+      continue;
+    }
+
+    const rawVal = row.value.trim();
+    if (!rawVal) {
+      continue;
+    }
+    result.push({
+      field: row.field,
+      op: row.op,
+      value: convertFilterScalarValue(rawVal, def),
+    });
+  }
+
+  return result;
+}
+
+/** 将 RuntimeCondition[] 还原为可编辑的条件草稿行 */
+export function deserializeConditionsToRows(
+  conditions: readonly RuntimeCondition[],
+): QuickFilterDraftRow[] {
+  return conditions.map((c) => ({
+    id: nextQuickFilterRowId(),
+    field: c.field,
+    op: c.op,
+    value: c.value !== undefined && c.value !== null ? String(c.value) : '',
+    valueEnd:
+      c.valueEnd !== undefined && c.valueEnd !== null ? String(c.valueEnd) : '',
+  }));
+}
+
+export interface ColumnSettingMeta {
+  code: string;
+  label: string;
+  defaultVisible: boolean;
+  defaultWidth?: number;
+}
+
+/** 将服务端已保存的列偏好与当前配置列元数据合并，补全新增列并保持已有顺序 */
+export function mergeColumnSettings(
+  metas: readonly ColumnSettingMeta[],
+  saved: readonly {
+    code: string;
+    visible: boolean;
+    width?: number | null;
+    pin?: 'left' | 'right' | null;
+  }[] | undefined,
+): Array<{
+  code: string;
+  visible: boolean;
+  width?: number | null;
+  pin?: 'left' | 'right' | null;
+}> {
+  const metaMap = new Map(metas.map((m) => [m.code, m]));
+  const result: Array<{
+    code: string;
+    visible: boolean;
+    width?: number | null;
+    pin?: 'left' | 'right' | null;
+  }> = [];
+  const seen = new Set<string>();
+
+  for (const item of saved ?? []) {
+    const meta = metaMap.get(item.code);
+    if (!meta || seen.has(item.code)) {
+      continue;
+    }
+    seen.add(item.code);
+    result.push({
+      code: item.code,
+      visible: item.visible,
+      width: item.width ?? meta.defaultWidth ?? null,
+      pin: item.pin === 'left' || item.pin === 'right' ? item.pin : null,
+    });
+  }
+
+  for (const meta of metas) {
+    if (seen.has(meta.code)) {
+      continue;
+    }
+    result.push({
+      code: meta.code,
+      visible: meta.defaultVisible,
+      width: meta.defaultWidth ?? null,
+      pin: null,
+    });
+  }
+
+  return result;
 }
