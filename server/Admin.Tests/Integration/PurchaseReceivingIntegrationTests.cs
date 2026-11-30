@@ -1,0 +1,922 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Admin.Framework.Auth;
+using Admin.Framework.Persistence;
+using Admin.Framework.Web;
+using Admin.Server.Features.Barcode.Entities;
+using Admin.Server.Features.Barcode.Services;
+using Admin.Server.Features.Documents.SystemBinding;
+using Admin.Server.Features.Inventory.Entities;
+using Admin.Server.Features.LowCode.Config;
+using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.Transitions;
+using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.System.Menus.Entities;
+using Admin.Server.Features.System.Roles.Entities;
+using Admin.Server.Features.System.SerialRules.Entities;
+using Admin.Server.Features.System.Tenants.Entities;
+using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Features.Warehouse.Purchase;
+using Admin.Server.Features.Warehouse.Purchase.Entities;
+using Admin.Server.Persistence;
+using Admin.Tests.Infrastructure;
+using FluentAssertions;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using SqlSugar;
+using Xunit;
+
+namespace Admin.Tests.Integration;
+
+/// <summary>
+/// WP10 采购收发存与 IQC 集成测试（WebApplicationFactory 全链路验证）。
+/// </summary>
+public sealed class PurchaseReceivingIntegrationTests
+{
+    private static readonly JsonSerializerOptions JsonOptions = AdminJsonOptions.Default;
+
+    private sealed class PurchaseAppFactory : IAsyncLifetime, IDisposable
+    {
+        private readonly TestWebAppFactory _baseFactory = new();
+        public WebApplicationFactory<Program> Factory { get; }
+
+        public PurchaseAppFactory()
+        {
+            Factory = _baseFactory.WithWebHostBuilder(builder =>
+            {
+                builder.ConfigureAppConfiguration((_, configBuilder) =>
+                {
+                    configBuilder.AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        ["Database:SeedOnStartup"] = "true"
+                    });
+                });
+                builder.ConfigureServices(services =>
+                {
+                    services.AddPurchaseServices();
+                });
+            });
+        }
+
+        public async Task InitializeAsync()
+        {
+            _ = Factory.CreateClient();
+            await using var scope = Factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            PurchaseSchemaMigrator.InitializeTables(db);
+            await PurchaseSeeder.SeedAsync(db);
+        }
+
+        public Task DisposeAsync()
+        {
+            Dispose();
+            return Task.CompletedTask;
+        }
+
+        public HttpClient CreateClient() => Factory.CreateClient();
+
+        public void Dispose()
+        {
+            Factory.Dispose();
+            _baseFactory.Dispose();
+        }
+    }
+
+    private sealed record PurchaseTestFixture(
+        long TenantId,
+        long OrgId,
+        long SupplierId,
+        long WarehouseId,
+        long LocationId,
+        long UomId,
+        long ExemptMaterialId,
+        long StrictMaterialId,
+        long InspectItemId,
+        string StrictBarcodeCode);
+
+    private static HttpRequestMessage Authorized(
+        HttpMethod method,
+        string url,
+        string token,
+        object? body = null,
+        string? idempotencyKey = null)
+    {
+        var req = new HttpRequestMessage(method, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (!string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            req.Headers.Add("X-Idempotency-Key", idempotencyKey);
+        }
+
+        if (body is not null)
+        {
+            req.Content = JsonContent.Create(body, options: JsonOptions);
+        }
+        return req;
+    }
+
+    private static async Task<string> LoginAsync(HttpClient client, string account = "admin", string password = "Admin@123")
+    {
+        var res = await client.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            tenantCode = "default",
+            account,
+            password
+        });
+        res.StatusCode.Should().Be(HttpStatusCode.OK, await res.Content.ReadAsStringAsync());
+        var json = await res.Content.ReadFromJsonAsync<JsonElement>();
+        return json.GetProperty("data").GetProperty("accessToken").GetString()!;
+    }
+
+    private static async Task<PurchaseTestFixture> SeedTestMasterDataAsync(PurchaseAppFactory app)
+    {
+        await using var scope = app.Factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+        using (db.WithoutTenantFilter())
+        using (db.WithoutDataScopeFilter())
+        {
+            var tenant = await db.Queryable<SysTenant>()
+                .Where(t => t.Code == "default" && !t.IsDeleted)
+                .FirstAsync();
+            tenant.Should().NotBeNull();
+
+            var adminUser = await db.Queryable<SysUser>()
+                .Where(u => u.TenantId == tenant.Id && u.Account == "admin" && !u.IsDeleted)
+                .FirstAsync();
+            var orgId = adminUser?.OrgId ?? 0;
+            var now = DateTime.UtcNow;
+
+            var uom = new MdUom
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenant.Id,
+                OrgId = orgId,
+                Code = $"PCS-{Guid.NewGuid():N}"[..16],
+                Name = "个",
+                Precision = 2,
+                Status = MasterDataStatus.Enabled,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await db.Insertable(uom).ExecuteCommandAsync();
+
+            var supplier = new MdPartner
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenant.Id,
+                OrgId = orgId,
+                Code = $"SUP-{Guid.NewGuid():N}"[..16],
+                Name = "测试采购供应商",
+                IsSupplier = true,
+                IsCustomer = false,
+                Status = MasterDataStatus.Enabled,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await db.Insertable(supplier).ExecuteCommandAsync();
+
+            var warehouse = new MdWarehouse
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenant.Id,
+                OrgId = orgId,
+                Code = $"WH-{Guid.NewGuid():N}"[..16],
+                Name = "原材料主仓",
+                Type = WarehouseTypes.Normal,
+                LocationRequired = true,
+                Status = MasterDataStatus.Enabled,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await db.Insertable(warehouse).ExecuteCommandAsync();
+
+            var location = new MdLocation
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenant.Id,
+                OrgId = orgId,
+                WarehouseId = warehouse.Id,
+                Code = "A01-01",
+                Name = "A区01货位",
+                IsDefault = true,
+                Status = MasterDataStatus.Enabled,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await db.Insertable(location).ExecuteCommandAsync();
+
+            var matExempt = new MdMaterial
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenant.Id,
+                OrgId = orgId,
+                Code = $"MAT-EX-{Guid.NewGuid():N}"[..18],
+                Name = "免检标准件",
+                Source = MaterialSources.Purchase,
+                ControlType = MaterialControlTypes.Item,
+                StockUomId = uom.Id,
+                PurchaseUomId = uom.Id,
+                DefaultWarehouseId = warehouse.Id,
+                DefaultLocationId = location.Id,
+                InspectMode = MaterialInspectModes.Exempt,
+                Status = MasterDataStatus.Enabled,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+
+            var matStrict = new MdMaterial
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenant.Id,
+                OrgId = orgId,
+                Code = $"MAT-ST-{Guid.NewGuid():N}"[..18],
+                Name = "严控精密芯片",
+                Source = MaterialSources.Purchase,
+                ControlType = MaterialControlTypes.Lot,
+                StockUomId = uom.Id,
+                PurchaseUomId = uom.Id,
+                DefaultWarehouseId = warehouse.Id,
+                DefaultLocationId = location.Id,
+                InspectMode = MaterialInspectModes.Strict,
+                Status = MasterDataStatus.Enabled,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await db.Insertable(new List<MdMaterial> { matExempt, matStrict }).ExecuteCommandAsync();
+
+            var inspectItem = new QmInspectItem
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenant.Id,
+                OrgId = orgId,
+                Code = $"CHK-{Guid.NewGuid():N}"[..16],
+                Name = "外观尺寸检验",
+                Kind = InspectItemKinds.Count,
+                Status = MasterDataStatus.Enabled,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await db.Insertable(inspectItem).ExecuteCommandAsync();
+
+            var matInspect = new MdMaterialInspect
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenant.Id,
+                OrgId = orgId,
+                HeaderId = matStrict.Id,
+                Sort = 1,
+                InspectItemId = inspectItem.Id,
+                SamplingMode = MaterialSamplingModes.Fixed,
+                SamplingValue = 2m,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await db.Insertable(matInspect).ExecuteCommandAsync();
+
+            var barcodeCode = $"BC-PUR-{Guid.NewGuid():N}"[..20];
+            var barcode = new BcBarcode
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenant.Id,
+                Code = barcodeCode,
+                Kind = BarcodeKinds.Lot,
+                MaterialId = matStrict.Id,
+                LotNo = "LOT-ST-001",
+                Qty = 10m,
+                UomId = uom.Id,
+                FlowStatus = BarcodeFlowStatuses.Created,
+                ValidStatus = BarcodeValidStatuses.Normal,
+                QualityStatus = BarcodeQualityStatuses.Uninspected,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await db.Insertable(barcode).ExecuteCommandAsync();
+
+            return new PurchaseTestFixture(
+                tenant.Id,
+                orgId,
+                supplier.Id,
+                warehouse.Id,
+                location.Id,
+                uom.Id,
+                matExempt.Id,
+                matStrict.Id,
+                inspectItem.Id,
+                barcodeCode);
+        }
+    }
+
+    private static long ReadLong(JsonElement element)
+        => element.ValueKind switch
+        {
+            JsonValueKind.Number => element.GetInt64(),
+            JsonValueKind.String => long.Parse(element.GetString()!, CultureInfo.InvariantCulture),
+            _ => throw new InvalidOperationException($"Unexpected JsonValueKind {element.ValueKind} when reading long.")
+        };
+
+    private static async Task<(long Id, JsonElement Data)> CreateDocAsync(
+        HttpClient client,
+        string token,
+        string pageCode,
+        object body)
+    {
+        var res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{pageCode}", token, body));
+        var raw = await res.Content.ReadAsStringAsync();
+        res.StatusCode.Should().Be(HttpStatusCode.OK, $"{pageCode} create failed: {raw}");
+        var data = JsonSerializer.Deserialize<JsonElement>(raw, JsonOptions).GetProperty("data");
+        var id = long.Parse(data.GetProperty("id").GetString()!, CultureInfo.InvariantCulture);
+        return (id, data);
+    }
+
+    private static async Task ConfirmAndAuditAsync(HttpClient client, string token, string pageCode, long id)
+    {
+        var cRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{pageCode}/status", token, new { ids = new[] { id }, to = 1 }));
+        cRes.StatusCode.Should().Be(HttpStatusCode.OK, $"{pageCode} confirm failed: {await cRes.Content.ReadAsStringAsync()}");
+
+        var aRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{pageCode}/status", token, new { ids = new[] { id }, to = 2 }));
+        aRes.StatusCode.Should().Be(HttpStatusCode.OK, $"{pageCode} audit failed: {await aRes.Content.ReadAsStringAsync()}");
+    }
+
+    private static async Task UnauditAsync(HttpClient client, string token, string pageCode, long id)
+    {
+        var uRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{pageCode}/status", token, new { ids = new[] { id }, to = 1 }));
+        uRes.StatusCode.Should().Be(HttpStatusCode.OK, $"{pageCode} unaudit failed: {await uRes.Content.ReadAsStringAsync()}");
+    }
+
+    [Fact]
+    public async Task PurchaseSeeder_IsIdempotent_ValidatesConfigs_AndKeepsPermissionMigrationClean()
+    {
+        using var app = new PurchaseAppFactory();
+        await app.InitializeAsync();
+
+        await using var scope = app.Factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+        var definitions = new PurchaseDocTypeProvider()
+            .GetDefinitions()
+            .ToDictionary(d => d.Code, StringComparer.Ordinal);
+
+        // 1. 全部 7 个 PageConfig 必须通过 PageConfigValidator.Validate + ValidateAgainstSystemSource
+        var builtConfigs = PurchaseSeeder.BuildAllPageConfigs();
+        builtConfigs.Should().HaveCount(7);
+        foreach (var cfg in builtConfigs)
+        {
+            var errors = PageConfigValidator.Validate(cfg)
+                .Concat(PageConfigValidator.ValidateAgainstSystemSource(cfg, new DocumentSystemPageSource(definitions[cfg.Basic.Code])))
+                .ToList();
+            errors.Should().BeEmpty($"页面 {cfg.Basic.Code} 不应存在任何配置或系统源校验错误");
+        }
+
+        // 2. 记录首次 Seed 后的数量基线
+        int menuCount1, pageCount1, versionCount1, transitionCount1, serialCount1, tenantMenuCount1, roleMenuCount1;
+        using (db.WithoutTenantFilter())
+        using (db.WithoutDataScopeFilter())
+        {
+            menuCount1 = await db.Queryable<SysMenu>().Where(m => !m.IsDeleted).CountAsync();
+            pageCount1 = await db.Queryable<LcPage>().Where(p => !p.IsDeleted).CountAsync();
+            versionCount1 = await db.Queryable<LcPageVersion>().Where(v => !v.IsDeleted).CountAsync();
+            transitionCount1 = await db.Queryable<LcTransition>().Where(t => !t.IsDeleted).CountAsync();
+            serialCount1 = await db.Queryable<SysSerialRule>().Where(r => !r.IsDeleted).CountAsync();
+            tenantMenuCount1 = await db.Queryable<SysTenantMenu>().Where(tm => !tm.IsDeleted).CountAsync();
+            roleMenuCount1 = await db.Queryable<SysRoleMenu>().Where(rm => !rm.IsDeleted).CountAsync();
+
+            var permCodes = await db.Queryable<SysMenu>()
+                .Where(m => !m.IsDeleted && m.PermissionCode != null)
+                .Select(m => m.PermissionCode!)
+                .ToListAsync();
+            permCodes.Should().OnlyHaveUniqueItems("SysMenu PermissionCode 不允许重复");
+            permCodes.Should().Contain(PurchasePermissions.ReturnOverReturn);
+            permCodes.Should().Contain(PurchasePermissions.ReturnAuditNoSource);
+            permCodes.Should().Contain("lc:pur_return:other");
+        }
+
+        // 3. 连续二次执行 PurchaseSeeder.SeedAsync + PermissionActionMigrator + DatabaseSeeder.SeedAsync
+        await PurchaseSeeder.SeedAsync(db);
+        await PermissionActionMigrator.MigrateAsync(db);
+        await DatabaseSeeder.SeedAsync(db);
+        await PurchaseSeeder.SeedAsync(db);
+
+        using (db.WithoutTenantFilter())
+        using (db.WithoutDataScopeFilter())
+        {
+            (await db.Queryable<SysMenu>().Where(m => !m.IsDeleted).CountAsync()).Should().Be(menuCount1);
+            (await db.Queryable<LcPage>().Where(p => !p.IsDeleted).CountAsync()).Should().Be(pageCount1);
+            (await db.Queryable<LcPageVersion>().Where(v => !v.IsDeleted).CountAsync()).Should().Be(versionCount1);
+            (await db.Queryable<LcTransition>().Where(t => !t.IsDeleted).CountAsync()).Should().Be(transitionCount1);
+            (await db.Queryable<SysSerialRule>().Where(r => !r.IsDeleted).CountAsync()).Should().Be(serialCount1);
+            (await db.Queryable<SysTenantMenu>().Where(tm => !tm.IsDeleted).CountAsync()).Should().Be(tenantMenuCount1);
+            (await db.Queryable<SysRoleMenu>().Where(rm => !rm.IsDeleted).CountAsync()).Should().Be(roleMenuCount1);
+        }
+    }
+
+    [Fact]
+    public async Task P1_OrderToReceipt_WebLowCodeFlow_UpdatesInventoryAndReversesOnUnaudit()
+    {
+        using var app = new PurchaseAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedTestMasterDataAsync(app);
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        // 1. POST /api/v1/lc/pur_order 建单（50 个免检物料）-> 确认 -> 审核
+        var (orderId, orderData) = await CreateDocAsync(client, token, PurchaseDocTypes.Order, new
+        {
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            order_date = DateTime.UtcNow.ToString("O"),
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.ExemptMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 50m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture)
+                }
+            }
+        });
+        var orderLineId = long.Parse(orderData.GetProperty("lines")[0].GetProperty("id").GetString()!, CultureInfo.InvariantCulture);
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Order, orderId);
+
+        // 2. 通过 pur_order_to_receipt 拉单候选校验 & convert 下推生成采购入库单（50）
+        var pullRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Receipt}/pull-candidates", token, new
+        {
+            ruleCode = "pur_order_to_receipt"
+        }));
+        pullRes.StatusCode.Should().Be(HttpStatusCode.OK, await pullRes.Content.ReadAsStringAsync());
+        var pullJson = await pullRes.Content.ReadFromJsonAsync<JsonElement>();
+        var pullItem = pullJson.GetProperty("data").GetProperty("items").EnumerateArray()
+            .First(x => ReadLong(x.GetProperty("sourceId")) == orderId);
+        pullItem.GetProperty("effectiveRemaining").GetDecimal().Should().Be(50m);
+
+        var convertRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Order}/{orderId}/convert", token, new
+        {
+            transitionRule = "pur_order_to_receipt",
+            selectedLines = new[]
+            {
+                new { sourceId = orderId, sourceLineId = orderLineId, qty = 50m }
+            }
+        }));
+        var convertRaw = await convertRes.Content.ReadAsStringAsync();
+        convertRes.StatusCode.Should().Be(HttpStatusCode.OK, $"convert failed: {convertRaw}");
+        var receiptId = ReadLong(JsonSerializer.Deserialize<JsonElement>(convertRaw, JsonOptions)
+            .GetProperty("data").GetProperty("targetId"));
+
+        // 3. 确认 -> 审核 pur_receipt
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Receipt, receiptId);
+
+        // 4. 验证库存余额 = 50，可用 = 50，流水 = purchase_inbound
+        var balRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.ExemptMaterialId}", token));
+        balRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var balItems = (await balRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        balItems.Should().ContainSingle();
+        balItems[0].GetProperty("onHand").GetDecimal().Should().Be(50m);
+        balItems[0].GetProperty("available").GetDecimal().Should().Be(50m);
+
+        var ledgerRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/ledger?materialId={fx.ExemptMaterialId}", token));
+        ledgerRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var ledgerItems = (await ledgerRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        ledgerItems.Should().ContainSingle();
+        ledgerItems[0].GetProperty("changeType").GetString().Should().Be(InventoryChangeTypes.PurchaseInbound);
+        ledgerItems[0].GetProperty("qty").GetDecimal().Should().Be(50m);
+
+        // 5. 验证原 pur_order 已精准回写 executed_qty=50（无翻倍）并自动变为 Executed (2) + Closed (3)
+        var orderAfterAudit = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Order}/{orderId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        orderAfterAudit.GetProperty("lines")[0].GetProperty("executed_qty").GetDecimal().Should().Be(50m);
+        orderAfterAudit.GetProperty("progress").GetInt32().Should().Be(2);
+        orderAfterAudit.GetProperty("docStatus").GetInt32().Should().Be(3);
+
+        // 6. 反审核 pur_receipt -> 验证库存冲回为 0，原订单恢复为 Audited (2) 且 executed_qty=0
+        await UnauditAsync(client, token, PurchaseDocTypes.Receipt, receiptId);
+
+        var balAfterUnaudit = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.ExemptMaterialId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        balAfterUnaudit.Should().ContainSingle();
+        balAfterUnaudit[0].GetProperty("onHand").GetDecimal().Should().Be(0m);
+        balAfterUnaudit[0].GetProperty("available").GetDecimal().Should().Be(0m);
+
+        var orderAfterUnaudit = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Order}/{orderId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        orderAfterUnaudit.GetProperty("docStatus").GetInt32().Should().Be(2);
+        orderAfterUnaudit.GetProperty("lines")[0].GetProperty("executed_qty").GetDecimal().Should().Be(0m);
+    }
+
+    [Fact]
+    public async Task StrictMaterial_P1Blocked_And_P5_OrderReceiveIqcReceipt_WorksAndReverses()
+    {
+        using var app = new PurchaseAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedTestMasterDataAsync(app);
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        // 1. 严控物料直接通过 /api/v1/lc/pur_receipt 入库应返回 422
+        var blockedRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Receipt}", token, new
+        {
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.StrictMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 10m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture),
+                    lot_no = "LOT-ST-001"
+                }
+            }
+        }));
+        blockedRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await blockedRes.Content.ReadAsStringAsync());
+
+        // 2. P5 链路：pur_order(10) -> 确认 -> 审核 -> 下推 pur_receive -> 暂收审核
+        var (orderId, orderData) = await CreateDocAsync(client, token, PurchaseDocTypes.Order, new
+        {
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.StrictMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 10m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture),
+                    lot_no = "LOT-ST-001"
+                }
+            }
+        });
+        var orderLineId = long.Parse(orderData.GetProperty("lines")[0].GetProperty("id").GetString()!, CultureInfo.InvariantCulture);
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Order, orderId);
+
+        var toReceiveRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Order}/{orderId}/convert", token, new
+        {
+            transitionRule = "pur_order_to_receive",
+            selectedLines = new[] { new { sourceId = orderId, sourceLineId = orderLineId, qty = 10m } }
+        }));
+        toReceiveRes.StatusCode.Should().Be(HttpStatusCode.OK, await toReceiveRes.Content.ReadAsStringAsync());
+        var receiveId = ReadLong((await toReceiveRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("targetId"));
+
+        var receiveDetail = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Receive}/{receiveId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var receiveLineId = long.Parse(receiveDetail.GetProperty("lines")[0].GetProperty("id").GetString()!, CultureInfo.InvariantCulture);
+
+        // 扫码校验并绑定条码记录到暂收单，再确认审核
+        var scanRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/documents/{PurchaseDocTypes.Receive}/scan", token, new
+        {
+            scanValue = fx.StrictBarcodeCode,
+            documentId = receiveId,
+            lineId = receiveLineId
+        }));
+        scanRes.StatusCode.Should().Be(HttpStatusCode.OK, await scanRes.Content.ReadAsStringAsync());
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var now = DateTime.UtcNow;
+                await db.Insertable(new WmsPurReceiveBarcode
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    OrgId = fx.OrgId,
+                    HeaderId = receiveId,
+                    LineId = receiveLineId,
+                    Sort = 1,
+                    BarcodeCode = fx.StrictBarcodeCode,
+                    Qty = 10m,
+                    LotNo = "LOT-ST-001",
+                    WarehouseId = fx.WarehouseId,
+                    LocationId = fx.LocationId,
+                    Action = BarcodePostingActions.Receive,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                }).ExecuteCommandAsync();
+            }
+        }
+
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Receive, receiveId);
+
+        // 验证暂收审核不动库存、条码转 received、自动生成 pur_iqc 草稿并带出检验项目
+        var balDuringReceive = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.StrictMaterialId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        balDuringReceive.Should().BeEmpty();
+
+        long iqcId, iqcLineId;
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var bc = await db.Queryable<BcBarcode>().Where(b => b.Code == fx.StrictBarcodeCode && !b.IsDeleted).FirstAsync();
+                bc.FlowStatus.Should().Be(BarcodeFlowStatuses.Received);
+
+                var iqcHdr = await db.Queryable<WmsPurIqcHeader>().Where(h => h.ReceiveId == receiveId && !h.IsDeleted).FirstAsync();
+                iqcHdr.Should().NotBeNull();
+                iqcHdr.DocStatus.Should().Be(0);
+                iqcId = iqcHdr.Id;
+
+                var iqcLine = await db.Queryable<WmsPurIqcLine>().Where(l => l.HeaderId == iqcId && !l.IsDeleted).FirstAsync();
+                iqcLine.Should().NotBeNull();
+                iqcLineId = iqcLine.Id;
+
+                var iqcItems = await db.Queryable<WmsPurIqcItem>().Where(i => i.HeaderId == iqcId && !i.IsDeleted).ToListAsync();
+                iqcItems.Should().ContainSingle(i => i.InspectItemId == fx.InspectItemId);
+            }
+        }
+
+        // 3. 录入 pur_iqc 合格 8、不合格 2 并审核
+        var iqcDetail = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqcId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var iqcVer = iqcDetail.GetProperty("version").GetInt32();
+        var iqcLineDetail = iqcDetail.GetProperty("lines")[0];
+
+        var updIqcRes = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqcId}", token, new
+        {
+            version = iqcVer,
+            doc_no = iqcDetail.GetProperty("doc_no").GetString(),
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            receive_id = iqcDetail.GetProperty("receive_id").GetString(),
+            recheck_count = 0,
+            conclusion = PurchaseIqcConclusions.PartialQualified,
+            lines = new[]
+            {
+                new
+                {
+                    id = iqcLineId.ToString(CultureInfo.InvariantCulture),
+                    receive_id = iqcLineDetail.GetProperty("receive_id").GetString(),
+                    receive_line_id = iqcLineDetail.GetProperty("receive_line_id").GetString(),
+                    material_id = fx.StrictMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 10m,
+                    inspect_qty = 10m,
+                    recheck_count = 0,
+                    qualified_qty = 8m,
+                    unqualified_qty = 2m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture),
+                    lot_no = "LOT-ST-001",
+                    defect_desc = "外观划伤"
+                }
+            }
+        }));
+        var updIqcRaw = await updIqcRes.Content.ReadAsStringAsync();
+        updIqcRes.StatusCode.Should().Be(HttpStatusCode.OK, updIqcRaw);
+        iqcLineId = ReadLong(JsonSerializer.Deserialize<JsonElement>(updIqcRaw, JsonOptions)
+            .GetProperty("data").GetProperty("lines")[0].GetProperty("id"));
+
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Iqc, iqcId);
+
+        // 验证暂收行同步质量数
+        var recvAfterIqc = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Receive}/{receiveId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        recvAfterIqc.GetProperty("lines")[0].GetProperty("qualified_qty").GetDecimal().Should().Be(8m);
+        recvAfterIqc.GetProperty("lines")[0].GetProperty("unqualified_qty").GetDecimal().Should().Be(2m);
+
+        // 4. 尝试超合格数转入库 9 -> 422 拦截
+        var overConvertRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqcId}/convert", token, new
+        {
+            transitionRule = "pur_iqc_to_receipt",
+            selectedLines = new[] { new { sourceId = iqcId, sourceLineId = iqcLineId, qty = 9m } }
+        }));
+        overConvertRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await overConvertRes.Content.ReadAsStringAsync());
+
+        // 5. 拉单转 pur_receipt 合格 8 -> 确认审核 -> 校验库存加 8 -> 反审核冲回
+        var okConvertRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqcId}/convert", token, new
+        {
+            transitionRule = "pur_iqc_to_receipt",
+            selectedLines = new[] { new { sourceId = iqcId, sourceLineId = iqcLineId, qty = 8m } }
+        }));
+        okConvertRes.StatusCode.Should().Be(HttpStatusCode.OK, await okConvertRes.Content.ReadAsStringAsync());
+        var receiptId = ReadLong((await okConvertRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("targetId"));
+
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Receipt, receiptId);
+
+        var balAfterIqcIn = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.StrictMaterialId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        balAfterIqcIn.Should().ContainSingle();
+        balAfterIqcIn[0].GetProperty("onHand").GetDecimal().Should().Be(8m);
+        balAfterIqcIn[0].GetProperty("available").GetDecimal().Should().Be(8m);
+
+        await UnauditAsync(client, token, PurchaseDocTypes.Receipt, receiptId);
+
+        var balAfterUnaudit = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.StrictMaterialId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        balAfterUnaudit[0].GetProperty("onHand").GetDecimal().Should().Be(0m);
+    }
+
+    [Fact]
+    public async Task PurchaseReturn_QcUnqualifiedLock_And_NoSourceAuditRequiresPermission()
+    {
+        using var app = new PurchaseAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedTestMasterDataAsync(app);
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        // 1. 先通过 P1 完成 10 件免检物料采购入库，并加 2 件 qc_unqualified 锁
+        var (orderId, orderData) = await CreateDocAsync(client, token, PurchaseDocTypes.Order, new
+        {
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.ExemptMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 10m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture)
+                }
+            }
+        });
+        var orderLineId = long.Parse(orderData.GetProperty("lines")[0].GetProperty("id").GetString()!, CultureInfo.InvariantCulture);
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Order, orderId);
+
+        var convReceiptRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Order}/{orderId}/convert", token, new
+        {
+            transitionRule = "pur_order_to_receipt",
+            selectedLines = new[] { new { sourceId = orderId, sourceLineId = orderLineId, qty = 10m } }
+        }));
+        convReceiptRes.StatusCode.Should().Be(HttpStatusCode.OK, await convReceiptRes.Content.ReadAsStringAsync());
+        var receiptId = ReadLong((await convReceiptRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("targetId"));
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Receipt, receiptId);
+
+        var receiptDetail = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Receipt}/{receiptId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var receiptLineId = long.Parse(receiptDetail.GetProperty("lines")[0].GetProperty("id").GetString()!, CultureInfo.InvariantCulture);
+
+        // 对在库 10 件加 2 件 qc_unqualified 锁（Available=8, Locked=2, OnHand=10）
+        var lockRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/inventory/locks", token, new
+        {
+            materialId = fx.ExemptMaterialId,
+            warehouseId = fx.WarehouseId,
+            locationId = fx.LocationId,
+            qty = 2m,
+            reason = InventoryLockReasons.QcUnqualified,
+            sourcePage = PurchaseDocTypes.Receipt,
+            sourceId = receiptId,
+            sourceLineId = receiptLineId,
+            detailReason = "来料复检不合格锁定"
+        }, idempotencyKey: $"lock-qc-{Guid.NewGuid():N}"));
+        lockRes.StatusCode.Should().Be(HttpStatusCode.OK, await lockRes.Content.ReadAsStringAsync());
+
+        // 2. 下推新建关联 pur_return（2）并审核 -> 验证审核阶段库存尚未扣减
+        var convReturnRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Receipt}/{receiptId}/convert", token, new
+        {
+            transitionRule = "pur_receipt_to_return",
+            selectedLines = new[] { new { sourceId = receiptId, sourceLineId = receiptLineId, qty = 2m } }
+        }));
+        convReturnRes.StatusCode.Should().Be(HttpStatusCode.OK, await convReturnRes.Content.ReadAsStringAsync());
+        var returnId = ReadLong((await convReturnRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("targetId"));
+
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Return, returnId);
+
+        var balAfterAudit = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.ExemptMaterialId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        balAfterAudit[0].GetProperty("onHand").GetDecimal().Should().Be(10m);
+        balAfterAudit[0].GetProperty("locked").GetDecimal().Should().Be(2m);
+        balAfterAudit[0].GetProperty("available").GetDecimal().Should().Be(8m);
+
+        // 3. 执行 execute -> 动用 qc_unqualified 锁扣减 OnHand(10->8) 与 Locked(2->0)，并回写 returned_qty=2
+        var execRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Return}/{returnId}/actions/execute", token, new
+        {
+            reason = "不合格退货出库"
+        }));
+        execRes.StatusCode.Should().Be(HttpStatusCode.OK, await execRes.Content.ReadAsStringAsync());
+
+        var balAfterExec = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.ExemptMaterialId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        balAfterExec[0].GetProperty("onHand").GetDecimal().Should().Be(8m);
+        balAfterExec[0].GetProperty("locked").GetDecimal().Should().Be(0m);
+        balAfterExec[0].GetProperty("available").GetDecimal().Should().Be(8m);
+
+        var receiptAfterReturn = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Receipt}/{receiptId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        receiptAfterReturn.GetProperty("lines")[0].GetProperty("returned_qty").GetDecimal().Should().Be(2m);
+
+        // 4. 无源退货审核无 lc:pur_return:action:audit_no_source 权限应返回 403
+        var noPermAccount = await CreateUserWithReturnAuditWithoutNoSourceAsync(app, fx.TenantId, fx.OrgId);
+        var noPermToken = await LoginAsync(client, noPermAccount, "Test@12345");
+
+        var (noSrcRetId, _) = await CreateDocAsync(client, noPermToken, PurchaseDocTypes.Return, new
+        {
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            no_source = true,
+            return_reason = "无源退货权限测试",
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.ExemptMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 1m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture)
+                }
+            }
+        });
+
+        var cRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Return}/status", noPermToken, new { ids = new[] { noSrcRetId }, to = 1 }));
+        cRes.StatusCode.Should().Be(HttpStatusCode.OK, await cRes.Content.ReadAsStringAsync());
+
+        var noSrcAuditRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Return}/status", noPermToken, new { ids = new[] { noSrcRetId }, to = 2 }));
+        noSrcAuditRes.StatusCode.Should().Be(HttpStatusCode.Forbidden, await noSrcAuditRes.Content.ReadAsStringAsync());
+    }
+
+    private static async Task<string> CreateUserWithReturnAuditWithoutNoSourceAsync(PurchaseAppFactory app, long tenantId, long orgId)
+    {
+        await using var scope = app.Factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+        var now = DateTime.UtcNow;
+        var account = $"ret_user_{Guid.NewGuid():N}"[..16];
+
+        using (db.WithoutTenantFilter())
+        using (db.WithoutDataScopeFilter())
+        {
+            var role = new SysRole
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenantId,
+                Code = $"ret_role_{Guid.NewGuid():N}"[..18],
+                Name = "退货审核员（无无源审核）",
+                Status = 1,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await db.Insertable(role).ExecuteCommandAsync();
+
+            var user = new SysUser
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenantId,
+                OrgId = orgId,
+                Account = account,
+                Name = "退货员",
+                PasswordHash = BCrypt.Net.BCrypt.HashPassword("Test@12345"),
+                Status = 1,
+                IsTenantAdmin = false,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await db.Insertable(user).ExecuteCommandAsync();
+
+            await db.Insertable(new SysUserRole
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenantId,
+                UserId = user.Id,
+                RoleId = role.Id,
+                CreatedAt = now,
+                UpdatedAt = now
+            }).ExecuteCommandAsync();
+
+            var allowedPerms = new[]
+            {
+                $"lc:{PurchaseDocTypes.Return}:select",
+                $"lc:{PurchaseDocTypes.Return}:create",
+                $"lc:{PurchaseDocTypes.Return}:update",
+                $"lc:{PurchaseDocTypes.Return}:audit"
+            };
+            var menuIds = await db.Queryable<SysMenu>()
+                .Where(m => !m.IsDeleted && m.PermissionCode != null && allowedPerms.Contains(m.PermissionCode))
+                .Select(m => m.Id)
+                .ToListAsync();
+
+            var roleMenus = menuIds.Select(mid => new SysRoleMenu
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenantId,
+                RoleId = role.Id,
+                MenuId = mid,
+                CreatedAt = now,
+                UpdatedAt = now
+            }).ToList();
+            if (roleMenus.Count > 0)
+            {
+                await db.Insertable(roleMenus).ExecuteCommandAsync();
+            }
+        }
+
+        return account;
+    }
+}
