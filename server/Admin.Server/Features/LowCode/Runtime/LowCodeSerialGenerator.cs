@@ -21,7 +21,8 @@ public interface ILowCodeSerialGenerator
         string fieldCode,
         string? template,
         long operatorId,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        Func<string, CancellationToken, Task<bool>>? existsCheckAsync = null);
 }
 
 /// <summary>
@@ -47,7 +48,8 @@ public sealed partial class LowCodeSerialGenerator(
         string fieldCode,
         string? template,
         long operatorId,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Func<string, CancellationToken, Task<bool>>? existsCheckAsync = null)
     {
         var effectiveTemplate = string.IsNullOrWhiteSpace(template)
             ? DefaultTemplate
@@ -63,7 +65,7 @@ public sealed partial class LowCodeSerialGenerator(
             var generated = await serialNumberGenerator.NextAsync(
                 tenantId,
                 ruleCode,
-                existsCheckAsync: null,
+                existsCheckAsync: existsCheckAsync,
                 fallbackPattern: fallbackPattern,
                 ct: ct);
 

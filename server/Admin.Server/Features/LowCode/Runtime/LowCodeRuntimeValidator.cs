@@ -6,8 +6,10 @@ using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.Rules;
+using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.System.Dicts.Entities;
 using Admin.Server.Features.System.Orgs.Entities;
+using Admin.Server.Features.System.Params;
 using Admin.Server.Features.System.Posts.Entities;
 using Admin.Server.Features.System.Users.Entities;
 using FluentValidation;
@@ -41,18 +43,26 @@ internal sealed class ValidatedSavePayload
 }
 
 /// <summary>
-/// 低代码运行时写入校验器：严格按类型转换/默认值/权限裁剪 -> Compute 规则计算 -> 字段约束与数据源校验 -> Validate 规则顺序执行。
+/// 低代码运行时写入校验器：
+/// 按 13 步命令管线拆分提供空白行剔除与 record 保护、类型转换（Step 4）、字段权限裁剪与回填核验（Step 5）、
+/// Compute 计算（Step 6）以及字段约束与数据源/唯一性校验（Step 4 约束阶段）能力，错误路径严格遵循 §7.10 契约。
 /// </summary>
 internal sealed class LowCodeRuntimeValidator(
     ISqlSugarClient db,
     ICurrentUser currentUser,
-    ILowCodeRuleEngine ruleEngine)
+    ILowCodeRuleEngine ruleEngine,
+    ISystemPageSourceRegistry? systemSourceRegistry = null,
+    IRuleReferenceLoader? referenceLoader = null,
+    ILowCodeOptionsService? optionsService = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
         PropertyNameCaseInsensitive = true
     };
 
+    /// <summary>
+    /// 兼容旧调用方的组合校验入口（供 Excel 导入等批量编排复用）：依次完成 Step 4/5 归一化、Step 5 回填核验、Step 6 Compute、约束与 save 阶段规则校验。
+    /// </summary>
     public async Task<ValidatedSavePayload> ValidateAndNormalizeAsync(
         PageConfig config,
         JsonElement body,
@@ -64,16 +74,106 @@ internal sealed class LowCodeRuntimeValidator(
         IReadOnlyDictionary<string, string> fieldPermissions,
         CancellationToken ct)
     {
+        var failures = new List<ValidationFailure>();
+        var payload = NormalizeAndCrop(
+            config,
+            body,
+            isUpdate,
+            existingHeaderValues,
+            existingDetailsByTable,
+            fieldPermissions,
+            failures,
+            out var headerConversionErrorFields);
+
+        await VerifySourceFillAsync(config, payload, ct);
+
+        var ruleContext = await BuildRuleEvalContextAsync(
+            config,
+            payload.HeaderValues,
+            BuildDetailDicts(payload),
+            paramSnapshot: null,
+            tenantId,
+            existingHeaderId,
+            docStatus: 0,
+            userContext: null,
+            ct);
+
+        ApplyComputeRules(config, payload, ruleContext);
+
+        await ValidateConstraintsAsync(
+            config,
+            payload,
+            isUpdate,
+            tenantId,
+            existingHeaderId,
+            headerConversionErrorFields,
+            failures,
+            ct);
+
+        var detailRowDicts = BuildDetailDicts(payload);
+        var evalCtx = await BuildRuleEvalContextAsync(
+            config,
+            payload.HeaderValues,
+            detailRowDicts,
+            paramSnapshot: null,
+            tenantId,
+            existingHeaderId,
+            docStatus: 0,
+            userContext: null,
+            ct);
+
+        var issues = ruleEngine.EvaluateValidateIssues(config, evalCtx, stage: "save", trigger: "save");
+        foreach (var issue in issues)
+        {
+            if (string.Equals(issue.Level, "warn", StringComparison.Ordinal))
+                continue;
+
+            var targetField = !string.IsNullOrWhiteSpace(issue.Field) ? issue.Field : issue.Target;
+            if (string.IsNullOrWhiteSpace(targetField))
+            {
+                throw new BizException(issue.Message, 422, 422);
+            }
+
+            var errPath = issue.ScopeKind == "detail" && issue.DetailCode is not null && issue.RowIndex.HasValue
+                ? $"details.{issue.DetailCode}[{issue.RowIndex.Value}].{targetField}"
+                : $"head.{targetField}";
+
+            failures.Add(new ValidationFailure(errPath, issue.Message)
+            {
+                ErrorCode = "RULE_VALIDATION_FAILED"
+            });
+        }
+
+        if (failures.Count > 0)
+        {
+            throw new ValidationException(failures);
+        }
+
+        return payload;
+    }
+
+    /// <summary>
+    /// Step 4a + Step 5a：剔除空白明细行、拒绝手工修改 record 执行记录表、类型转换，并按字段权限与流水号规则裁剪提交值。
+    /// </summary>
+    public ValidatedSavePayload NormalizeAndCrop(
+        PageConfig config,
+        JsonElement body,
+        bool isUpdate,
+        IReadOnlyDictionary<string, object?>? existingHeaderValues,
+        IReadOnlyDictionary<string, Dictionary<long, Dictionary<string, object?>>>? existingDetailsByTable,
+        IReadOnlyDictionary<string, string> fieldPermissions,
+        List<ValidationFailure> failures,
+        out HashSet<string> headerConversionErrorFields)
+    {
         if (body.ValueKind != JsonValueKind.Object)
         {
             throw new BizException("请求体必须是 JSON 对象");
         }
 
-        var failures = new List<ValidationFailure>();
         var payload = new ValidatedSavePayload();
-        var headerConversionErrorFields = new HashSet<string>(StringComparer.Ordinal);
+        headerConversionErrorFields = new HashSet<string>(StringComparer.Ordinal);
 
-        // 1. 第一阶段：单头类型转换、默认值注入与 ReadOnly/Hidden 权限保留
+        // 1. 单头类型转换、默认值注入与权限/流水号裁剪
         var headerFields = config.Header?.Fields ?? [];
         foreach (var field in headerFields)
         {
@@ -86,26 +186,28 @@ internal sealed class LowCodeRuntimeValidator(
 
             if (isUpdate && isReadOnlyOrHidden)
             {
-                // 编辑时忽略 Hidden 与 ReadOnly 字段的客户端入参，保留数据库原值（后续 compute 规则仍可重算覆盖）
                 if (existingHeaderValues is not null && existingHeaderValues.TryGetValue(field.Code, out var prev))
                 {
                     convertedValue = prev;
                 }
             }
-            else if (isUpdate && isSerial)
+            else if (isSerial)
             {
-                // 流水号字段在编辑时不覆盖已有值
-                if (existingHeaderValues is not null && existingHeaderValues.TryGetValue(field.Code, out var prev) && !IsNullOrEmptyValue(prev))
+                // Step 5：流水号字段忽略客户端提交值且编辑不可改
+                if (isUpdate)
                 {
-                    convertedValue = prev;
-                }
-                else if (TryGetPropertyIgnoreCase(body, field.Code, out var rawEl))
-                {
-                    if (!TryConvertFieldValue(field, rawEl, out convertedValue, out var errMsg))
+                    if (existingHeaderValues is not null && existingHeaderValues.TryGetValue(field.Code, out var prev) && !IsNullOrEmptyValue(prev))
                     {
-                        failures.Add(new ValidationFailure(field.Code, errMsg!));
-                        hasConversionError = true;
+                        convertedValue = prev;
                     }
+                    else
+                    {
+                        payload.PendingHeaderSerialFields.Add(field.Code);
+                    }
+                }
+                else
+                {
+                    payload.PendingHeaderSerialFields.Add(field.Code);
                 }
             }
             else
@@ -114,22 +216,14 @@ internal sealed class LowCodeRuntimeValidator(
                 {
                     if (!TryConvertFieldValue(field, rawEl, out convertedValue, out var errMsg))
                     {
-                        failures.Add(new ValidationFailure(field.Code, errMsg!));
+                        failures.Add(new ValidationFailure($"head.{field.Code}", errMsg!));
                         hasConversionError = true;
                     }
                 }
 
-                // 新增（或客户端未传/为空时）处理默认值与流水号标记
-                if (!hasConversionError && !isUpdate)
+                if (!hasConversionError && !isUpdate && IsNullOrEmptyValue(convertedValue))
                 {
-                    if (isSerial && IsNullOrEmptyValue(convertedValue))
-                    {
-                        payload.PendingHeaderSerialFields.Add(field.Code);
-                    }
-                    else if (IsNullOrEmptyValue(convertedValue))
-                    {
-                        convertedValue = ResolveNonSerialDefault(field);
-                    }
+                    convertedValue = ResolveNonSerialDefault(field);
                 }
             }
 
@@ -141,7 +235,7 @@ internal sealed class LowCodeRuntimeValidator(
             payload.HeaderValues[field.Code] = convertedValue;
         }
 
-        // 1b. 解析单身明细行（类型转换、默认值注入与 ReadOnly/Hidden 权限保留）
+        // 2. 单身明细行（blankRow 剔除、kind == "record" 拒绝、类型转换与权限裁剪）
         var details = config.Details ?? [];
         foreach (var detail in details)
         {
@@ -153,27 +247,67 @@ internal sealed class LowCodeRuntimeValidator(
                     ? map
                     : new Dictionary<long, Dictionary<string, object?>>();
 
+            var isRecordDetail = string.Equals(detail.Kind, "record", StringComparison.Ordinal);
+            var hasSubmittedDetailProp = TryGetPropertyIgnoreCase(body, detail.Code, out var detailProp)
+                && detailProp.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
+
             var submittedElements = new List<JsonElement>();
-            if (TryGetPropertyIgnoreCase(body, detail.Code, out var detailProp))
+            if (hasSubmittedDetailProp)
             {
                 if (detailProp.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var item in detailProp.EnumerateArray())
                     {
+                        // Step 4：提交前先剔除“所有业务字段均为空且无已有 ID”的空白行
+                        if (IsBlankDetailRow(item, detail))
+                            continue;
+
                         submittedElements.Add(item);
                     }
                 }
-                else if (detailProp.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+                else
                 {
-                    failures.Add(new ValidationFailure(detail.Code, $"明细表 '{detail.Title}' 必须是数组"));
+                    if (isRecordDetail)
+                    {
+                        throw new BizException("执行记录表不允许手工编辑或删除，请通过业务操作追加", 422, 422);
+                    }
+
+                    failures.Add(new ValidationFailure($"details.{detail.Code}", $"{detail.Title}必须是数组"));
                     payload.DeletedDetailIds[detail.Code] = [];
                     continue;
                 }
             }
 
+            // Step 4：kind == "record" 执行记录表禁止手工新增、修改或删除
+            if (isRecordDetail)
+            {
+                if (!isUpdate)
+                {
+                    if (submittedElements.Count > 0)
+                    {
+                        throw new BizException("执行记录表不允许手工编辑或删除，请通过业务操作追加", 422, 422);
+                    }
+
+                    payload.DeletedDetailIds[detail.Code] = [];
+                    continue;
+                }
+
+                if (!hasSubmittedDetailProp)
+                {
+                    CopyExistingRecordRows(detail, existingDetailMap, detailRows);
+                    payload.DeletedDetailIds[detail.Code] = [];
+                    continue;
+                }
+
+                ValidateUnmodifiedRecordRowsOrThrow(detail, submittedElements, existingDetailMap);
+                CopyExistingRecordRows(detail, existingDetailMap, detailRows);
+                payload.DeletedDetailIds[detail.Code] = [];
+                continue;
+            }
+
             if (!isUpdate && !detail.AllowAdd && submittedElements.Count > 0)
             {
-                failures.Add(new ValidationFailure(detail.Code, $"{detail.Title}不允许新增明细行"));
+                failures.Add(new ValidationFailure($"details.{detail.Code}", $"{detail.Title}不允许新增明细行"));
                 payload.DeletedDetailIds[detail.Code] = [];
                 continue;
             }
@@ -183,7 +317,7 @@ internal sealed class LowCodeRuntimeValidator(
             for (var rowIdx = 0; rowIdx < submittedElements.Count; rowIdx++)
             {
                 var rowEl = submittedElements[rowIdx];
-                var rowPrefix = $"{detail.Code}[{rowIdx}]";
+                var rowPrefix = $"details.{detail.Code}[{rowIdx}]";
 
                 if (rowEl.ValueKind != JsonValueKind.Object)
                 {
@@ -197,7 +331,7 @@ internal sealed class LowCodeRuntimeValidator(
                 {
                     if (!TryParseSnowflakeId(idEl, out var parsedId))
                     {
-                        failures.Add(new ValidationFailure($"{rowPrefix}.id", "明细行 ID 格式无效"));
+                        failures.Add(new ValidationFailure($"{rowPrefix}.id", $"{detail.Title}第 {rowIdx + 1} 行标识格式无效"));
                         continue;
                     }
 
@@ -212,13 +346,13 @@ internal sealed class LowCodeRuntimeValidator(
                 {
                     if (!isUpdate || !existingDetailMap.TryGetValue(rowId.Value, out existingRowValues))
                     {
-                        failures.Add(new ValidationFailure($"{rowPrefix}.id", $"明细行 '{rowId.Value}' 不存在或不属于当前单据"));
+                        failures.Add(new ValidationFailure($"{rowPrefix}.id", $"{detail.Title}第 {rowIdx + 1} 行记录不存在或不属于当前单据"));
                         continue;
                     }
 
                     if (!seenExistingIds.Add(rowId.Value))
                     {
-                        failures.Add(new ValidationFailure($"{rowPrefix}.id", $"明细行 '{rowId.Value}' 重复提交"));
+                        failures.Add(new ValidationFailure($"{rowPrefix}.id", $"{detail.Title}第 {rowIdx + 1} 行重复提交"));
                         continue;
                     }
                 }
@@ -261,19 +395,22 @@ internal sealed class LowCodeRuntimeValidator(
                             convertedValue = prev;
                         }
                     }
-                    else if (!isNewRow && isSerial)
+                    else if (isSerial)
                     {
-                        if (existingRowValues is not null && existingRowValues.TryGetValue(field.Code, out var prev) && !IsNullOrEmptyValue(prev))
+                        if (!isNewRow)
                         {
-                            convertedValue = prev;
-                        }
-                        else if (TryGetPropertyIgnoreCase(rowEl, field.Code, out var rawEl))
-                        {
-                            if (!TryConvertFieldValue(field, rawEl, out convertedValue, out var errMsg))
+                            if (existingRowValues is not null && existingRowValues.TryGetValue(field.Code, out var prev) && !IsNullOrEmptyValue(prev))
                             {
-                                failures.Add(new ValidationFailure(fieldPath, errMsg!));
-                                hasConversionError = true;
+                                convertedValue = prev;
                             }
+                            else
+                            {
+                                normalizedRow.PendingSerialFields.Add(field.Code);
+                            }
+                        }
+                        else
+                        {
+                            normalizedRow.PendingSerialFields.Add(field.Code);
                         }
                     }
                     else
@@ -287,16 +424,9 @@ internal sealed class LowCodeRuntimeValidator(
                             }
                         }
 
-                        if (!hasConversionError && isNewRow)
+                        if (!hasConversionError && isNewRow && IsNullOrEmptyValue(convertedValue))
                         {
-                            if (isSerial && IsNullOrEmptyValue(convertedValue))
-                            {
-                                normalizedRow.PendingSerialFields.Add(field.Code);
-                            }
-                            else if (IsNullOrEmptyValue(convertedValue))
-                            {
-                                convertedValue = ResolveNonSerialDefault(field);
-                            }
+                            convertedValue = ResolveNonSerialDefault(field);
                         }
                     }
 
@@ -311,28 +441,187 @@ internal sealed class LowCodeRuntimeValidator(
                 detailRows.Add(normalizedRow);
             }
 
-            // 计算本次需软删除的明细行并检查 allowDelete
             var deletedIds = existingDetailMap.Keys
                 .Where(existingId => !seenExistingIds.Contains(existingId))
                 .ToList();
 
             if (isUpdate && deletedIds.Count > 0 && !detail.AllowDelete)
             {
-                failures.Add(new ValidationFailure(detail.Code, $"{detail.Title}不允许删除明细行"));
+                failures.Add(new ValidationFailure($"details.{detail.Code}", $"{detail.Title}不允许删除明细行"));
             }
 
             payload.DeletedDetailIds[detail.Code] = deletedIds;
         }
 
-        // 2. 第二阶段：按拓扑顺序执行全部 compute 规则（ReadOnly / Hidden 目标字段仍由后端计算并持久化）
-        var detailRowDicts = payload.DetailRows.ToDictionary(
-            kv => kv.Key,
-            kv => kv.Value.Select(r => r.Values).ToList(),
-            StringComparer.Ordinal);
+        return payload;
+    }
 
-        ruleEngine.ApplyComputeRules(config, payload.HeaderValues, detailRowDicts);
+    /// <summary>
+    /// Step 5b：按字段 <c>Source.Fill</c> 声明从数据源重新核验并覆盖回填字段值，防止客户端篡改。
+    /// </summary>
+    public async Task VerifySourceFillAsync(
+        PageConfig config,
+        ValidatedSavePayload payload,
+        CancellationToken ct)
+    {
+        if (optionsService is null)
+            return;
 
-        // 若某字段由计算规则赋值，则不再将其标记为待生成流水号
+        var headerFields = config.Header?.Fields ?? [];
+        var headerFieldsByCode = headerFields.ToDictionary(f => f.Code, StringComparer.Ordinal);
+        await VerifyTableRowSourceFillAsync(headerFields, headerFieldsByCode, payload.HeaderValues, ct);
+
+        foreach (var detail in config.Details ?? [])
+        {
+            if (string.Equals(detail.Kind, "record", StringComparison.Ordinal))
+                continue;
+
+            var rows = payload.DetailRows.GetValueOrDefault(detail.Code);
+            if (rows is null || rows.Count == 0)
+                continue;
+
+            var detailFields = detail.Fields ?? [];
+            var detailFieldsByCode = detailFields.ToDictionary(f => f.Code, StringComparer.Ordinal);
+            foreach (var row in rows)
+            {
+                await VerifyTableRowSourceFillAsync(detailFields, detailFieldsByCode, row.Values, ct);
+            }
+        }
+    }
+
+    private async Task VerifyTableRowSourceFillAsync(
+        IReadOnlyList<FieldConfig> fields,
+        IReadOnlyDictionary<string, FieldConfig> fieldsByCode,
+        IDictionary<string, object?> rowValues,
+        CancellationToken ct)
+    {
+        foreach (var field in fields)
+        {
+            if (field.Source?.Fill is not { ValueKind: JsonValueKind.Object } fillEl)
+                continue;
+
+            if (!rowValues.TryGetValue(field.Code, out var rawVal) || IsNullOrEmptyValue(rawVal))
+                continue;
+
+            var valueStr = Convert.ToString(rawVal, CultureInfo.InvariantCulture);
+            if (string.IsNullOrWhiteSpace(valueStr))
+                continue;
+
+            RuntimeOptionsResponse optionsResp;
+            try
+            {
+                optionsResp = await optionsService!.QueryOptionsAsync(new RuntimeOptionsQueryRequest
+                {
+                    Source = field.Source,
+                    Values = [JsonSerializer.SerializeToElement(valueStr, JsonOptions)],
+                    Page = 1,
+                    PageSize = 20
+                }, ct);
+            }
+            catch (BizException)
+            {
+                continue;
+            }
+
+            var matched = optionsResp.Items.FirstOrDefault(item =>
+                string.Equals(Convert.ToString(item.Value, CultureInfo.InvariantCulture), valueStr, StringComparison.Ordinal));
+            if (matched?.Raw is null)
+                continue;
+
+            foreach (var prop in fillEl.EnumerateObject())
+            {
+                var targetCode = prop.Name;
+                var sourceCol = prop.Value.ValueKind == JsonValueKind.String ? prop.Value.GetString() : null;
+                if (string.IsNullOrWhiteSpace(targetCode) || string.IsNullOrWhiteSpace(sourceCol))
+                    continue;
+
+                if (!fieldsByCode.TryGetValue(targetCode, out var targetField))
+                    continue;
+
+                if (!matched.Raw.TryGetValue(sourceCol, out var rawFillVal))
+                    continue;
+
+                if (rawFillVal is null)
+                {
+                    rowValues[targetCode] = null;
+                    continue;
+                }
+
+                var fillObjEl = JsonSerializer.SerializeToElement(rawFillVal, JsonOptions);
+                if (TryConvertFieldValue(targetField, fillObjEl, out var convertedFill, out _))
+                {
+                    rowValues[targetCode] = convertedFill;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 构建包含 <c>head.*</c>、<c>details.*</c>、<c>ref.*</c>、<c>param.*</c>、<c>user.*</c> 与 <c>today</c> 的完整规则求值上下文。
+    /// </summary>
+    public async Task<RuleEvalContext> BuildRuleEvalContextAsync(
+        PageConfig config,
+        IReadOnlyDictionary<string, object?> headerValues,
+        IReadOnlyDictionary<string, List<Dictionary<string, object?>>> detailRowDicts,
+        IParamSnapshot? paramSnapshot,
+        long tenantId,
+        long? recordId,
+        int docStatus,
+        IReadOnlyDictionary<string, object?>? userContext,
+        CancellationToken ct)
+    {
+        var headerCtx = new Dictionary<string, object?>(headerValues, StringComparer.Ordinal)
+        {
+            ["doc_status"] = docStatus
+        };
+        if (recordId.HasValue && recordId.Value > 0)
+        {
+            headerCtx["id"] = recordId.Value;
+        }
+
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, object?>>? refData = null;
+        IReadOnlyDictionary<string, object?>? paramValues = null;
+
+        if (referenceLoader is not null)
+        {
+            if (referenceLoader.ExtractReferencedFields(config).Count > 0)
+            {
+                refData = await referenceLoader.LoadRefDataAsync(
+                    db,
+                    config,
+                    tenantId,
+                    headerCtx,
+                    detailRowDicts,
+                    rowIndex: null,
+                    detailCode: null,
+                    ct);
+            }
+
+            if (paramSnapshot is not null && referenceLoader.ExtractReferencedParamKeys(config).Count > 0)
+            {
+                paramValues = await referenceLoader.ResolveParamValuesAsync(paramSnapshot, config, scopeContext: null, ct);
+            }
+        }
+
+        return new RuleEvalContext
+        {
+            Header = headerCtx,
+            Details = detailRowDicts,
+            RefData = refData,
+            ParamValues = paramValues,
+            User = userContext ?? BuildDefaultUserContext(tenantId),
+            Today = DateOnly.FromDateTime(DateTime.UtcNow)
+        };
+    }
+
+    /// <summary>
+    /// Step 6：执行 <c>compute</c> 计算规则并清理被计算规则接管的待生成流水号标记。
+    /// </summary>
+    public void ApplyComputeRules(PageConfig config, ValidatedSavePayload payload, RuleEvalContext context)
+    {
+        var detailRowDicts = BuildDetailDicts(payload);
+        ruleEngine.ApplyComputeRules(config, context, payload.HeaderValues, detailRowDicts);
+
         foreach (var rule in (config.Rules ?? []).Where(r => string.Equals(r.Type, "compute", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(r.Target)))
         {
             if (rule.Scope is null || rule.Scope.IsHeader)
@@ -348,21 +637,35 @@ internal sealed class LowCodeRuntimeValidator(
                 }
             }
         }
+    }
 
-        // 3. 第三阶段：字段约束、唯一性及数据源存在性校验（dict / options / page / entity）
+    /// <summary>
+    /// Step 4b：校验必填、长度、精度、唯一性、数据源存在性以及明细最少行数/联合唯一键（失败抛出 400）。
+    /// </summary>
+    public async Task ValidateConstraintsAsync(
+        PageConfig config,
+        ValidatedSavePayload payload,
+        bool isUpdate,
+        long tenantId,
+        long? existingHeaderId,
+        HashSet<string> headerConversionErrorFields,
+        List<ValidationFailure> failures,
+        CancellationToken ct)
+    {
         var dictCache = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var pageCache = new Dictionary<string, (LcPage? Page, PageConfig? Config)>(StringComparer.Ordinal);
 
+        var headerFields = config.Header?.Fields ?? [];
         foreach (var field in headerFields)
         {
             if (headerConversionErrorFields.Contains(field.Code))
                 continue;
 
-            var skipRequired = !isUpdate && payload.PendingHeaderSerialFields.Contains(field.Code);
+            var skipRequired = payload.PendingHeaderSerialFields.Contains(field.Code);
             payload.HeaderValues.TryGetValue(field.Code, out var val);
             await ValidateFieldConstraintsAsync(
                 field,
-                field.Code,
+                $"head.{field.Code}",
                 val,
                 skipRequired,
                 tenantId,
@@ -382,7 +685,7 @@ internal sealed class LowCodeRuntimeValidator(
                 continue;
 
             var exists = await CheckHeaderUniqueConflictAsync(
-                config.Basic.Code,
+                config,
                 field.Code,
                 val!,
                 tenantId,
@@ -390,27 +693,30 @@ internal sealed class LowCodeRuntimeValidator(
 
             if (exists)
             {
-                failures.Add(new ValidationFailure(field.Code, $"{field.Label} '{FormatDisplayValue(val)}' 已存在"));
+                failures.Add(new ValidationFailure($"head.{field.Code}", $"{field.Label} '{FormatDisplayValue(val)}' 已存在"));
             }
         }
 
         // 明细行字段约束、minRows、uniqueBy 与字段级 Unique 校验
-        foreach (var detail in details)
+        foreach (var detail in config.Details ?? [])
         {
+            if (string.Equals(detail.Kind, "record", StringComparison.Ordinal))
+                continue;
+
             var detailRows = payload.DetailRows.GetValueOrDefault(detail.Code) ?? [];
+            var detailFieldsByCode = (detail.Fields ?? []).ToDictionary(f => f.Code, f => f.Label, StringComparer.Ordinal);
 
             for (var rIdx = 0; rIdx < detailRows.Count; rIdx++)
             {
                 var row = detailRows[rIdx];
-                var rowPrefix = $"{detail.Code}[{rIdx}]";
-                var isNewRow = row.IsNew;
+                var rowPrefix = $"details.{detail.Code}[{rIdx}]";
 
                 foreach (var field in detail.Fields ?? [])
                 {
                     if (row.ConversionErrorFields.Contains(field.Code))
                         continue;
 
-                    var skipRequired = isNewRow && row.PendingSerialFields.Contains(field.Code);
+                    var skipRequired = row.PendingSerialFields.Contains(field.Code);
                     row.Values.TryGetValue(field.Code, out var val);
                     await ValidateFieldConstraintsAsync(
                         field,
@@ -427,12 +733,16 @@ internal sealed class LowCodeRuntimeValidator(
 
             if (detail.MinRows.HasValue && detail.MinRows.Value > 0 && detailRows.Count < detail.MinRows.Value)
             {
-                failures.Add(new ValidationFailure(detail.Code, $"{detail.Title}至少需要 {detail.MinRows.Value} 行明细"));
+                failures.Add(new ValidationFailure($"details.{detail.Code}", $"{detail.Title}至少需要 {detail.MinRows.Value} 行明细"));
             }
 
             if (detail.UniqueBy is { Count: > 0 } && detailRows.Count > 1)
             {
                 var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+                var uniqueLabels = detail.UniqueBy
+                    .Select(code => detailFieldsByCode.TryGetValue(code, out var lbl) ? lbl : code)
+                    .ToList();
+
                 for (var rIdx = 0; rIdx < detailRows.Count; rIdx++)
                 {
                     var row = detailRows[rIdx];
@@ -460,8 +770,8 @@ internal sealed class LowCodeRuntimeValidator(
                     if (!seenKeys.Add(compositeKey))
                     {
                         failures.Add(new ValidationFailure(
-                            $"{detail.Code}[{rIdx}].{detail.UniqueBy[0]}",
-                            $"明细表 '{detail.Title}' 中存在重复的唯一键组合 ({string.Join(", ", detail.UniqueBy)})"));
+                            $"details.{detail.Code}[{rIdx}].{detail.UniqueBy[0]}",
+                            $"{detail.Title}中第 {rIdx + 1} 行 {string.Join("、", uniqueLabels)} 组合重复"));
                     }
                 }
             }
@@ -482,13 +792,13 @@ internal sealed class LowCodeRuntimeValidator(
                     if (!seenColVals.Add(keyStr))
                     {
                         failures.Add(new ValidationFailure(
-                            $"{detail.Code}[{rIdx}].{field.Code}",
-                            $"{field.Label} '{FormatDisplayValue(val)}' 在明细中重复"));
+                            $"details.{detail.Code}[{rIdx}].{field.Code}",
+                            $"{field.Label} '{FormatDisplayValue(val)}' 在{detail.Title}中重复"));
                         continue;
                     }
 
                     var conflict = await CheckDetailUniqueConflictAsync(
-                        config.Basic.Code,
+                        config,
                         detail.Code,
                         field.Code,
                         val!,
@@ -497,33 +807,141 @@ internal sealed class LowCodeRuntimeValidator(
                     if (conflict)
                     {
                         failures.Add(new ValidationFailure(
-                            $"{detail.Code}[{rIdx}].{field.Code}",
+                            $"details.{detail.Code}[{rIdx}].{field.Code}",
                             $"{field.Label} '{FormatDisplayValue(val)}' 已存在"));
                     }
                 }
             }
         }
 
-        // 4. 第四阶段：执行 validate 业务规则校验
-        var violations = ruleEngine.EvaluateValidateRules(config, payload.HeaderValues, detailRowDicts, trigger: "save");
-        foreach (var v in violations)
-        {
-            var errPath = v.ScopeKind == "detail" && v.DetailCode is not null && v.RowIndex.HasValue
-                ? (string.IsNullOrWhiteSpace(v.Target) ? $"{v.DetailCode}[{v.RowIndex.Value}]" : $"{v.DetailCode}[{v.RowIndex.Value}].{v.Target}")
-                : (string.IsNullOrWhiteSpace(v.Target) ? v.RuleId : v.Target);
-
-            failures.Add(new ValidationFailure(errPath, v.Message)
-            {
-                ErrorCode = "RULE_VALIDATION_FAILED"
-            });
-        }
-
         if (failures.Count > 0)
         {
             throw new ValidationException(failures);
         }
+    }
 
-        return payload;
+    internal static Dictionary<string, List<Dictionary<string, object?>>> BuildDetailDicts(ValidatedSavePayload payload)
+        => payload.DetailRows.ToDictionary(
+            kv => kv.Key,
+            kv => kv.Value.Select(r => r.Values).ToList(),
+            StringComparer.Ordinal);
+
+    private IReadOnlyDictionary<string, object?> BuildDefaultUserContext(long tenantId)
+        => new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["id"] = currentUser.UserId,
+            ["account"] = currentUser.Account,
+            ["orgId"] = currentUser.OrgId,
+            ["tenantId"] = tenantId
+        };
+
+    private static bool IsBlankDetailRow(JsonElement rowEl, DetailTableConfig detail)
+    {
+        if (rowEl.ValueKind != JsonValueKind.Object)
+            return false;
+
+        if (TryGetPropertyIgnoreCase(rowEl, "id", out var idEl)
+            && idEl.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
+            && TryParseSnowflakeId(idEl, out var parsedId)
+            && parsedId > 0)
+        {
+            return false;
+        }
+
+        foreach (var field in detail.Fields ?? [])
+        {
+            if (TryGetPropertyIgnoreCase(rowEl, field.Code, out var fieldEl) && !IsBlankJsonValue(fieldEl))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsBlankJsonValue(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.Null or JsonValueKind.Undefined => true,
+        JsonValueKind.String => string.IsNullOrWhiteSpace(el.GetString()),
+        JsonValueKind.Array => el.GetArrayLength() == 0,
+        _ => false
+    };
+
+    private static void CopyExistingRecordRows(
+        DetailTableConfig detail,
+        Dictionary<long, Dictionary<string, object?>> existingDetailMap,
+        List<NormalizedDetailRow> targetRows)
+    {
+        var sortIdx = 1;
+        foreach (var (rowId, rowDict) in existingDetailMap.OrderBy(k => k.Key))
+        {
+            var nr = new NormalizedDetailRow
+            {
+                Id = rowId,
+                Sort = sortIdx++
+            };
+            foreach (var field in detail.Fields ?? [])
+            {
+                nr.Values[field.Code] = rowDict.TryGetValue(field.Code, out var v) ? v : null;
+            }
+            targetRows.Add(nr);
+        }
+    }
+
+    private static void ValidateUnmodifiedRecordRowsOrThrow(
+        DetailTableConfig detail,
+        List<JsonElement> submittedElements,
+        Dictionary<long, Dictionary<string, object?>> existingDetailMap)
+    {
+        var seenIds = new HashSet<long>();
+        foreach (var rowEl in submittedElements)
+        {
+            if (rowEl.ValueKind != JsonValueKind.Object
+                || !TryGetPropertyIgnoreCase(rowEl, "id", out var idEl)
+                || !TryParseSnowflakeId(idEl, out var rowId)
+                || rowId <= 0
+                || !existingDetailMap.TryGetValue(rowId, out var existingRow)
+                || !seenIds.Add(rowId))
+            {
+                throw new BizException("执行记录表不允许手工编辑或删除，请通过业务操作追加", 422, 422);
+            }
+
+            foreach (var field in detail.Fields ?? [])
+            {
+                if (!TryGetPropertyIgnoreCase(rowEl, field.Code, out var rawEl))
+                    continue;
+
+                if (!TryConvertFieldValue(field, rawEl, out var submittedVal, out _))
+                {
+                    throw new BizException("执行记录表不允许手工编辑或删除，请通过业务操作追加", 422, 422);
+                }
+
+                existingRow.TryGetValue(field.Code, out var existingVal);
+                if (!AreFieldValuesEqual(existingVal, submittedVal))
+                {
+                    throw new BizException("执行记录表不允许手工编辑或删除，请通过业务操作追加", 422, 422);
+                }
+            }
+        }
+
+        if (seenIds.Count != existingDetailMap.Count)
+        {
+            throw new BizException("执行记录表不允许手工编辑或删除，请通过业务操作追加", 422, 422);
+        }
+    }
+
+    private static bool AreFieldValuesEqual(object? a, object? b)
+    {
+        if (IsNullOrEmptyValue(a) && IsNullOrEmptyValue(b))
+            return true;
+        if (a is null || b is null)
+            return false;
+        if (a is decimal da && b is decimal db)
+            return da == db;
+        if (a is DateTime dta && b is DateTime dtb)
+            return dta.ToUniversalTime() == dtb.ToUniversalTime();
+        return string.Equals(
+            Convert.ToString(a, CultureInfo.InvariantCulture),
+            Convert.ToString(b, CultureInfo.InvariantCulture),
+            StringComparison.Ordinal);
     }
 
     private async Task ValidateFieldConstraintsAsync(
@@ -593,7 +1011,7 @@ internal sealed class LowCodeRuntimeValidator(
                 {
                     if (!validValues.Contains(itemVal))
                     {
-                        failures.Add(new ValidationFailure(errorPath, $"{field.Label}的值 '{itemVal}' 在字典 '{dictCode}' 中不存在或已停用"));
+                        failures.Add(new ValidationFailure(errorPath, $"{field.Label}的值 '{itemVal}' 在字典选项中不存在或已停用"));
                         break;
                     }
                 }
@@ -664,7 +1082,7 @@ internal sealed class LowCodeRuntimeValidator(
 
         if (cached.Page is null || cached.Config is null)
         {
-            failures.Add(new ValidationFailure(errorPath, $"{field.Label}引用的页面 '{pageCode}' 不存在或尚未发布"));
+            failures.Add(new ValidationFailure(errorPath, $"{field.Label}关联引用页面不存在或尚未发布"));
             return;
         }
 
@@ -673,12 +1091,16 @@ internal sealed class LowCodeRuntimeValidator(
 
         if (!string.Equals(valueField, "id", StringComparison.Ordinal) && targetField is null)
         {
-            failures.Add(new ValidationFailure(errorPath, $"{field.Label}引用页面的值字段 '{valueField}' 不存在"));
+            failures.Add(new ValidationFailure(errorPath, $"{field.Label}关联引用字段配置无效"));
             return;
         }
 
-        var physicalTable = QuoteIdent($"lc_{cached.Page.Code}");
-        var colIdent = QuoteIdent(valueField);
+        var refSchema = LowCodeTableSchemaHelper.ResolveHeaderSchema(cached.Page.Code, cached.Config, systemSourceRegistry);
+        var physicalTable = QuoteIdent(refSchema.PhysicalTable);
+        var physicalCol = string.Equals(valueField, "id", StringComparison.Ordinal)
+            ? "id"
+            : LowCodeTableSchemaHelper.GetPhysicalColumnName(valueField, refSchema.IsSystemStorage, refSchema.SystemFieldCodes);
+        var colIdent = QuoteIdent(physicalCol);
 
         foreach (var itemVal in ExtractCandidateValues(field, value))
         {
@@ -720,7 +1142,7 @@ internal sealed class LowCodeRuntimeValidator(
 
             if (count == 0)
             {
-                failures.Add(new ValidationFailure(errorPath, $"{field.Label}的值 '{itemVal}' 在引用页面 '{pageCode}' 中不存在"));
+                failures.Add(new ValidationFailure(errorPath, $"{field.Label}的值 '{itemVal}' 在关联单据中不存在"));
                 break;
             }
         }
@@ -745,7 +1167,7 @@ internal sealed class LowCodeRuntimeValidator(
             {
                 if (!long.TryParse(itemVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var entityId) || entityId <= 0)
                 {
-                    failures.Add(new ValidationFailure(errorPath, $"{field.Label}的值 '{itemVal}' 不是有效的实体 ID"));
+                    failures.Add(new ValidationFailure(errorPath, $"{field.Label}的值 '{itemVal}' 不是有效的实体标识"));
                     break;
                 }
 
@@ -762,7 +1184,7 @@ internal sealed class LowCodeRuntimeValidator(
 
                 if (!exists)
                 {
-                    failures.Add(new ValidationFailure(errorPath, $"{field.Label}的值 '{itemVal}' 在系统数据 '{entityType}' 中不存在或已停用"));
+                    failures.Add(new ValidationFailure(errorPath, $"{field.Label}的值 '{itemVal}' 在系统数据中不存在或已停用"));
                     break;
                 }
             }
@@ -790,14 +1212,15 @@ internal sealed class LowCodeRuntimeValidator(
     }
 
     private async Task<bool> CheckHeaderUniqueConflictAsync(
-        string pageCode,
+        PageConfig config,
         string columnCode,
         object value,
         long tenantId,
         long? excludeId)
     {
-        var table = QuoteIdent($"lc_{pageCode}");
-        var col = QuoteIdent(columnCode);
+        var schema = LowCodeTableSchemaHelper.ResolveHeaderSchema(config.Basic.Code, config, systemSourceRegistry);
+        var table = QuoteIdent(schema.PhysicalTable);
+        var col = QuoteIdent(LowCodeTableSchemaHelper.GetPhysicalColumnName(columnCode, schema.IsSystemStorage, schema.SystemFieldCodes));
 
         var sql = excludeId.HasValue
             ? $"SELECT COUNT(1) FROM {table} WHERE \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 AND {col} = @val AND \"id\" <> @excludeId"
@@ -818,15 +1241,16 @@ internal sealed class LowCodeRuntimeValidator(
     }
 
     private async Task<bool> CheckDetailUniqueConflictAsync(
-        string pageCode,
+        PageConfig config,
         string detailCode,
         string columnCode,
         object value,
         long tenantId,
         long? excludeDetailId)
     {
-        var table = QuoteIdent($"lc_{pageCode}_{detailCode}");
-        var col = QuoteIdent(columnCode);
+        var schema = LowCodeTableSchemaHelper.ResolveDetailSchema(config.Basic.Code, detailCode, config, systemSourceRegistry);
+        var table = QuoteIdent(schema.PhysicalTable);
+        var col = QuoteIdent(LowCodeTableSchemaHelper.GetPhysicalColumnName(columnCode, schema.IsSystemStorage, schema.SystemFieldCodes));
 
         var sql = excludeDetailId.HasValue
             ? $"SELECT COUNT(1) FROM {table} WHERE \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 AND {col} = @val AND \"id\" <> @excludeId"
@@ -1293,5 +1717,5 @@ internal sealed class LowCodeRuntimeValidator(
         => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
 
     private static string QuoteIdent(string ident)
-        => $"\"{ident.Replace("\"", "\"\"")}\"";
+        => $"\"{ident.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 }

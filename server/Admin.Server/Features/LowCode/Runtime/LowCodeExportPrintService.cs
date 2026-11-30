@@ -8,6 +8,7 @@ using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.System.Dicts.Entities;
 using MiniExcelLibs;
 using SqlSugar;
@@ -51,7 +52,8 @@ public sealed class LowCodeExportPrintService(
     IDataScopeContext dataScopeContext,
     IPermissionProvider permissionProvider,
     IFieldPermissionProvider fieldPermissionProvider,
-    LowCodeSummaryCalculator summaryCalculator) : ILowCodeExportPrintService
+    LowCodeSummaryCalculator summaryCalculator,
+    ISystemPageSourceRegistry? systemSourceRegistry = null) : ILowCodeExportPrintService
 {
     private const int MaxExportRows = 10_000;
     private const int MaxPrintBatchSize = 200;
@@ -59,11 +61,6 @@ public sealed class LowCodeExportPrintService(
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
         PropertyNameCaseInsensitive = true
-    };
-
-    private static readonly HashSet<string> SupportedOperators = new(StringComparer.Ordinal)
-    {
-        "contains", "eq", "neq", "gt", "lt", "between", "isEmpty"
     };
 
     public async Task<(byte[] Content, string FileName)> ExportCsvAsync(
@@ -104,13 +101,13 @@ public sealed class LowCodeExportPrintService(
 
         var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
         var fieldPermissions = await fieldPermissionProvider.GetFieldPermissionsAsync(page.Id, userId, tenantId, ct);
+        var headerSchema = LowCodeTableSchemaHelper.ResolveHeaderSchema(page.Code, config, systemSourceRegistry);
 
         var headerFields = config.Header?.Fields ?? [];
-        var fieldsByCode = headerFields.ToDictionary(f => f.Code, StringComparer.Ordinal);
         var visibleFields = headerFields
             .Where(f => !LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"header.{f.Code}"))
             .ToList();
-        var hasAudit = isExcel && IsAuditEnabled(config);
+        var hasAudit = isExcel && LowCodeTableSchemaHelper.HasDocStatusColumn(config, headerSchema.SystemSource);
 
         var parameters = new List<SugarParameter>();
         var whereBuilder = BuildBaseWhereClause(tenantId, userId, parameters);
@@ -139,11 +136,31 @@ public sealed class LowCodeExportPrintService(
         var rows = new List<Dictionary<string, object?>>();
         if (!skipQuery)
         {
-            ApplyQueryFilters(whereBuilder, parameters, headerFields, fieldsByCode, fieldPermissions, request.Conditions, request.Keyword);
-            var orderByClause = BuildOrderByClause(request.SortBy, request.SortDesc, fieldsByCode, fieldPermissions);
+            LowCodeTableSchemaHelper.ApplyConditionsAndKeyword(
+                db,
+                page.Code,
+                config,
+                headerSchema,
+                systemSourceRegistry,
+                whereBuilder,
+                parameters,
+                fieldPermissions,
+                request.Conditions,
+                request.Keyword);
+            var orderByClause = LowCodeTableSchemaHelper.BuildOrderByClause(
+                request.SortBy,
+                request.SortDesc,
+                config,
+                headerSchema,
+                fieldPermissions);
 
-            var physicalTable = QuoteIdent($"lc_{page.Code}");
-            var selectCols = visibleFields.Select(f => QuoteIdent(f.Code)).ToList();
+            var physicalTable = QuoteIdent(headerSchema.PhysicalTable);
+            var selectCols = visibleFields
+                .Select(f => QuoteIdent(LowCodeTableSchemaHelper.GetPhysicalColumnName(
+                    f.Code,
+                    headerSchema.IsSystemStorage,
+                    headerSchema.SystemFieldCodes)))
+                .ToList();
             if (hasAudit)
             {
                 selectCols.Add("\"doc_status\"");
@@ -166,7 +183,11 @@ public sealed class LowCodeExportPrintService(
                     var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
                     foreach (var f in visibleFields)
                     {
-                        dict[f.Code] = ReadFieldCell(row[f.Code], f);
+                        var physCol = LowCodeTableSchemaHelper.GetPhysicalColumnName(
+                            f.Code,
+                            headerSchema.IsSystemStorage,
+                            headerSchema.SystemFieldCodes);
+                        dict[f.Code] = ReadFieldCell(row[physCol], f);
                     }
 
                     if (hasAudit)
@@ -213,8 +234,9 @@ public sealed class LowCodeExportPrintService(
 
         var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
         var fieldPermissions = await fieldPermissionProvider.GetFieldPermissionsAsync(page.Id, userId, tenantId, ct);
+        var headerSchema = LowCodeTableSchemaHelper.ResolveHeaderSchema(page.Code, config, systemSourceRegistry);
 
-        var rawHeaders = await LoadRawHeadersByIdsAsync(page.Code, distinctIds, tenantId, userId);
+        var rawHeaders = await LoadRawHeadersByIdsAsync(headerSchema.PhysicalTable, distinctIds, tenantId, userId);
         if (rawHeaders.Count == 0)
             return [];
 
@@ -226,13 +248,14 @@ public sealed class LowCodeExportPrintService(
         var visibleHeaderFields = (config.Header?.Fields ?? [])
             .Where(f => !LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"header.{f.Code}"))
             .ToList();
-        var hasAudit = IsAuditEnabled(config);
+        var hasAudit = LowCodeTableSchemaHelper.HasDocStatusColumn(config, headerSchema.SystemSource);
 
         // 批量加载所有明细表并按 header_id 分组，剔除 Hidden 明细字段
         var detailsByNameAndHeader = new Dictionary<string, Dictionary<long, List<Dictionary<string, object?>>>>(StringComparer.Ordinal);
         foreach (var detail in config.Details ?? [])
         {
-            var rawDetailRows = await LoadRawDetailRowsByHeaderIdsAsync(page.Code, detail.Code, accessibleIds, tenantId);
+            var detailSchema = LowCodeTableSchemaHelper.ResolveDetailSchema(page.Code, detail.Code, config, systemSourceRegistry);
+            var rawDetailRows = await LoadRawDetailRowsByHeaderIdsAsync(detailSchema.PhysicalTable, accessibleIds, tenantId);
             var visibleDetailFields = (detail.Fields ?? [])
                 .Where(f => !LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"details.{detail.Code}.{f.Code}"))
                 .ToList();
@@ -256,7 +279,11 @@ public sealed class LowCodeExportPrintService(
 
                 foreach (var f in visibleDetailFields)
                 {
-                    rawRow.TryGetValue(f.Code, out var rawVal);
+                    var physCol = LowCodeTableSchemaHelper.GetPhysicalColumnName(
+                        f.Code,
+                        detailSchema.IsSystemStorage,
+                        detailSchema.SystemFieldCodes);
+                    rawRow.TryGetValue(physCol, out var rawVal);
                     rowDict[f.Code] = ReadFieldCell(rawVal, f);
                 }
 
@@ -270,32 +297,38 @@ public sealed class LowCodeExportPrintService(
         foreach (var id in accessibleIds)
         {
             var rawHeader = headerById[id];
+            var version = LowCodeTableSchemaHelper.ReadRecordVersion(rawHeader);
             var item = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["id"] = id.ToString(CultureInfo.InvariantCulture),
-                ["rowVersion"] = Convert.ToInt32(rawHeader["row_version"], CultureInfo.InvariantCulture),
+                ["version"] = version,
+                ["rowVersion"] = version,
                 ["createdAt"] = ConvertToUtcDateTime(rawHeader["created_at"]),
                 ["updatedAt"] = ConvertToUtcDateTime(rawHeader["updated_at"])
             };
 
             if (hasAudit)
             {
-                item["docStatus"] = rawHeader["doc_status"] is null or DBNull
-                    ? 0
-                    : Convert.ToInt32(rawHeader["doc_status"], CultureInfo.InvariantCulture);
-                item["confirmedBy"] = rawHeader["confirmed_by"] is null or DBNull
-                    ? null
-                    : Convert.ToInt64(rawHeader["confirmed_by"], CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
-                item["confirmedAt"] = ConvertToUtcDateTime(rawHeader["confirmed_at"]);
-                item["auditedBy"] = rawHeader["audited_by"] is null or DBNull
-                    ? null
-                    : Convert.ToInt64(rawHeader["audited_by"], CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
-                item["auditedAt"] = ConvertToUtcDateTime(rawHeader["audited_at"]);
+                item["docStatus"] = rawHeader.TryGetValue("doc_status", out var ds) && ds is not null and not DBNull
+                    ? Convert.ToInt32(ds, CultureInfo.InvariantCulture)
+                    : 0;
+                item["confirmedBy"] = rawHeader.TryGetValue("confirmed_by", out var cb) && cb is not null and not DBNull
+                    ? Convert.ToInt64(cb, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)
+                    : null;
+                item["confirmedAt"] = rawHeader.TryGetValue("confirmed_at", out var ca) ? ConvertToUtcDateTime(ca) : null;
+                item["auditedBy"] = rawHeader.TryGetValue("audited_by", out var ab) && ab is not null and not DBNull
+                    ? Convert.ToInt64(ab, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)
+                    : null;
+                item["auditedAt"] = rawHeader.TryGetValue("audited_at", out var aa) ? ConvertToUtcDateTime(aa) : null;
             }
 
             foreach (var f in visibleHeaderFields)
             {
-                rawHeader.TryGetValue(f.Code, out var rawVal);
+                var physCol = LowCodeTableSchemaHelper.GetPhysicalColumnName(
+                    f.Code,
+                    headerSchema.IsSystemStorage,
+                    headerSchema.SystemFieldCodes);
+                rawHeader.TryGetValue(physCol, out var rawVal);
                 item[f.Code] = ReadFieldCell(rawVal, f);
             }
 
@@ -322,25 +355,65 @@ public sealed class LowCodeExportPrintService(
 
         var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
         var fieldPermissions = await fieldPermissionProvider.GetFieldPermissionsAsync(page.Id, userId, tenantId, ct);
+        var headerSchema = LowCodeTableSchemaHelper.ResolveHeaderSchema(page.Code, config, systemSourceRegistry);
 
         var headerFields = config.Header?.Fields ?? [];
-        var fieldsByCode = headerFields.ToDictionary(f => f.Code, StringComparer.Ordinal);
 
         var parameters = new List<SugarParameter>();
         var whereBuilder = BuildBaseWhereClause(tenantId, userId, parameters);
-        ApplyQueryFilters(whereBuilder, parameters, headerFields, fieldsByCode, fieldPermissions, request.Conditions, request.Keyword);
+        LowCodeTableSchemaHelper.ApplyConditionsAndKeyword(
+            db,
+            page.Code,
+            config,
+            headerSchema,
+            systemSourceRegistry,
+            whereBuilder,
+            parameters,
+            fieldPermissions,
+            request.Conditions,
+            request.Keyword);
 
         var visibleSummaryFields = headerFields
             .Where(f => !string.IsNullOrWhiteSpace(f.List?.Summary)
                         && !LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"header.{f.Code}"))
             .ToList();
 
-        return await summaryCalculator.ComputeSummaryAsync(
-            QuoteIdent($"lc_{page.Code}"),
+        if (!headerSchema.IsSystemStorage)
+        {
+            return await summaryCalculator.ComputeSummaryAsync(
+                QuoteIdent(headerSchema.PhysicalTable),
+                whereBuilder.ToString(),
+                parameters,
+                visibleSummaryFields,
+                ct);
+        }
+
+        var mappedFields = visibleSummaryFields
+            .Select(f => new FieldConfig
+            {
+                Code = LowCodeTableSchemaHelper.GetPhysicalColumnName(f.Code, true, headerSchema.SystemFieldCodes),
+                Label = f.Label,
+                DataType = f.DataType,
+                List = f.List
+            })
+            .ToList();
+
+        var rawSummary = await summaryCalculator.ComputeSummaryAsync(
+            QuoteIdent(headerSchema.PhysicalTable),
             whereBuilder.ToString(),
             parameters,
-            visibleSummaryFields,
+            mappedFields,
             ct);
+
+        var result = new Dictionary<string, decimal?>(StringComparer.Ordinal);
+        for (var i = 0; i < visibleSummaryFields.Count; i++)
+        {
+            var origCode = visibleSummaryFields[i].Code;
+            var physCode = mappedFields[i].Code;
+            result[origCode] = rawSummary.GetValueOrDefault(physCode);
+        }
+
+        return result;
     }
 
     private (long UserId, long TenantId) RequireAuthenticatedContext()
@@ -401,168 +474,6 @@ public sealed class LowCodeExportPrintService(
         return whereBuilder;
     }
 
-    private void ApplyQueryFilters(
-        StringBuilder whereBuilder,
-        List<SugarParameter> parameters,
-        IReadOnlyList<FieldConfig> headerFields,
-        IReadOnlyDictionary<string, FieldConfig> fieldsByCode,
-        IReadOnlyDictionary<string, string> fieldPermissions,
-        IReadOnlyList<RuntimeQueryCondition>? conditions,
-        string? rawKeyword)
-    {
-        var paramIndex = 0;
-        foreach (var cond in conditions ?? [])
-        {
-            if (string.IsNullOrWhiteSpace(cond.Field) || !fieldsByCode.TryGetValue(cond.Field, out var fieldConfig))
-            {
-                throw new BizException($"查询字段 '{cond.Field}' 不存在或不允许过滤", 400, 400);
-            }
-
-            var isFilterable = fieldConfig.List?.QuickFilter == true
-                || fieldConfig.List?.Condition == true
-                || fieldConfig.List?.ColumnFilter == true;
-            if (!isFilterable || LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"header.{fieldConfig.Code}"))
-            {
-                throw new BizException($"字段 '{cond.Field}' 未配置为可过滤字段或当前无权查看", 400, 400);
-            }
-
-            if (string.IsNullOrWhiteSpace(cond.Op) || !SupportedOperators.Contains(cond.Op))
-            {
-                throw new BizException($"不支持的查询操作符 '{cond.Op}'", 400, 400);
-            }
-
-            AppendConditionClause(whereBuilder, parameters, fieldConfig, cond, ref paramIndex);
-        }
-
-        var keyword = rawKeyword?.Trim();
-        if (!string.IsNullOrEmpty(keyword))
-        {
-            var searchableFields = headerFields
-                .Where(f => f.List?.QuickFilter == true && !LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"header.{f.Code}"))
-                .ToList();
-
-            if (searchableFields.Count == 0)
-            {
-                searchableFields = headerFields
-                    .Where(f => f.DataType is "string" or "text"
-                                && !LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"header.{f.Code}"))
-                    .ToList();
-            }
-
-            if (searchableFields.Count > 0)
-            {
-                parameters.Add(new SugarParameter("@kw", $"%{EscapeLike(keyword)}%"));
-                var kwClauses = searchableFields
-                    .Select(f => $"{CastToTextExpr(QuoteIdent(f.Code))} LIKE @kw ESCAPE '\\'");
-                whereBuilder.Append($" AND ({string.Join(" OR ", kwClauses)})");
-            }
-        }
-    }
-
-    private void AppendConditionClause(
-        StringBuilder whereBuilder,
-        List<SugarParameter> parameters,
-        FieldConfig field,
-        RuntimeQueryCondition cond,
-        ref int paramIndex)
-    {
-        var col = QuoteIdent(field.Code);
-        switch (cond.Op)
-        {
-            case "isEmpty":
-                whereBuilder.Append(field.DataType is "string" or "text"
-                    ? $" AND ({col} IS NULL OR {col} = '')"
-                    : $" AND {col} IS NULL");
-                break;
-
-            case "contains":
-            {
-                var text = ExtractScalarString(cond.Value);
-                if (!string.IsNullOrEmpty(text))
-                {
-                    var pName = $"@c_{paramIndex++}";
-                    parameters.Add(new SugarParameter(pName, $"%{EscapeLike(text)}%"));
-                    whereBuilder.Append($" AND {CastToTextExpr(col)} LIKE {pName} ESCAPE '\\'");
-                }
-                break;
-            }
-
-            case "eq":
-            {
-                var val = ConvertConditionValue(field, cond.Value);
-                if (val is null)
-                {
-                    whereBuilder.Append($" AND {col} IS NULL");
-                }
-                else
-                {
-                    var pName = $"@c_{paramIndex++}";
-                    parameters.Add(new SugarParameter(pName, val));
-                    whereBuilder.Append($" AND {col} = {pName}");
-                }
-                break;
-            }
-
-            case "neq":
-            {
-                var val = ConvertConditionValue(field, cond.Value);
-                if (val is null)
-                {
-                    whereBuilder.Append($" AND {col} IS NOT NULL");
-                }
-                else
-                {
-                    var pName = $"@c_{paramIndex++}";
-                    parameters.Add(new SugarParameter(pName, val));
-                    whereBuilder.Append($" AND ({col} <> {pName} OR {col} IS NULL)");
-                }
-                break;
-            }
-
-            case "gt":
-            {
-                var val = ConvertConditionValue(field, cond.Value)
-                    ?? throw new BizException($"条件字段 '{field.Label}' 的比较值不能为空", 400, 400);
-                var pName = $"@c_{paramIndex++}";
-                parameters.Add(new SugarParameter(pName, val));
-                whereBuilder.Append($" AND {col} > {pName}");
-                break;
-            }
-
-            case "lt":
-            {
-                var val = ConvertConditionValue(field, cond.Value)
-                    ?? throw new BizException($"条件字段 '{field.Label}' 的比较值不能为空", 400, 400);
-                var pName = $"@c_{paramIndex++}";
-                parameters.Add(new SugarParameter(pName, val));
-                whereBuilder.Append($" AND {col} < {pName}");
-                break;
-            }
-
-            case "between":
-            {
-                var startVal = ConvertConditionValue(field, cond.Value);
-                var endVal = ConvertConditionValue(field, cond.ValueEnd, isRangeEnd: true);
-                if (startVal is null && endVal is null)
-                    throw new BizException($"区间查询字段 '{field.Label}' 至少需要提供一个边界值", 400, 400);
-
-                if (startVal is not null)
-                {
-                    var pStart = $"@c_{paramIndex++}";
-                    parameters.Add(new SugarParameter(pStart, startVal));
-                    whereBuilder.Append($" AND {col} >= {pStart}");
-                }
-                if (endVal is not null)
-                {
-                    var pEnd = $"@c_{paramIndex++}";
-                    parameters.Add(new SugarParameter(pEnd, endVal));
-                    whereBuilder.Append($" AND {col} <= {pEnd}");
-                }
-                break;
-            }
-        }
-    }
-
     private void AppendDataScopePredicate(
         StringBuilder whereBuilder,
         List<SugarParameter> parameters,
@@ -598,7 +509,7 @@ public sealed class LowCodeExportPrintService(
     }
 
     private async Task<List<Dictionary<string, object?>>> LoadRawHeadersByIdsAsync(
-        string pageCode,
+        string physicalHeaderTable,
         IReadOnlyList<long> ids,
         long tenantId,
         long userId)
@@ -616,14 +527,13 @@ public sealed class LowCodeExportPrintService(
             $"\"id\" IN ({string.Join(", ", idPlaceholders)}) AND \"is_deleted\" = 0 AND \"tenant_id\" = @sys_tenant_id");
         AppendDataScopePredicate(whereBuilder, parameters, userId);
 
-        var sql = $"SELECT * FROM {QuoteIdent($"lc_{pageCode}")} WHERE {whereBuilder}";
+        var sql = $"SELECT * FROM {QuoteIdent(physicalHeaderTable)} WHERE {whereBuilder}";
         var table = await db.Ado.GetDataTableAsync(sql, parameters.ToArray());
         return table.Rows.Cast<DataRow>().Select(DataRowToDictionary).ToList();
     }
 
     private async Task<List<Dictionary<string, object?>>> LoadRawDetailRowsByHeaderIdsAsync(
-        string pageCode,
-        string detailCode,
+        string physicalDetailTable,
         IReadOnlyList<long> headerIds,
         long tenantId)
     {
@@ -637,7 +547,7 @@ public sealed class LowCodeExportPrintService(
         }
 
         var sql =
-            $"SELECT * FROM {QuoteIdent($"lc_{pageCode}_{detailCode}")} " +
+            $"SELECT * FROM {QuoteIdent(physicalDetailTable)} " +
             $"WHERE \"header_id\" IN ({string.Join(", ", idPlaceholders)}) AND \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 " +
             "ORDER BY \"sort\" ASC, \"id\" ASC";
 
@@ -664,68 +574,6 @@ public sealed class LowCodeExportPrintService(
         }
 
         return $"SELECT {cols} FROM {physicalTable} WHERE {whereClause} ORDER BY {orderByClause} LIMIT @limit OFFSET @offset";
-    }
-
-    private string CastToTextExpr(string quotedCol) => db.CurrentConnectionConfig.DbType switch
-    {
-        SqlSugar.DbType.MySql => $"CAST({quotedCol} AS CHAR)",
-        SqlSugar.DbType.SqlServer => $"CAST({quotedCol} AS NVARCHAR(MAX))",
-        _ => $"CAST({quotedCol} AS TEXT)"
-    };
-
-    private static string BuildOrderByClause(
-        string? sortBy,
-        bool? sortDesc,
-        IReadOnlyDictionary<string, FieldConfig> fieldsByCode,
-        IReadOnlyDictionary<string, string> fieldPermissions)
-    {
-        if (string.IsNullOrWhiteSpace(sortBy))
-            return "\"id\" DESC";
-
-        var direction = sortDesc == true ? "DESC" : "ASC";
-        return sortBy switch
-        {
-            "id" => $"\"id\" {direction}",
-            "createdAt" => $"\"created_at\" {direction}",
-            "updatedAt" => $"\"updated_at\" {direction}",
-            _ => ResolveBusinessSortColumn(sortBy, direction, fieldsByCode, fieldPermissions)
-        };
-    }
-
-    private static string ResolveBusinessSortColumn(
-        string sortBy,
-        string direction,
-        IReadOnlyDictionary<string, FieldConfig> fieldsByCode,
-        IReadOnlyDictionary<string, string> fieldPermissions)
-    {
-        if (!fieldsByCode.TryGetValue(sortBy, out var fieldConfig)
-            || fieldConfig.List?.Sortable != true
-            || LowCodeRuntimeValidator.IsHidden(fieldPermissions, $"header.{fieldConfig.Code}"))
-        {
-            throw new BizException($"字段 '{sortBy}' 不允许排序", 400, 400);
-        }
-
-        return $"{QuoteIdent(fieldConfig.Code)} {direction}";
-    }
-
-    private static object? ConvertConditionValue(FieldConfig field, JsonElement? raw, bool isRangeEnd = false)
-    {
-        if (!raw.HasValue || raw.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-            return null;
-
-        if (!LowCodeRuntimeValidator.TryConvertFieldValue(field, raw.Value, out var converted, out var errMsg))
-            throw new BizException(errMsg ?? "查询条件值格式无效", 400, 400);
-
-        if (isRangeEnd
-            && field.DataType == "datetime"
-            && converted is DateTime dt
-            && raw.Value.ValueKind == JsonValueKind.String
-            && raw.Value.GetString()?.Trim().Length <= 10)
-        {
-            return DateTime.SpecifyKind(dt.Date.AddDays(1).AddTicks(-1), DateTimeKind.Utc);
-        }
-
-        return converted;
     }
 
     private static byte[] BuildCsvBytes(
@@ -891,6 +739,7 @@ public sealed class LowCodeExportPrintService(
                     0 => "待确认",
                     1 => "已确认",
                     2 => "已审核",
+                    3 => "已关闭",
                     _ => status.ToString(CultureInfo.InvariantCulture)
                 };
             }
@@ -1079,29 +928,6 @@ public sealed class LowCodeExportPrintService(
 
         return null;
     }
-
-    private static string? ExtractScalarString(JsonElement? el)
-    {
-        if (!el.HasValue)
-            return null;
-
-        return el.Value.ValueKind switch
-        {
-            JsonValueKind.String => el.Value.GetString(),
-            JsonValueKind.Number => el.Value.ToString(),
-            JsonValueKind.True => "true",
-            JsonValueKind.False => "false",
-            _ => null
-        };
-    }
-
-    private static bool IsAuditEnabled(PageConfig config)
-        => string.Equals(config.Basic?.Audit, "confirmAudit", StringComparison.Ordinal);
-
-    private static string EscapeLike(string input)
-        => input.Replace("\\", "\\\\", StringComparison.Ordinal)
-            .Replace("%", "\\%", StringComparison.Ordinal)
-            .Replace("_", "\\_", StringComparison.Ordinal);
 
     private static string QuoteIdent(string ident)
         => $"\"{ident.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";

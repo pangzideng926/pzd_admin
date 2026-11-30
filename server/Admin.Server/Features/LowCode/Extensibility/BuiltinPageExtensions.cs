@@ -55,7 +55,7 @@ public sealed class RecalculatePageAction(ILowCodeRuleEngine ruleEngine) : IPage
         foreach (var rawHeader in context.Records)
         {
             var headerId = Convert.ToInt64(rawHeader["id"], CultureInfo.InvariantCulture);
-            var rowVersion = Convert.ToInt32(rawHeader["row_version"], CultureInfo.InvariantCulture);
+            var version = ReadRecordVersion(rawHeader);
 
             var headerValues = new Dictionary<string, object?>(StringComparer.Ordinal);
             foreach (var f in headerFields)
@@ -124,7 +124,7 @@ public sealed class RecalculatePageAction(ILowCodeRuleEngine ruleEngine) : IPage
                     {
                         "\"updated_by\" = @updatedBy",
                         "\"updated_at\" = @updatedAt",
-                        "\"row_version\" = \"row_version\" + 1"
+                        "\"version\" = \"version\" + 1"
                     };
                     var pars = new List<SugarParameter>
                     {
@@ -152,7 +152,7 @@ public sealed class RecalculatePageAction(ILowCodeRuleEngine ruleEngine) : IPage
                     {
                         ["updated_by"] = context.UserId,
                         ["updated_at"] = now,
-                        ["row_version"] = Convert.ToInt32(beforeDetail["row_version"], CultureInfo.InvariantCulture) + 1
+                        ["version"] = ReadRecordVersion(beforeDetail) + 1
                     };
                     foreach (var df in detailFields)
                     {
@@ -175,7 +175,7 @@ public sealed class RecalculatePageAction(ILowCodeRuleEngine ruleEngine) : IPage
             {
                 "\"updated_by\" = @updatedBy",
                 "\"updated_at\" = @updatedAt",
-                "\"row_version\" = \"row_version\" + 1"
+                "\"version\" = \"version\" + 1"
             };
             var hPars = new List<SugarParameter>
             {
@@ -183,7 +183,7 @@ public sealed class RecalculatePageAction(ILowCodeRuleEngine ruleEngine) : IPage
                 new("@updatedAt", now),
                 new("@id", headerId),
                 new("@tenantId", context.TenantId),
-                new("@rowVersion", rowVersion)
+                new("@version", version)
             };
 
             var hIdx = 0;
@@ -196,7 +196,7 @@ public sealed class RecalculatePageAction(ILowCodeRuleEngine ruleEngine) : IPage
 
             var updateHeaderSql =
                 $"UPDATE {QuoteIdent(headerTableName)} SET {string.Join(", ", headerSetClauses)} " +
-                "WHERE \"id\" = @id AND \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 AND \"row_version\" = @rowVersion";
+                "WHERE \"id\" = @id AND \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 AND \"version\" = @version";
             var affected = await context.Db.Ado.ExecuteCommandAsync(updateHeaderSql, hPars.ToArray());
             if (affected == 0)
             {
@@ -207,7 +207,7 @@ public sealed class RecalculatePageAction(ILowCodeRuleEngine ruleEngine) : IPage
             {
                 ["updated_by"] = context.UserId,
                 ["updated_at"] = now,
-                ["row_version"] = rowVersion + 1
+                ["version"] = version + 1
             };
             foreach (var hf in headerFields)
             {
@@ -291,6 +291,17 @@ public sealed class RecalculatePageAction(ILowCodeRuleEngine ruleEngine) : IPage
             CreatedAt = now
         };
 
+    private static int ReadRecordVersion(IReadOnlyDictionary<string, object?> row)
+    {
+        if (row.TryGetValue("version", out var ver) && ver is not null and not DBNull)
+            return Convert.ToInt32(ver, CultureInfo.InvariantCulture);
+
+        if (row.TryGetValue("row_version", out var legacyVer) && legacyVer is not null and not DBNull)
+            return Convert.ToInt32(legacyVer, CultureInfo.InvariantCulture);
+
+        return 1;
+    }
+
     private static string QuoteIdent(string ident)
         => $"\"{ident.Replace("\"", "\"\"")}\"";
 }
@@ -330,12 +341,12 @@ public sealed class MarkUrgentPageAction : IPageAction
         foreach (var rawHeader in context.Records)
         {
             var id = Convert.ToInt64(rawHeader["id"], CultureInfo.InvariantCulture);
-            var rowVersion = Convert.ToInt32(rawHeader["row_version"], CultureInfo.InvariantCulture);
+            var version = ReadRecordVersion(rawHeader);
 
             var sql =
                 $"UPDATE {QuoteIdent(tableName)} " +
-                $"SET {QuoteIdent(targetCol)} = @val, \"updated_by\" = @updatedBy, \"updated_at\" = @updatedAt, \"row_version\" = \"row_version\" + 1 " +
-                "WHERE \"id\" = @id AND \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 AND \"row_version\" = @rowVersion";
+                $"SET {QuoteIdent(targetCol)} = @val, \"updated_by\" = @updatedBy, \"updated_at\" = @updatedAt, \"version\" = \"version\" + 1 " +
+                "WHERE \"id\" = @id AND \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 AND \"version\" = @version";
 
             var affected = await context.Db.Ado.ExecuteCommandAsync(sql, new[]
             {
@@ -344,7 +355,7 @@ public sealed class MarkUrgentPageAction : IPageAction
                 new SugarParameter("@updatedAt", now),
                 new SugarParameter("@id", id),
                 new SugarParameter("@tenantId", context.TenantId),
-                new SugarParameter("@rowVersion", rowVersion)
+                new SugarParameter("@version", version)
             });
 
             if (affected == 0)
@@ -357,7 +368,7 @@ public sealed class MarkUrgentPageAction : IPageAction
                 [targetCol] = targetVal,
                 ["updated_by"] = context.UserId,
                 ["updated_at"] = now,
-                ["row_version"] = rowVersion + 1
+                ["version"] = version + 1
             };
 
             context.AddDiffLog(new DiffLogEntry
@@ -377,6 +388,17 @@ public sealed class MarkUrgentPageAction : IPageAction
         }
 
         return new { markedCount = updatedIds.Count, ids = updatedIds };
+    }
+
+    private static int ReadRecordVersion(IReadOnlyDictionary<string, object?> row)
+    {
+        if (row.TryGetValue("version", out var ver) && ver is not null and not DBNull)
+            return Convert.ToInt32(ver, CultureInfo.InvariantCulture);
+
+        if (row.TryGetValue("row_version", out var legacyVer) && legacyVer is not null and not DBNull)
+            return Convert.ToInt32(legacyVer, CultureInfo.InvariantCulture);
+
+        return 1;
     }
 
     private static string QuoteIdent(string ident)

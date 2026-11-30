@@ -1,4 +1,5 @@
 using Admin.Framework.Logging;
+using Admin.Server.Features.LowCode.Extensibility;
 
 namespace Admin.Server.Features.LowCode.Runtime;
 
@@ -179,4 +180,16 @@ public sealed class RuntimeCreateOptions
 
     /// <summary>可选外部差异日志接收集合（用于外层事务提交后再统一入队）。</summary>
     public List<DiffLogEntry>? ExternalDiffLogs { get; set; }
+
+    /// <summary>可选请求幂等键。</summary>
+    public string? IdempotencyKey { get; set; }
+
+    /// <summary>可选业务去重键。</summary>
+    public string? BizDedupKey { get; set; }
+
+    /// <summary>已确认放行的 warn 级校验规则 ID 列表。</summary>
+    public List<string>? AcknowledgedWarnings { get; set; }
+
+    /// <summary>上游关联单据信息（如 openPage 下推创建时自动写入 lc_doc_link）。</summary>
+    public SourceLinkInput? SourceLink { get; set; }
 }
