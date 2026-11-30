@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import {
@@ -9,6 +9,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
+import { useInRouterContext, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuthStore } from '@/app/stores/authStore';
 import { Auth } from '@/components/Auth';
@@ -93,6 +94,7 @@ const KEYWORD_PLACEHOLDERS: Record<LogType, string> = {
 
 interface TabFilterDraft {
   keyword: string;
+  traceId: string;
   success: string;
   resultCode: string;
   diffType: string;
@@ -102,9 +104,10 @@ interface TabFilterDraft {
 
 type FilterDraftMap = Record<LogType, TabFilterDraft>;
 
-function createEmptyDraft(): TabFilterDraft {
+function createEmptyDraft(traceId = ''): TabFilterDraft {
   return {
     keyword: '',
+    traceId,
     success: '',
     resultCode: '',
     diffType: '',
@@ -113,12 +116,12 @@ function createEmptyDraft(): TabFilterDraft {
   };
 }
 
-function createInitialDrafts(): FilterDraftMap {
+function createInitialDrafts(initialTraceId = ''): FilterDraftMap {
   return {
     login: createEmptyDraft(),
-    op: createEmptyDraft(),
-    ex: createEmptyDraft(),
-    diff: createEmptyDraft(),
+    op: createEmptyDraft(initialTraceId),
+    ex: createEmptyDraft(initialTraceId),
+    diff: createEmptyDraft(initialTraceId),
   };
 }
 
@@ -247,12 +250,13 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   URL.revokeObjectURL(url);
 }
 
-function createInitialQueries(): LogQueryMap {
+function createInitialQueries(initialTraceId = ''): LogQueryMap {
+  const tracePatch = initialTraceId ? { traceId: initialTraceId } : {};
   return {
     login: { page: 1, pageSize: 10 },
-    op: { page: 1, pageSize: 10 },
-    ex: { page: 1, pageSize: 10 },
-    diff: { page: 1, pageSize: 10 },
+    op: { page: 1, pageSize: 10, ...tracePatch },
+    ex: { page: 1, pageSize: 10, ...tracePatch },
+    diff: { page: 1, pageSize: 10, ...tracePatch },
   };
 }
 
@@ -317,7 +321,15 @@ function DetailDescriptions({ items }: { items: DetailField[] }) {
   );
 }
 
-function LogDetailBody({ type, record }: { type: LogType; record: AnyLogDto }) {
+function LogDetailBody({
+  type,
+  record,
+  onFilterTraceId,
+}: {
+  type: LogType;
+  record: AnyLogDto;
+  onFilterTraceId?: (traceId: string, targetTab?: LogType) => void;
+}) {
   if (type === 'login') {
     const item = record as LoginLogDto;
     return (
@@ -388,6 +400,39 @@ function LogDetailBody({ type, record }: { type: LogType; record: AnyLogDto }) {
             { label: '操作人 ID', value: item.operatorId || '-' },
             { label: 'IP 地址', value: item.ip || '-' },
             { label: '操作时间', value: formatDateTime(item.createdAt) },
+            {
+              label: 'TraceId',
+              value: item.traceId ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="font-mono text-xs">{item.traceId}</code>
+                  {onFilterTraceId ? (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[11px]"
+                        onClick={() => onFilterTraceId(item.traceId!, 'ex')}
+                      >
+                        查同链异常
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[11px]"
+                        onClick={() => onFilterTraceId(item.traceId!, 'diff')}
+                      >
+                        查同链变更
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+              ) : (
+                '-'
+              ),
+              span: 2,
+            },
             {
               label: 'User-Agent',
               value: (
@@ -499,7 +544,28 @@ function LogDetailBody({ type, record }: { type: LogType; record: AnyLogDto }) {
           { label: '主键值', value: item.primaryKey },
           { label: '操作账号', value: item.operatorAccount || '-' },
           { label: '操作人 ID', value: item.operatorId || '-' },
-          { label: '变更时间', value: formatDateTime(item.createdAt), span: 2 },
+          { label: '变更时间', value: formatDateTime(item.createdAt) },
+          {
+            label: 'TraceId',
+            value: item.traceId ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="font-mono text-xs">{item.traceId}</code>
+                {onFilterTraceId ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => onFilterTraceId(item.traceId!, 'op')}
+                  >
+                    查同链操作
+                  </Button>
+                ) : null}
+              </div>
+            ) : (
+              '-'
+            ),
+          },
         ]}
       />
 
@@ -574,14 +640,63 @@ function LogDetailBody({ type, record }: { type: LogType; record: AnyLogDto }) {
   );
 }
 
-export default function LogsPage() {
+function resolveInitialTab(
+  rawTab: string | null | undefined,
+  hasTraceId: boolean,
+): LogType {
+  if (rawTab === 'login' || rawTab === 'op' || rawTab === 'ex' || rawTab === 'diff') {
+    return rawTab;
+  }
+  return hasTraceId ? 'op' : 'login';
+}
+
+function LogsPageContent({
+  urlTraceId = '',
+  urlTab = null,
+  onSyncTraceId,
+}: {
+  urlTraceId?: string;
+  urlTab?: string | null;
+  onSyncTraceId?: (traceId: string) => void;
+}) {
   const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
+  const trimmedInitialTrace = urlTraceId.trim();
 
-  const [activeTab, setActiveTab] = useState<LogType>('login');
-  const [tabQueries, setTabQueries] = useState<LogQueryMap>(createInitialQueries);
-  const [filterDrafts, setFilterDrafts] = useState<FilterDraftMap>(createInitialDrafts);
+  const [activeTab, setActiveTab] = useState<LogType>(() =>
+    resolveInitialTab(urlTab, Boolean(trimmedInitialTrace)),
+  );
+  const [tabQueries, setTabQueries] = useState<LogQueryMap>(() =>
+    createInitialQueries(trimmedInitialTrace),
+  );
+  const [filterDrafts, setFilterDrafts] = useState<FilterDraftMap>(() =>
+    createInitialDrafts(trimmedInitialTrace),
+  );
   const [detailState, setDetailState] = useState<DetailState | null>(null);
+  const [prevUrlTraceId, setPrevUrlTraceId] = useState(trimmedInitialTrace);
+
+  if (trimmedInitialTrace !== prevUrlTraceId) {
+    setPrevUrlTraceId(trimmedInitialTrace);
+    if (trimmedInitialTrace) {
+      if (urlTab === 'op' || urlTab === 'ex' || urlTab === 'diff') {
+        setActiveTab(urlTab);
+      } else if (activeTab === 'login') {
+        setActiveTab('op');
+      }
+      setFilterDrafts((prev) => ({
+        ...prev,
+        op: { ...prev.op, traceId: trimmedInitialTrace },
+        ex: { ...prev.ex, traceId: trimmedInitialTrace },
+        diff: { ...prev.diff, traceId: trimmedInitialTrace },
+      }));
+      setTabQueries((prev) => ({
+        ...prev,
+        op: { ...prev.op, page: 1, traceId: trimmedInitialTrace },
+        ex: { ...prev.ex, page: 1, traceId: trimmedInitialTrace },
+        diff: { ...prev.diff, page: 1, traceId: trimmedInitialTrace },
+      }));
+    }
+  }
 
   const [cleanModalOpen, setCleanModalOpen] = useState(false);
   const [cleanForm, setCleanForm] = useState<{
@@ -643,6 +758,7 @@ export default function LogsPage() {
   const applySearch = () => {
     const draft = filterDrafts[activeTab];
     const keyword = draft.keyword.trim() || undefined;
+    const traceId = draft.traceId.trim() || undefined;
     const startTime = parseIsoBoundary(draft.startTime);
     const endTime = parseIsoBoundary(draft.endTime);
     const pageSize = currentQuery.pageSize ?? 10;
@@ -676,6 +792,7 @@ export default function LogsPage() {
             page: 1,
             pageSize,
             ...(keyword ? { keyword } : {}),
+            ...(traceId ? { traceId } : {}),
             ...(parsedCode !== undefined && !Number.isNaN(parsedCode)
               ? { resultCode: parsedCode }
               : {}),
@@ -692,6 +809,7 @@ export default function LogsPage() {
             page: 1,
             pageSize,
             ...(keyword ? { keyword } : {}),
+            ...(traceId ? { traceId } : {}),
             ...(startTime ? { startTime } : {}),
             ...(endTime ? { endTime } : {}),
           },
@@ -705,6 +823,7 @@ export default function LogsPage() {
           page: 1,
           pageSize,
           ...(keyword ? { keyword } : {}),
+          ...(traceId ? { traceId } : {}),
           ...(diffType ? { diffType } : {}),
           ...(startTime ? { startTime } : {}),
           ...(endTime ? { endTime } : {}),
@@ -712,6 +831,34 @@ export default function LogsPage() {
       };
     });
   };
+
+  const applyTraceIdAcrossTabs = useCallback(
+    (traceId: string, targetTab?: LogType) => {
+      const trimmed = traceId.trim();
+      if (!trimmed) {
+        return;
+      }
+      setPrevUrlTraceId(trimmed);
+      setFilterDrafts((prev) => ({
+        ...prev,
+        op: { ...prev.op, traceId: trimmed },
+        ex: { ...prev.ex, traceId: trimmed },
+        diff: { ...prev.diff, traceId: trimmed },
+      }));
+      setTabQueries((prev) => ({
+        ...prev,
+        op: { ...prev.op, page: 1, traceId: trimmed },
+        ex: { ...prev.ex, page: 1, traceId: trimmed },
+        diff: { ...prev.diff, page: 1, traceId: trimmed },
+      }));
+      if (targetTab && targetTab !== 'login') {
+        setActiveTab(targetTab);
+        setDetailState(null);
+      }
+      onSyncTraceId?.(trimmed);
+    },
+    [onSyncTraceId],
+  );
 
   const handleReset = () => {
     const pageSize = currentQuery.pageSize ?? 10;
@@ -723,6 +870,9 @@ export default function LogsPage() {
       ...prev,
       [activeTab]: { page: 1, pageSize },
     }));
+    if (activeTab !== 'login') {
+      onSyncTraceId?.('');
+    }
   };
 
   const handlePageChange = (page: number, pageSize: number) => {
@@ -920,6 +1070,24 @@ export default function LogsPage() {
         ),
       },
       {
+        accessorKey: 'traceId',
+        header: 'TraceId',
+        size: 160,
+        cell: ({ row }) =>
+          row.original.traceId ? (
+            <button
+              type="button"
+              onClick={() => applyTraceIdAcrossTabs(row.original.traceId!)}
+              className="cursor-pointer rounded bg-sky-50 px-1.5 py-0.5 font-mono text-xs text-sky-700 underline-offset-2 hover:underline dark:bg-sky-950/60 dark:text-sky-300"
+              title="点击按此 TraceId 过滤"
+            >
+              {row.original.traceId}
+            </button>
+          ) : (
+            <span className="text-muted-foreground">-</span>
+          ),
+      },
+      {
         accessorKey: 'createdAt',
         header: '操作时间',
         size: 180,
@@ -947,7 +1115,7 @@ export default function LogsPage() {
         ),
       },
     ],
-    [],
+    [applyTraceIdAcrossTabs],
   );
 
   const exColumns = useMemo<ColumnDef<ExLogDto>[]>(
@@ -988,11 +1156,19 @@ export default function LogsPage() {
         accessorKey: 'traceId',
         header: 'TraceId',
         size: 160,
-        cell: ({ row }) => (
-          <span className="font-mono text-xs text-muted-foreground">
-            {row.original.traceId || '-'}
-          </span>
-        ),
+        cell: ({ row }) =>
+          row.original.traceId ? (
+            <button
+              type="button"
+              onClick={() => applyTraceIdAcrossTabs(row.original.traceId!)}
+              className="cursor-pointer rounded bg-sky-50 px-1.5 py-0.5 font-mono text-xs text-sky-700 underline-offset-2 hover:underline dark:bg-sky-950/60 dark:text-sky-300"
+              title="点击按此 TraceId 过滤"
+            >
+              {row.original.traceId}
+            </button>
+          ) : (
+            <span className="text-muted-foreground">-</span>
+          ),
       },
       {
         accessorKey: 'ip',
@@ -1032,7 +1208,7 @@ export default function LogsPage() {
         ),
       },
     ],
-    [],
+    [applyTraceIdAcrossTabs],
   );
 
   const diffColumns = useMemo<ColumnDef<DiffLogDto>[]>(
@@ -1080,6 +1256,24 @@ export default function LogsPage() {
         ),
       },
       {
+        accessorKey: 'traceId',
+        header: 'TraceId',
+        size: 160,
+        cell: ({ row }) =>
+          row.original.traceId ? (
+            <button
+              type="button"
+              onClick={() => applyTraceIdAcrossTabs(row.original.traceId!)}
+              className="cursor-pointer rounded bg-sky-50 px-1.5 py-0.5 font-mono text-xs text-sky-700 underline-offset-2 hover:underline dark:bg-sky-950/60 dark:text-sky-300"
+              title="点击按此 TraceId 过滤"
+            >
+              {row.original.traceId}
+            </button>
+          ) : (
+            <span className="text-muted-foreground">-</span>
+          ),
+      },
+      {
         accessorKey: 'createdAt',
         header: '变更时间',
         size: 180,
@@ -1107,7 +1301,7 @@ export default function LogsPage() {
         ),
       },
     ],
-    [],
+    [applyTraceIdAcrossTabs],
   );
 
   const activeColumns = (
@@ -1194,6 +1388,16 @@ export default function LogsPage() {
                 className="h-8 pl-8 text-xs"
               />
             </div>
+
+            {activeTab !== 'login' ? (
+              <Input
+                aria-label="TraceId 筛选"
+                value={currentDraft.traceId}
+                onChange={(e) => updateDraft({ traceId: e.target.value })}
+                placeholder="TraceId"
+                className="h-8 w-44 text-xs font-mono"
+              />
+            ) : null}
 
             {activeTab === 'login' ? (
               <SimpleSelect
@@ -1299,7 +1503,11 @@ export default function LogsPage() {
                 <span>正在加载日志详情...</span>
               </div>
             ) : detailState && resolvedDetail ? (
-              <LogDetailBody type={detailState.type} record={resolvedDetail} />
+              <LogDetailBody
+                type={detailState.type}
+                record={resolvedDetail}
+                onFilterTraceId={applyTraceIdAcrossTabs}
+              />
             ) : null}
           </div>
         </SheetContent>
@@ -1418,5 +1626,49 @@ export default function LogsPage() {
         }}
       />
     </div>
+  );
+}
+
+function LogsPageWithRouter() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlTraceId = searchParams.get('traceId') ?? '';
+  const urlTab = searchParams.get('tab');
+
+  return (
+    <LogsPageContent
+      urlTraceId={urlTraceId}
+      urlTab={urlTab}
+      onSyncTraceId={(traceId) => {
+        setSearchParams(
+          (prev) => {
+            const next = new URLSearchParams(prev);
+            if (traceId) {
+              next.set('traceId', traceId);
+            } else {
+              next.delete('traceId');
+            }
+            return next;
+          },
+          { replace: true },
+        );
+      }}
+    />
+  );
+}
+
+export default function LogsPage() {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return <LogsPageWithRouter />;
+  }
+  const params =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search)
+      : null;
+  return (
+    <LogsPageContent
+      urlTraceId={params?.get('traceId') ?? ''}
+      urlTab={params?.get('tab') ?? null}
+    />
   );
 }

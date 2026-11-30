@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronDown,
   ChevronRight,
+  ClipboardList,
   KeyRound,
   LogOut,
   Moon,
@@ -18,6 +19,7 @@ import { toast } from 'sonner';
 import { authApi, tenantApi } from '@/app/http';
 import { buildDynamicRoutes, resolveMenuRoutePath } from '@/app/routeRegistry';
 import { useAuthStore } from '@/app/stores/authStore';
+import { tasksApi } from '@/features/system/tasks/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -167,6 +169,16 @@ export default function AdminLayout() {
     enabled: Boolean(user?.isSuperAdmin),
     staleTime: 5 * 60 * 1000,
   });
+
+  const myTaskCountQuery = useQuery({
+    queryKey: ['tasks', 'my-count', activeTenantId],
+    queryFn: () => tasksApi.getMyCount(),
+    enabled: Boolean(accessToken),
+    refetchInterval: 30 * 1000,
+    staleTime: 15 * 1000,
+  });
+
+  const myTaskCount = myTaskCountQuery.data?.count ?? 0;
 
   const webMenus = useMemo(() => filterMenusByClient(menus, 'web'), [menus]);
   const navItems = useMemo<NavMenuItem[]>(
@@ -518,6 +530,32 @@ export default function AdminLayout() {
                 }))}
               />
             ) : null}
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="我的任务"
+                  className="relative"
+                  onClick={() => navigate('/system/tasks')}
+                >
+                  <ClipboardList className="h-4 w-4" />
+                  {myTaskCount > 0 ? (
+                    <Badge
+                      data-testid="my-task-count-badge"
+                      variant="destructive"
+                      className="absolute -top-1 -right-1 h-4 min-w-4 justify-center rounded-full px-1 py-0 text-[10px] leading-none"
+                    >
+                      {myTaskCount > 99 ? '99+' : myTaskCount}
+                    </Badge>
+                  ) : null}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>
+                我的任务（待办 {myTaskCount}）
+              </TooltipContent>
+            </Tooltip>
 
             <Button
               variant="ghost"
