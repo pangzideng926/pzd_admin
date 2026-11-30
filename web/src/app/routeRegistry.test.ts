@@ -21,6 +21,10 @@ describe('routeRegistry', () => {
       'lowcode/datasources',
       'lowcode/runtime',
       'print/templates',
+      'print/requests',
+      'barcode/generate',
+      'barcode/records',
+      'barcode/containers',
     ];
 
     for (const key of expectedKeys) {

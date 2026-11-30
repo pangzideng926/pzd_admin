@@ -22,6 +22,9 @@ export const ROUTE_COMPONENTS: Record<string, LazyPageComponent> = {
   'lowcode/runtime': lazy(() => import('@/features/lowcode/runtime')),
   'print/templates': lazy(() => import('@/features/print/templates')),
   'print/requests': lazy(() => import('@/features/print/requests')),
+  'barcode/generate': lazy(() => import('@/features/barcode/generate')),
+  'barcode/records': lazy(() => import('@/features/barcode/records')),
+  'barcode/containers': lazy(() => import('@/features/barcode/containers')),
 };
 
 export interface DynamicRouteItem {
