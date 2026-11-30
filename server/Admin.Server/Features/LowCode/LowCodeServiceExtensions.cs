@@ -46,6 +46,9 @@ public static class LowCodeServiceExtensions
         services.AddScoped<IPageAction, RecalculatePageAction>();
         services.AddScoped<IPageAction, MarkUrgentPageAction>();
         services.TryAddScoped<ILowCodeOptionsService, LowCodeOptionsService>();
+        services.TryAddScoped<LowCodeChangeLogService>();
+        services.TryAddScoped<ILowCodeChangeLogRecorder>(sp => sp.GetRequiredService<LowCodeChangeLogService>());
+        services.TryAddScoped<ILowCodeChangeLogService>(sp => sp.GetRequiredService<LowCodeChangeLogService>());
         services.TryAddScoped<ILowCodeRuntimeService, LowCodeRuntimeService>();
 
         return services;

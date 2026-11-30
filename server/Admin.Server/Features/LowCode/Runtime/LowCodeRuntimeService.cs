@@ -41,6 +41,12 @@ public interface ILowCodeRuntimeService
         JsonElement body,
         CancellationToken ct = default);
 
+    Task<Dictionary<string, object?>> CreateWithOptionsAsync(
+        string code,
+        JsonElement body,
+        RuntimeCreateOptions options,
+        CancellationToken ct = default);
+
     Task<Dictionary<string, object?>> UpdateAsync(
         string code,
         long id,
@@ -79,7 +85,8 @@ public sealed class LowCodeRuntimeService(
     IBackgroundLogQueue logQueue,
     ILowCodeRuleEngine ruleEngine,
     IPageExtensibilityRegistry extensibilityRegistry,
-    ILowCodeSummaryService? summaryService = null) : ILowCodeRuntimeService
+    ILowCodeSummaryService? summaryService = null,
+    ILowCodeChangeLogRecorder? changeLogRecorder = null) : ILowCodeRuntimeService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
@@ -363,13 +370,24 @@ public sealed class LowCodeRuntimeService(
         return await LoadDetailRecordAsync(page.Code, config, id, tenantId, userId, fieldPermissions);
     }
 
-    public async Task<Dictionary<string, object?>> CreateAsync(
+    public Task<Dictionary<string, object?>> CreateAsync(
         string code,
         JsonElement body,
         CancellationToken ct = default)
+        => CreateWithOptionsAsync(code, body, new RuntimeCreateOptions(), ct);
+
+    public async Task<Dictionary<string, object?>> CreateWithOptionsAsync(
+        string code,
+        JsonElement body,
+        RuntimeCreateOptions options,
+        CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(options);
         var (userId, tenantId) = RequireAuthenticatedContext();
-        await EnsurePermissionAsync(code, "add", userId, tenantId, ct);
+        if (!options.SkipPermissionCheck)
+        {
+            await EnsurePermissionAsync(code, "add", userId, tenantId, ct);
+        }
 
         var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
         var fieldPermissions = await fieldPermissionProvider.GetFieldPermissionsAsync(page.Id, userId, tenantId, ct);
@@ -392,130 +410,212 @@ public sealed class LowCodeRuntimeService(
         var hasAudit = IsAuditEnabled(config);
         var pendingDiffLogs = new List<DiffLogEntry>();
         var handlers = extensibilityRegistry.GetHandlers(page.Code);
+        var batchId = string.IsNullOrWhiteSpace(options.BatchId) ? Guid.NewGuid().ToString("N") : options.BatchId.Trim();
+        var actionName = string.IsNullOrWhiteSpace(options.ActionName) ? "新增" : options.ActionName.Trim();
+
+        async Task ExecuteCreateCoreAsync()
+        {
+            // 1. 生成单头与明细自动流水号
+            var headerFields = config.Header?.Fields ?? [];
+            foreach (var field in headerFields)
+            {
+                if (payload.PendingHeaderSerialFields.Contains(field.Code))
+                {
+                    var template = ExtractSerialTemplate(field);
+                    payload.HeaderValues[field.Code] = await serialGenerator.NextAsync(
+                        tenantId,
+                        page.Code,
+                        field.Code,
+                        template,
+                        userId,
+                        ct);
+                }
+            }
+
+            foreach (var detail in config.Details ?? [])
+            {
+                var rows = payload.DetailRows.GetValueOrDefault(detail.Code) ?? [];
+                foreach (var row in rows)
+                {
+                    foreach (var field in detail.Fields ?? [])
+                    {
+                        if (row.PendingSerialFields.Contains(field.Code))
+                        {
+                            var template = ExtractSerialTemplate(field);
+                            row.Values[field.Code] = await serialGenerator.NextAsync(
+                                tenantId,
+                                $"{page.Code}_{detail.Code}",
+                                field.Code,
+                                template,
+                                userId,
+                                ct);
+                        }
+                    }
+                }
+            }
+
+            var saveCtx = new PageSaveContext
+            {
+                PageCode = page.Code,
+                TenantId = tenantId,
+                UserId = userId,
+                IsUpdate = false,
+                HeaderId = headerId,
+                Config = config,
+                Db = db,
+                HeaderValues = payload.HeaderValues,
+                DetailRows = payload.DetailRows.ToDictionary(
+                    kv => kv.Key,
+                    kv => kv.Value.Select(r => r.Values).ToList(),
+                    StringComparer.Ordinal)
+            };
+
+            // 2. 执行保存前处理器钩子
+            foreach (var handler in handlers)
+            {
+                await handler.BeforeSaveAsync(saveCtx, ct);
+            }
+
+            // 3. 插入单头物理表
+            var headerTableName = $"lc_{page.Code}";
+            var headerColumns = BuildHeaderSystemDict(headerId, tenantId, orgId, userId, now, rowVersion: 1, hasAudit);
+            foreach (var field in headerFields)
+            {
+                headerColumns[field.Code] = payload.HeaderValues.GetValueOrDefault(field.Code);
+            }
+
+            await ExecuteInsertAsync(headerTableName, headerColumns);
+            pendingDiffLogs.Add(BuildDiffLog(
+                tenantId,
+                headerTableName,
+                headerId.ToString(CultureInfo.InvariantCulture),
+                "Insert",
+                beforeDict: null,
+                afterDict: headerColumns,
+                now));
+
+            // 4. 插入各明细表行
+            var insertedDetails = new List<(DetailTableConfig Detail, long DetailId, NormalizedDetailRow Row)>();
+            foreach (var detail in config.Details ?? [])
+            {
+                var detailTableName = $"lc_{page.Code}_{detail.Code}";
+                var rows = payload.DetailRows.GetValueOrDefault(detail.Code) ?? [];
+
+                foreach (var row in rows)
+                {
+                    var detailId = SnowFlakeSingle.Instance.NextId();
+                    var detailColumns = BuildDetailSystemDict(detailId, headerId, row.Sort, tenantId, orgId, userId, now, rowVersion: 1);
+                    foreach (var field in detail.Fields ?? [])
+                    {
+                        detailColumns[field.Code] = row.Values.GetValueOrDefault(field.Code);
+                    }
+
+                    await ExecuteInsertAsync(detailTableName, detailColumns);
+                    insertedDetails.Add((detail, detailId, row));
+                    pendingDiffLogs.Add(BuildDiffLog(
+                        tenantId,
+                        detailTableName,
+                        detailId.ToString(CultureInfo.InvariantCulture),
+                        "Insert",
+                        beforeDict: null,
+                        afterDict: detailColumns,
+                        now));
+                }
+            }
+
+            // 5. 执行保存后处理器钩子（异常将回滚整个事务）
+            foreach (var handler in handlers)
+            {
+                await handler.AfterSaveAsync(saveCtx, ct);
+            }
+
+            // 6. 同事务写入字段级变更异动记录
+            if (changeLogRecorder is not null)
+            {
+                var operatorName = await changeLogRecorder.ResolveOperatorNameAsync(userId, currentUser.Account, ct);
+                var dictLabelMaps = await changeLogRecorder.LoadDictLabelMapsAsync(config, ct);
+                var changeLogEntries = new List<LcChangeLog>(1 + insertedDetails.Count);
+
+                var headerChanges = changeLogRecorder.BuildFieldChanges(
+                    headerFields,
+                    "header",
+                    null,
+                    payload.HeaderValues,
+                    "Insert",
+                    dictLabelMaps);
+
+                changeLogEntries.Add(BuildChangeLogEntity(
+                    page,
+                    tenantId,
+                    headerId,
+                    batchId,
+                    "header",
+                    "单头",
+                    null,
+                    actionName,
+                    "Insert",
+                    headerChanges,
+                    userId,
+                    currentUser.Account ?? string.Empty,
+                    operatorName,
+                    now));
+
+                foreach (var (detail, detailId, row) in insertedDetails)
+                {
+                    var detailChanges = changeLogRecorder.BuildFieldChanges(
+                        detail.Fields ?? [],
+                        $"details.{detail.Code}",
+                        null,
+                        row.Values,
+                        "Insert",
+                        dictLabelMaps);
+
+                    changeLogEntries.Add(BuildChangeLogEntity(
+                        page,
+                        tenantId,
+                        headerId,
+                        batchId,
+                        detail.Code,
+                        string.IsNullOrWhiteSpace(detail.Title) ? detail.Code : detail.Title,
+                        detailId.ToString(CultureInfo.InvariantCulture),
+                        actionName,
+                        "Insert",
+                        detailChanges,
+                        userId,
+                        currentUser.Account ?? string.Empty,
+                        operatorName,
+                        now));
+                }
+
+                await changeLogRecorder.RecordEntriesAsync(changeLogEntries, ct);
+            }
+        }
 
         try
         {
-            await DbTransactionHelper.ExecuteAsync(db, async () =>
+            if (options.UseExistingTransaction)
             {
-                // 1. 生成单头与明细自动流水号
-                var headerFields = config.Header?.Fields ?? [];
-                foreach (var field in headerFields)
-                {
-                    if (payload.PendingHeaderSerialFields.Contains(field.Code))
-                    {
-                        var template = ExtractSerialTemplate(field);
-                        payload.HeaderValues[field.Code] = await serialGenerator.NextAsync(
-                            tenantId,
-                            page.Code,
-                            field.Code,
-                            template,
-                            userId,
-                            ct);
-                    }
-                }
-
-                foreach (var detail in config.Details ?? [])
-                {
-                    var rows = payload.DetailRows.GetValueOrDefault(detail.Code) ?? [];
-                    foreach (var row in rows)
-                    {
-                        foreach (var field in detail.Fields ?? [])
-                        {
-                            if (row.PendingSerialFields.Contains(field.Code))
-                            {
-                                var template = ExtractSerialTemplate(field);
-                                row.Values[field.Code] = await serialGenerator.NextAsync(
-                                    tenantId,
-                                    $"{page.Code}_{detail.Code}",
-                                    field.Code,
-                                    template,
-                                    userId,
-                                    ct);
-                            }
-                        }
-                    }
-                }
-
-                var saveCtx = new PageSaveContext
-                {
-                    PageCode = page.Code,
-                    TenantId = tenantId,
-                    UserId = userId,
-                    IsUpdate = false,
-                    HeaderId = headerId,
-                    Config = config,
-                    Db = db,
-                    HeaderValues = payload.HeaderValues,
-                    DetailRows = payload.DetailRows.ToDictionary(
-                        kv => kv.Key,
-                        kv => kv.Value.Select(r => r.Values).ToList(),
-                        StringComparer.Ordinal)
-                };
-
-                // 2. 执行保存前处理器钩子
-                foreach (var handler in handlers)
-                {
-                    await handler.BeforeSaveAsync(saveCtx, ct);
-                }
-
-                // 3. 插入单头物理表
-                var headerTableName = $"lc_{page.Code}";
-                var headerColumns = BuildHeaderSystemDict(headerId, tenantId, orgId, userId, now, rowVersion: 1, hasAudit);
-                foreach (var field in headerFields)
-                {
-                    headerColumns[field.Code] = payload.HeaderValues.GetValueOrDefault(field.Code);
-                }
-
-                await ExecuteInsertAsync(headerTableName, headerColumns);
-                pendingDiffLogs.Add(BuildDiffLog(
-                    tenantId,
-                    headerTableName,
-                    headerId.ToString(CultureInfo.InvariantCulture),
-                    "Insert",
-                    beforeDict: null,
-                    afterDict: headerColumns,
-                    now));
-
-                // 4. 插入各明细表行
-                foreach (var detail in config.Details ?? [])
-                {
-                    var detailTableName = $"lc_{page.Code}_{detail.Code}";
-                    var rows = payload.DetailRows.GetValueOrDefault(detail.Code) ?? [];
-
-                    foreach (var row in rows)
-                    {
-                        var detailId = SnowFlakeSingle.Instance.NextId();
-                        var detailColumns = BuildDetailSystemDict(detailId, headerId, row.Sort, tenantId, orgId, userId, now, rowVersion: 1);
-                        foreach (var field in detail.Fields ?? [])
-                        {
-                            detailColumns[field.Code] = row.Values.GetValueOrDefault(field.Code);
-                        }
-
-                        await ExecuteInsertAsync(detailTableName, detailColumns);
-                        pendingDiffLogs.Add(BuildDiffLog(
-                            tenantId,
-                            detailTableName,
-                            detailId.ToString(CultureInfo.InvariantCulture),
-                            "Insert",
-                            beforeDict: null,
-                            afterDict: detailColumns,
-                            now));
-                    }
-                }
-
-                // 5. 执行保存后处理器钩子（异常将回滚整个事务）
-                foreach (var handler in handlers)
-                {
-                    await handler.AfterSaveAsync(saveCtx, ct);
-                }
-            });
+                await ExecuteCreateCoreAsync();
+            }
+            else
+            {
+                await DbTransactionHelper.ExecuteAsync(db, ExecuteCreateCoreAsync);
+            }
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
         {
             throw new BizException("数据违反唯一性或非空约束，保存失败");
         }
 
-        EnqueueDiffLogs(pendingDiffLogs);
+        if (options.ExternalDiffLogs is not null)
+        {
+            options.ExternalDiffLogs.AddRange(pendingDiffLogs);
+        }
+        else if (!options.UseExistingTransaction)
+        {
+            EnqueueDiffLogs(pendingDiffLogs);
+        }
+
         return await LoadDetailRecordAsync(page.Code, config, headerId, tenantId, userId, fieldPermissions);
     }
 
@@ -690,6 +790,7 @@ public sealed class LowCodeRuntimeService(
                     now));
 
                 // 5. 按 id 协调明细行（无 id 新增、有 id 更新、缺失软删除）
+                var insertedDetails = new List<(DetailTableConfig Detail, long DetailId, NormalizedDetailRow Row)>();
                 foreach (var detail in config.Details ?? [])
                 {
                     var detailTableName = $"lc_{page.Code}_{detail.Code}";
@@ -772,6 +873,7 @@ public sealed class LowCodeRuntimeService(
                             }
 
                             await ExecuteInsertAsync(detailTableName, detailColumns);
+                            insertedDetails.Add((detail, newDetailId, row));
                             pendingDiffLogs.Add(BuildDiffLog(
                                 tenantId,
                                 detailTableName,
@@ -787,6 +889,145 @@ public sealed class LowCodeRuntimeService(
                 foreach (var handler in handlers)
                 {
                     await handler.AfterSaveAsync(saveCtx, ct);
+                }
+
+                // 6. 同事务写入字段级变更异动记录（同一次保存共用同一 batchId）
+                if (changeLogRecorder is not null)
+                {
+                    var batchId = Guid.NewGuid().ToString("N");
+                    var operatorName = await changeLogRecorder.ResolveOperatorNameAsync(userId, currentUser.Account, ct);
+                    var dictLabelMaps = await changeLogRecorder.LoadDictLabelMapsAsync(config, ct);
+                    var changeLogEntries = new List<LcChangeLog>();
+
+                    var headerChanges = changeLogRecorder.BuildFieldChanges(
+                        headerFields,
+                        "header",
+                        existingHeaderValues,
+                        payload.HeaderValues,
+                        "Update",
+                        dictLabelMaps);
+
+                    if (headerChanges.Count > 0)
+                    {
+                        changeLogEntries.Add(BuildChangeLogEntity(
+                            page,
+                            tenantId,
+                            id,
+                            batchId,
+                            "header",
+                            "单头",
+                            null,
+                            "编辑",
+                            "Update",
+                            headerChanges,
+                            userId,
+                            currentUser.Account ?? string.Empty,
+                            operatorName,
+                            now));
+                    }
+
+                    foreach (var detail in config.Details ?? [])
+                    {
+                        var detailTitle = string.IsNullOrWhiteSpace(detail.Title) ? detail.Code : detail.Title;
+                        var detailFields = detail.Fields ?? [];
+                        var existingMap = existingDetailsByTable.GetValueOrDefault(detail.Code)
+                            ?? new Dictionary<long, Dictionary<string, object?>>();
+
+                        var deletedIds = payload.DeletedDetailIds.GetValueOrDefault(detail.Code) ?? [];
+                        foreach (var delId in deletedIds)
+                        {
+                            if (!existingMap.TryGetValue(delId, out var beforeTyped))
+                                continue;
+
+                            var delChanges = changeLogRecorder.BuildFieldChanges(
+                                detailFields,
+                                $"details.{detail.Code}",
+                                beforeTyped,
+                                null,
+                                "Delete",
+                                dictLabelMaps);
+
+                            changeLogEntries.Add(BuildChangeLogEntity(
+                                page,
+                                tenantId,
+                                id,
+                                batchId,
+                                detail.Code,
+                                detailTitle,
+                                delId.ToString(CultureInfo.InvariantCulture),
+                                "编辑",
+                                "Delete",
+                                delChanges,
+                                userId,
+                                currentUser.Account ?? string.Empty,
+                                operatorName,
+                                now));
+                        }
+
+                        var submittedRows = payload.DetailRows.GetValueOrDefault(detail.Code) ?? [];
+                        foreach (var row in submittedRows.Where(r => r.Id.HasValue))
+                        {
+                            if (!existingMap.TryGetValue(row.Id!.Value, out var beforeTyped))
+                                continue;
+
+                            var updChanges = changeLogRecorder.BuildFieldChanges(
+                                detailFields,
+                                $"details.{detail.Code}",
+                                beforeTyped,
+                                row.Values,
+                                "Update",
+                                dictLabelMaps);
+
+                            if (updChanges.Count > 0)
+                            {
+                                changeLogEntries.Add(BuildChangeLogEntity(
+                                    page,
+                                    tenantId,
+                                    id,
+                                    batchId,
+                                    detail.Code,
+                                    detailTitle,
+                                    row.Id.Value.ToString(CultureInfo.InvariantCulture),
+                                    "编辑",
+                                    "Update",
+                                    updChanges,
+                                    userId,
+                                    currentUser.Account ?? string.Empty,
+                                    operatorName,
+                                    now));
+                            }
+                        }
+                    }
+
+                    foreach (var (detail, newDetailId, row) in insertedDetails)
+                    {
+                        var detailTitle = string.IsNullOrWhiteSpace(detail.Title) ? detail.Code : detail.Title;
+                        var insChanges = changeLogRecorder.BuildFieldChanges(
+                            detail.Fields ?? [],
+                            $"details.{detail.Code}",
+                            null,
+                            row.Values,
+                            "Insert",
+                            dictLabelMaps);
+
+                        changeLogEntries.Add(BuildChangeLogEntity(
+                            page,
+                            tenantId,
+                            id,
+                            batchId,
+                            detail.Code,
+                            detailTitle,
+                            newDetailId.ToString(CultureInfo.InvariantCulture),
+                            "编辑",
+                            "Insert",
+                            insChanges,
+                            userId,
+                            currentUser.Account ?? string.Empty,
+                            operatorName,
+                            now));
+                    }
+
+                    await changeLogRecorder.RecordEntriesAsync(changeLogEntries, ct);
                 }
             });
         }
@@ -875,12 +1116,15 @@ public sealed class LowCodeRuntimeService(
                 pendingDiffLogs.Add(BuildDiffLog(tenantId, headerTableName, pk, "Delete", headerRow, afterHeader, now));
             }
 
+            var deletedDetailsByTable = new Dictionary<string, List<Dictionary<string, object?>>>(StringComparer.Ordinal);
             foreach (var detail in config.Details ?? [])
             {
                 var detailTableName = $"lc_{page.Code}_{detail.Code}";
                 var detailRows = await LoadRawDetailRowsByHeaderIdsAsync(page.Code, detail.Code, matchedIds, tenantId);
                 if (detailRows.Count == 0)
                     continue;
+
+                deletedDetailsByTable[detail.Code] = detailRows;
 
                 var detailIds = detailRows
                     .Select(r => Convert.ToInt64(r["id"], CultureInfo.InvariantCulture))
@@ -898,6 +1142,88 @@ public sealed class LowCodeRuntimeService(
                     };
                     pendingDiffLogs.Add(BuildDiffLog(tenantId, detailTableName, pk, "Delete", detailRow, afterDetail, now));
                 }
+            }
+
+            if (changeLogRecorder is not null)
+            {
+                var operatorName = await changeLogRecorder.ResolveOperatorNameAsync(userId, currentUser.Account, ct);
+                var dictLabelMaps = await changeLogRecorder.LoadDictLabelMapsAsync(config, ct);
+                var headerFields = config.Header?.Fields ?? [];
+                var changeLogEntries = new List<LcChangeLog>();
+                var batchIdByHeaderId = matchedIds.ToDictionary(hid => hid, _ => Guid.NewGuid().ToString("N"));
+
+                foreach (var headerRow in matchingHeaders)
+                {
+                    var headerId = Convert.ToInt64(headerRow["id"], CultureInfo.InvariantCulture);
+                    var headerTyped = ExtractTypedHeaderValues(headerRow, headerFields);
+                    var headerChanges = changeLogRecorder.BuildFieldChanges(
+                        headerFields,
+                        "header",
+                        headerTyped,
+                        null,
+                        "Delete",
+                        dictLabelMaps);
+
+                    changeLogEntries.Add(BuildChangeLogEntity(
+                        page,
+                        tenantId,
+                        headerId,
+                        batchIdByHeaderId[headerId],
+                        "header",
+                        "单头",
+                        null,
+                        "删除",
+                        "Delete",
+                        headerChanges,
+                        userId,
+                        currentUser.Account ?? string.Empty,
+                        operatorName,
+                        now));
+                }
+
+                foreach (var detail in config.Details ?? [])
+                {
+                    if (!deletedDetailsByTable.TryGetValue(detail.Code, out var detailRows))
+                        continue;
+
+                    var detailTitle = string.IsNullOrWhiteSpace(detail.Title) ? detail.Code : detail.Title;
+                    var detailFields = detail.Fields ?? [];
+
+                    foreach (var detailRow in detailRows)
+                    {
+                        var headerId = Convert.ToInt64(detailRow["header_id"], CultureInfo.InvariantCulture);
+                        if (!batchIdByHeaderId.TryGetValue(headerId, out var batchId))
+                            continue;
+
+                        var detailId = Convert.ToInt64(detailRow["id"], CultureInfo.InvariantCulture);
+                        var detailTyped = ExtractTypedDetailValues(detailRow, detailFields);
+                        var detailChanges = changeLogRecorder.BuildFieldChanges(
+                            detailFields,
+                            $"details.{detail.Code}",
+                            detailTyped,
+                            null,
+                            "Delete",
+                            dictLabelMaps);
+
+                        changeLogEntries.Add(BuildChangeLogEntity(
+                            page,
+                            tenantId,
+                            headerId,
+                            batchId,
+                            detail.Code,
+                            detailTitle,
+                            detailId.ToString(CultureInfo.InvariantCulture),
+                            "删除",
+                            "Delete",
+                            detailChanges,
+                            userId,
+                            currentUser.Account ?? string.Empty,
+                            operatorName,
+                            now));
+                    }
+                }
+
+                await changeLogRecorder.RecordEntriesAsync(changeLogEntries, ct);
             }
         });
 
@@ -1058,6 +1384,48 @@ public sealed class LowCodeRuntimeService(
                     afterRow,
                     now));
             }
+
+            if (changeLogRecorder is not null)
+            {
+                var operatorName = await changeLogRecorder.ResolveOperatorNameAsync(userId, currentUser.Account, ct);
+                var changeLogEntries = new List<LcChangeLog>(matchingHeaders.Count);
+
+                foreach (var row in matchingHeaders)
+                {
+                    var id = Convert.ToInt64(row["id"], CultureInfo.InvariantCulture);
+                    var fromStatus = row["doc_status"] is null or DBNull
+                        ? 0
+                        : Convert.ToInt32(row["doc_status"], CultureInfo.InvariantCulture);
+
+                    var actionLabel = (fromStatus, request.To) switch
+                    {
+                        (0, 1) => "确认",
+                        (1, 0) => "取消确认",
+                        (1, 2) => "审核",
+                        (2, 1) => "反审核",
+                        _ => "状态变更"
+                    };
+
+                    var statusChange = changeLogRecorder.BuildStatusChangeItem(fromStatus, request.To);
+                    changeLogEntries.Add(BuildChangeLogEntity(
+                        page,
+                        tenantId,
+                        id,
+                        Guid.NewGuid().ToString("N"),
+                        "header",
+                        "单头",
+                        null,
+                        actionLabel,
+                        "Status",
+                        [statusChange],
+                        userId,
+                        currentUser.Account ?? string.Empty,
+                        operatorName,
+                        now));
+                }
+
+                await changeLogRecorder.RecordEntriesAsync(changeLogEntries, ct);
+            }
         });
 
         EnqueueDiffLogs(pendingDiffLogs);
@@ -1122,6 +1490,63 @@ public sealed class LowCodeRuntimeService(
             };
 
             result = await actionImpl.ExecuteAsync(actionCtx, ct);
+
+            if (changeLogRecorder is not null && distinctIds.Count > 0)
+            {
+                var now = DateTime.UtcNow;
+                var operatorName = await changeLogRecorder.ResolveOperatorNameAsync(userId, currentUser.Account, ct);
+                var dictLabelMaps = await changeLogRecorder.LoadDictLabelMapsAsync(config, ct);
+                var headerFields = config.Header?.Fields ?? [];
+                var afterHeaders = await LoadRawHeadersByIdsAsync(page.Code, distinctIds, tenantId, userId);
+                var afterById = afterHeaders.ToDictionary(
+                    r => Convert.ToInt64(r["id"], CultureInfo.InvariantCulture),
+                    r => r);
+
+                var actionLabel = string.IsNullOrWhiteSpace(customAction.Label)
+                    ? customAction.Code
+                    : customAction.Label.Trim();
+
+                var changeLogEntries = new List<LcChangeLog>(records.Count);
+                foreach (var beforeHeader in records)
+                {
+                    var recordId = Convert.ToInt64(beforeHeader["id"], CultureInfo.InvariantCulture);
+                    var beforeTyped = ExtractTypedHeaderValues(beforeHeader, headerFields);
+                    List<FieldChangeItem> changes;
+                    if (afterById.TryGetValue(recordId, out var afterHeader))
+                    {
+                        var afterTyped = ExtractTypedHeaderValues(afterHeader, headerFields);
+                        changes = changeLogRecorder.BuildFieldChanges(
+                            headerFields,
+                            "header",
+                            beforeTyped,
+                            afterTyped,
+                            "Action",
+                            dictLabelMaps);
+                    }
+                    else
+                    {
+                        changes = [];
+                    }
+
+                    changeLogEntries.Add(BuildChangeLogEntity(
+                        page,
+                        tenantId,
+                        recordId,
+                        Guid.NewGuid().ToString("N"),
+                        "header",
+                        "单头",
+                        null,
+                        actionLabel,
+                        "Action",
+                        changes,
+                        userId,
+                        currentUser.Account ?? string.Empty,
+                        operatorName,
+                        now));
+                }
+
+                await changeLogRecorder.RecordEntriesAsync(changeLogEntries, ct);
+            }
         });
 
         EnqueueDiffLogs(pendingDiffLogs);
@@ -2007,6 +2432,43 @@ public sealed class LowCodeRuntimeService(
             return users.ToDictionary(u => u.Id, u => u.Name);
         }
     }
+
+    private static LcChangeLog BuildChangeLogEntity(
+        LcPage page,
+        long tenantId,
+        long recordId,
+        string batchId,
+        string tableCode,
+        string tableTitle,
+        string? rowKey,
+        string action,
+        string diffType,
+        List<FieldChangeItem> changes,
+        long operatorId,
+        string operatorAccount,
+        string operatorName,
+        DateTime now) => new()
+        {
+            Id = SnowFlakeSingle.Instance.NextId(),
+            TenantId = tenantId,
+            PageId = page.Id,
+            PageCode = page.Code,
+            RecordId = recordId,
+            BatchId = batchId,
+            TableCode = tableCode,
+            TableTitle = tableTitle,
+            RowKey = rowKey,
+            Action = action,
+            DiffType = diffType,
+            ChangesJson = JsonSerializer.Serialize(changes, AdminJsonOptions.Default),
+            OperatorId = operatorId,
+            OperatorAccount = operatorAccount,
+            OperatorName = operatorName,
+            CreatedBy = operatorId,
+            CreatedAt = now,
+            UpdatedBy = operatorId,
+            UpdatedAt = now
+        };
 
     private static string QuoteIdent(string ident)
         => $"\"{ident.Replace("\"", "\"\"")}\"";
