@@ -1,20 +1,81 @@
 import { useMemo } from 'react';
-import { ArrowRight, ExternalLink, GitBranch, Info, Link2 } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import {
+  ArrowRight,
+  ExternalLink,
+  GitBranch,
+  Info,
+  Link2,
+  Loader2,
+  Repeat,
+} from 'lucide-react';
+import { useInRouterContext, useNavigate } from 'react-router-dom';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import type { PageConfig } from '@/shared/lowcode';
+import {
+  TRANSITION_OVER_LIMIT_LABELS,
+  TRANSITION_TRIGGER_MODE_LABELS,
+  TRANSITION_WRITEBACK_ON_LABELS,
+  TRANSITION_WRITEBACK_OP_LABELS,
+  type PageConfig,
+} from '@/shared/lowcode';
+import { lowcodeTransitionsApi } from '../transitions/api';
+import { parseRuleConfig } from '../transitions/utils';
 
 export interface TransitionsTabProps {
   config: PageConfig;
   onNavigateTab?: (tab: 'actions' | 'rules') => void;
 }
 
+function RouterTransitionCenterButton() {
+  const navigate = useNavigate();
+  return (
+    <Button
+      type="button"
+      size="sm"
+      onClick={() => navigate('/lc/transitions')}
+    >
+      <ExternalLink className="h-3.5 w-3.5" />
+      前往流转配置中心
+    </Button>
+  );
+}
+
+function GoToTransitionsCenterButton() {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return <RouterTransitionCenterButton />;
+  }
+  return (
+    <Button
+      type="button"
+      size="sm"
+      onClick={() => {
+        window.location.assign('/lc/transitions');
+      }}
+    >
+      <ExternalLink className="h-3.5 w-3.5" />
+      前往流转配置中心
+    </Button>
+  );
+}
+
 /**
- * 只读“流转”页签：汇总展示以当前页为来源/目标的操作下推与关联单据约束预览，并提供跳转入口
+ * 只读“流转”页签：加载并展示与当前页相关的流转规则卡片、操作下推与关联单据约束预览，并提供跳转入口
  */
 export function TransitionsTab({ config, onNavigateTab }: TransitionsTabProps) {
-  const currentCode = config.basic.code?.trim() || '(未命名编码)';
+  const rawCode = config.basic.code?.trim() ?? '';
+  const currentCode = rawCode || '(未命名编码)';
+
+  const rulesQuery = useQuery({
+    queryKey: ['lowcode-transitions', 'by-page', rawCode],
+    queryFn: () => lowcodeTransitionsApi.byPage(rawCode),
+    enabled: Boolean(rawCode),
+    retry: false,
+  });
+
+  const transitionRules = rulesQuery.data ?? [];
 
   const transitionActions = useMemo(
     () =>
@@ -38,7 +99,7 @@ export function TransitionsTab({ config, onNavigateTab }: TransitionsTabProps) {
         </AlertTitle>
         <AlertDescription className="text-xs">
           此处汇总展示当前页面（<code className="font-mono">{currentCode}</code>
-          ）关联的下推/拉单操作与上下游状态校验约束；完整的单据转换规则、字段映射与反写回写配置将在单据流转配置中心统一维护。
+          ）关联的流转规则、下推/拉单操作与上下游状态校验约束；完整的单据流转规则、字段映射与反写回写配置请在单据流转配置中心统一维护。
         </AlertDescription>
       </Alert>
 
@@ -48,10 +109,11 @@ export function TransitionsTab({ config, onNavigateTab }: TransitionsTabProps) {
             快捷配置入口
           </div>
           <p className="text-[11px] text-muted-foreground">
-            可在“操作”页签配置下推/打开页面按钮，或在“校验规则”页签添加关联单据状态要求
+            前往流转配置中心维护跨单据转换规则与推单日志，或在“操作 / 校验规则”页签配置按钮与前置约束
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <GoToTransitionsCenterButton />
           <Button
             type="button"
             variant="outline"
@@ -71,6 +133,151 @@ export function TransitionsTab({ config, onNavigateTab }: TransitionsTabProps) {
             前往校验规则 ({linkedRules.length})
           </Button>
         </div>
+      </div>
+
+      {/* 关联流转规则卡片（来自 /api/v1/lc/transitions/by-page/{code}） */}
+      <div className="space-y-2.5 rounded-xl border border-border bg-card p-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Repeat className="h-4 w-4 text-primary" />
+            <h3 className="text-sm font-semibold text-foreground">
+              单据流转规则 ({transitionRules.length})
+            </h3>
+          </div>
+          <Badge variant="outline" className="font-mono text-[10px]">
+            {currentCode}
+          </Badge>
+        </div>
+
+        {!rawCode ? (
+          <div className="rounded-lg border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
+            请先设置当前页面编码后查看关联流转规则。
+          </div>
+        ) : rulesQuery.isLoading ? (
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            正在加载流转规则...
+          </div>
+        ) : transitionRules.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border py-8 text-center text-xs text-muted-foreground">
+            暂无与 <code className="font-mono">{currentCode}</code> 相关的已启用流转规则。
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+            {transitionRules.map((rule) => {
+              const parsed = parseRuleConfig(rule);
+              const isSource =
+                rule.sourcePage.toLowerCase() === rawCode.toLowerCase() ||
+                Boolean(
+                  parsed?.sources?.some(
+                    (s) => s.page.toLowerCase() === rawCode.toLowerCase(),
+                  ),
+                );
+              const isTarget =
+                rule.targetPage.toLowerCase() === rawCode.toLowerCase();
+              const roleLabel =
+                isSource && isTarget
+                  ? '自环流转'
+                  : isSource
+                    ? '作为来源'
+                    : '作为目标';
+              const triggerMode = parsed?.trigger?.mode ?? 'manualPull';
+              const triggerLabel =
+                TRANSITION_TRIGGER_MODE_LABELS[triggerMode] ?? triggerMode;
+              const overMode = parsed?.overLimit?.mode ?? 'forbid';
+              const overLabel =
+                TRANSITION_OVER_LIMIT_LABELS[overMode] ?? overMode;
+              const writebacks = parsed?.writebacks ?? [];
+
+              return (
+                <div
+                  key={rule.id}
+                  className="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={isSource ? 'info' : 'purple'}>
+                        {roleLabel}
+                      </Badge>
+                      <span className="font-semibold text-foreground">
+                        {rule.name}
+                      </span>
+                      <code className="font-mono text-[11px] text-muted-foreground">
+                        {rule.code}
+                      </code>
+                    </div>
+                    <Badge variant="outline" className="text-[10px]">
+                      触发：{triggerLabel}
+                    </Badge>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                    <span>
+                      {parsed?.sources?.length
+                        ? parsed.sources
+                            .map((s) => `${s.page}.${s.detail}`)
+                            .join(' / ')
+                        : rule.sourcePage}
+                    </span>
+                    <ArrowRight className="h-3 w-3" />
+                    <span className="text-foreground">
+                      {parsed?.target
+                        ? `${parsed.target.page}.${parsed.target.detail} (${parsed.target.slot})`
+                        : rule.targetPage}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="secondary" className="text-[10px]">
+                      超额策略：{overLabel}
+                      {overMode === 'allowPercent' &&
+                      parsed?.overLimit?.percent !== undefined &&
+                      parsed?.overLimit?.percent !== null
+                        ? typeof parsed.overLimit.percent === 'number'
+                          ? ` (${parsed.overLimit.percent}%)`
+                          : ` (参数: ${parsed.overLimit.percent.param})`
+                        : ''}
+                      {overMode === 'split' && parsed?.overLimit?.toPage
+                        ? ` → ${parsed.overLimit.toPage}`
+                        : ''}
+                    </Badge>
+                    {parsed?.pool ? (
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        pool: {parsed.pool}
+                      </Badge>
+                    ) : null}
+                  </div>
+
+                  {writebacks.length > 0 ? (
+                    <div className="space-y-1 border-t border-border/60 pt-1.5">
+                      <div className="text-[11px] font-medium text-muted-foreground">
+                        回写字段 ({writebacks.length})
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {writebacks.map((wb, idx) => (
+                          <Badge
+                            key={`${wb.page}-${wb.detail}-${wb.field}-${idx}`}
+                            variant="outline"
+                            className="font-mono text-[10px]"
+                          >
+                            {wb.page}.{wb.detail}.{wb.field}{' '}
+                            {TRANSITION_WRITEBACK_OP_LABELS[wb.op] ?? wb.op} ←{' '}
+                            {wb.from} (
+                            {TRANSITION_WRITEBACK_ON_LABELS[wb.on] ?? wb.on})
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-muted-foreground">
+                      回写字段：无
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* 下推 / 打开页面流转动作预览 */}
