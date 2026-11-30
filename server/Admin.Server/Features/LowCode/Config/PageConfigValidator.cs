@@ -91,11 +91,11 @@ public static partial class PageConfigValidator
         {
             ["string"] = new(StringComparer.Ordinal)
             {
-                "input", "textarea", "select", "multiSelect", "radio", "lookup", "serial", "currentUser", "currentOrg"
+                "input", "textarea", "select", "multiSelect", "radio", "lookup", "serial", "currentUser", "currentOrg", "attachment"
             },
             ["text"] = new(StringComparer.Ordinal)
             {
-                "input", "textarea", "multiSelect"
+                "input", "textarea", "multiSelect", "attachment"
             },
             ["int"] = new(StringComparer.Ordinal)
             {
