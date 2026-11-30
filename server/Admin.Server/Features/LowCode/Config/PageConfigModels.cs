@@ -208,6 +208,7 @@ public sealed class BuiltinActionsConfig
     public bool Add { get; set; } = true;
     public bool Edit { get; set; } = true;
     public bool Delete { get; set; } = true;
+    public bool Import { get; set; } = true;
     public bool Export { get; set; }
     public bool Print { get; set; }
     public bool Confirm { get; set; }
