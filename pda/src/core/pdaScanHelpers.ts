@@ -8,19 +8,19 @@ import type {
 
 export interface ScannedEntry {
   key: string;
-  barcodeId?: number | null;
+  barcodeId?: string | null;
   barcodeCode: string;
-  containerId?: number | null;
+  containerId?: string | null;
   containerCode?: string | null;
-  materialId: number;
+  materialId: string;
   materialCode?: string | null;
   materialName?: string | null;
   lotNo?: string | null;
   qty: number;
-  warehouseId?: number | null;
-  locationId?: number | null;
-  lineId?: number | null;
-  sourceLineId?: number | null;
+  warehouseId?: string | null;
+  locationId?: string | null;
+  lineId?: string | null;
+  sourceLineId?: string | null;
 }
 
 export interface ScanMergeResult {
@@ -33,8 +33,8 @@ export interface ScanMergeResult {
 function barcodeToEntry(
   bc: BcBarcodeDto,
   containerCode?: string | null,
-  containerId?: number | null,
-  matchedLineId?: number | null,
+  containerId?: string | null,
+  matchedLineId?: string | null,
 ): ScannedEntry {
   return {
     key: `${bc.code}::${containerCode ?? ''}`,
@@ -42,7 +42,7 @@ function barcodeToEntry(
     barcodeCode: bc.code,
     containerId: containerId ?? bc.containerId ?? null,
     containerCode: containerCode ?? bc.containerCode ?? null,
-    materialId: bc.materialId ?? 0,
+    materialId: bc.materialId ?? '',
     materialCode: bc.materialCode ?? null,
     materialName: bc.materialName ?? null,
     lotNo: bc.lotNo ?? null,
@@ -164,12 +164,12 @@ export function getScannedContainers(entries: readonly ScannedEntry[]): string[]
 export function buildSubmitPayloadFromEntries(
   entries: readonly ScannedEntry[],
   opts: {
-    warehouseId?: number | null;
-    locationId?: number | null;
-    toWarehouseId?: number | null;
-    toLocationId?: number | null;
+    warehouseId?: string | null;
+    locationId?: string | null;
+    toWarehouseId?: string | null;
+    toLocationId?: string | null;
     sourcePage?: string;
-    sourceId?: number;
+    sourceId?: string;
   },
 ): { lines: PdaDocumentSubmitLineInput[]; barcodes: PdaDocBarcodeDto[] } {
   const groupMap = new Map<string, PdaDocumentSubmitLineInput>();

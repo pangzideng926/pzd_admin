@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { Home, LogOut, WifiOff } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useOnlineStatus, usePdaAuthStore } from '@/core/pdaAuthStore';
@@ -15,10 +15,33 @@ export function PdaShell({ title, children, hideBackHome = false }: PdaShellProp
   const navigate = useNavigate();
   const location = useLocation();
   const isOnline = useOnlineStatus();
+  const accessToken = usePdaAuthStore((s) => s.accessToken);
+  const meLoaded = usePdaAuthStore((s) => s.meLoaded);
   const user = usePdaAuthStore((s) => s.user);
   const tenantCode = usePdaAuthStore((s) => s.tenantCode);
   const refreshToken = usePdaAuthStore((s) => s.refreshToken);
+  const setBootstrap = usePdaAuthStore((s) => s.setBootstrap);
   const clearAuth = usePdaAuthStore((s) => s.clearAuth);
+
+  useEffect(() => {
+    if (!accessToken || meLoaded) {
+      return;
+    }
+    let cancelled = false;
+    void pdaApi
+      .bootstrap()
+      .then((boot) => {
+        if (!cancelled) {
+          setBootstrap(boot);
+        }
+      })
+      .catch(() => {
+        // Ignore silent bootstrap error on shell mount
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, meLoaded, setBootstrap]);
 
   const isHome = location.pathname === '/' || hideBackHome;
 

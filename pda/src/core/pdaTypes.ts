@@ -25,34 +25,34 @@ export interface PdaCommandResponseDto<T = unknown> {
   data?: T;
   result?: T;
   document?: PdaDocumentDetailDto;
-  postingId?: number | null;
+  postingId?: string | null;
   warnings?: string[];
   message?: string;
 }
 
 export interface BcBarcodeDto {
-  id: number;
+  id: string;
   code: string;
   kind: string;
-  materialId?: number | null;
+  materialId?: string | null;
   materialCode?: string | null;
   materialName?: string | null;
   materialSpec?: string | null;
   lotNo?: string | null;
   qty: number;
-  uomId?: number | null;
+  uomId?: string | null;
   uomCode?: string | null;
   uomName?: string | null;
   flowStatus: string;
   validStatus: string;
   qualityStatus: string;
-  warehouseId?: number | null;
+  warehouseId?: string | null;
   warehouseCode?: string | null;
   warehouseName?: string | null;
-  locationId?: number | null;
+  locationId?: string | null;
   locationCode?: string | null;
   locationName?: string | null;
-  containerId?: number | null;
+  containerId?: string | null;
   containerCode?: string | null;
   produceDate?: string | null;
   expireDate?: string | null;
@@ -63,22 +63,22 @@ export interface BcBarcodeDto {
 }
 
 export interface BcBarcodeLogDto {
-  id: number;
-  barcodeId: number;
+  id: string;
+  barcodeId: string;
   action: string;
   docPage?: string | null;
-  docId?: number | null;
+  docId?: string | null;
   docNo?: string | null;
   qtyBefore?: number | null;
   qtyDelta?: number | null;
   qtyAfter?: number | null;
-  fromWarehouseId?: number | null;
-  fromLocationId?: number | null;
-  toWarehouseId?: number | null;
-  toLocationId?: number | null;
-  fromContainerId?: number | null;
-  toContainerId?: number | null;
-  operatorId: number;
+  fromWarehouseId?: string | null;
+  fromLocationId?: string | null;
+  toWarehouseId?: string | null;
+  toLocationId?: string | null;
+  fromContainerId?: string | null;
+  toContainerId?: string | null;
+  operatorId: string;
   operatorName?: string | null;
   occurredAt: string;
   traceId?: string | null;
@@ -86,8 +86,8 @@ export interface BcBarcodeLogDto {
 }
 
 export interface BcBarcodeRelationItemDto {
-  id: number;
-  relatedBarcodeId: number;
+  id: string;
+  relatedBarcodeId: string;
   relatedCode: string;
   relatedKind: string;
   relatedLotNo?: string | null;
@@ -107,10 +107,10 @@ export interface BarcodeDetailDto {
 }
 
 export interface BcContainerDto {
-  id: number;
-  barcodeId: number;
+  id: string;
+  barcodeId: string;
   code: string;
-  containerTypeId: number;
+  containerTypeId: string;
   containerTypeCode?: string | null;
   containerTypeName?: string | null;
   kind: string;
@@ -118,12 +118,12 @@ export interface BcContainerDto {
   capacity: number;
   allowNest: boolean;
   status: string;
-  parentContainerId?: number | null;
+  parentContainerId?: string | null;
   parentContainerCode?: string | null;
-  warehouseId?: number | null;
+  warehouseId?: string | null;
   warehouseCode?: string | null;
   warehouseName?: string | null;
-  locationId?: number | null;
+  locationId?: string | null;
   locationCode?: string | null;
   locationName?: string | null;
   directItemCount: number;
@@ -141,24 +141,24 @@ export interface ContainerDetailDto {
 }
 
 export interface ScanMaterialDto {
-  id: number;
+  id: string;
   code: string;
   name: string;
   spec?: string | null;
   model?: string | null;
   controlType: string;
   inspectMode: string;
-  stockUomId: number;
+  stockUomId: string;
   stockUomCode?: string | null;
   stockUomName?: string | null;
   status: number;
 }
 
 export interface ScanLocationDto {
-  id: number;
+  id: string;
   code: string;
   name: string;
-  warehouseId: number;
+  warehouseId: string;
   warehouseCode?: string | null;
   warehouseName?: string | null;
   zone?: string | null;
@@ -170,7 +170,7 @@ export interface ScanLocationDto {
 export interface ScanDocumentDto {
   pageCode: string;
   pageName: string;
-  recordId: number;
+  recordId: string;
   docNo: string;
   docStatus?: number | null;
   progress?: number | null;
@@ -179,13 +179,13 @@ export interface ScanDocumentDto {
 
 export interface PdaScanRequest {
   scanValue: string;
-  expectedMaterialId?: number;
+  expectedMaterialId?: string;
   sourceDocType?: string;
-  sourceDocId?: number;
+  sourceDocId?: string;
   targetDocType?: string;
-  currentDocId?: number;
+  currentDocId?: string;
   alreadyScannedContainers?: string[];
-  lineId?: number;
+  lineId?: string;
 }
 
 export interface PdaScanCheckResultDto {
@@ -204,16 +204,16 @@ export interface PdaScanCheckResultDto {
 }
 
 export interface PdaDocLineDto {
-  id: number;
-  headerId: number;
+  id: string;
+  headerId: string;
   sort: number;
   version: number;
   progress: number;
-  materialId: number;
+  materialId: string;
   materialCode?: string | null;
   materialName?: string | null;
   materialSpec?: string | null;
-  uomId?: number | null;
+  uomId?: string | null;
   uomName?: string | null;
   qty: number;
   executedQty: number;
@@ -227,52 +227,52 @@ export interface PdaDocLineDto {
   recountQty?: number | null;
   finalCountQty?: number | null;
   diffQty?: number;
-  warehouseId?: number | null;
+  warehouseId?: string | null;
   warehouseName?: string | null;
-  locationId?: number | null;
+  locationId?: string | null;
   locationCode?: string | null;
   locationName?: string | null;
-  toWarehouseId?: number | null;
-  toLocationId?: number | null;
+  toWarehouseId?: string | null;
+  toLocationId?: string | null;
   lotNo?: string | null;
   sourcePage?: string | null;
-  sourceId?: number | null;
-  sourceLineId?: number | null;
-  inTransitId?: number | null;
+  sourceId?: string | null;
+  sourceLineId?: string | null;
+  inTransitId?: string | null;
   remark?: string | null;
   extraFields?: Record<string, unknown>;
 }
 
 export interface PdaDocBarcodeDto {
-  id?: number;
-  lineId?: number | null;
-  barcodeId?: number | null;
+  id?: string;
+  lineId?: string | null;
+  barcodeId?: string | null;
   barcodeCode: string;
-  containerId?: number | null;
+  containerId?: string | null;
   containerCode?: string | null;
-  materialId?: number | null;
+  materialId?: string | null;
   materialCode?: string | null;
   materialName?: string | null;
   lotNo?: string | null;
   qty: number;
-  warehouseId?: number | null;
-  locationId?: number | null;
+  warehouseId?: string | null;
+  locationId?: string | null;
   action?: string | null;
   remark?: string | null;
 }
 
 export interface PdaTodoDocDto {
-  id: number;
+  id: string;
   docNo: string;
   docType: string;
   docStatus: number;
   progress: number;
   version?: number;
-  partnerId?: number | null;
+  partnerId?: string | null;
   partnerName?: string | null;
-  warehouseId?: number | null;
+  warehouseId?: string | null;
   warehouseName?: string | null;
-  toWarehouseId?: number | null;
+  toWarehouseId?: string | null;
   toWarehouseName?: string | null;
   sourceDocNo?: string | null;
   remark?: string | null;
@@ -291,31 +291,31 @@ export interface PdaDocumentDetailDto extends PdaTodoDocDto {
 }
 
 export interface PdaDocumentSubmitLineInput {
-  id?: number;
-  materialId: number;
-  uomId?: number | null;
+  id?: string;
+  materialId: string;
+  uomId?: string | null;
   qty: number;
-  warehouseId?: number | null;
-  locationId?: number | null;
-  toWarehouseId?: number | null;
-  toLocationId?: number | null;
+  warehouseId?: string | null;
+  locationId?: string | null;
+  toWarehouseId?: string | null;
+  toLocationId?: string | null;
   lotNo?: string | null;
   sourcePage?: string | null;
-  sourceId?: number | null;
-  sourceLineId?: number | null;
-  inTransitId?: number | null;
+  sourceId?: string | null;
+  sourceLineId?: string | null;
+  inTransitId?: string | null;
   remark?: string | null;
   extraFields?: Record<string, unknown>;
 }
 
 export interface PdaDocumentSubmitRequest {
-  id?: number;
+  id?: string;
   docNo?: string;
   sourceDocType?: string;
-  sourceDocId?: number;
-  partnerId?: number | null;
-  warehouseId?: number | null;
-  toWarehouseId?: number | null;
+  sourceDocId?: string;
+  partnerId?: string | null;
+  warehouseId?: string | null;
+  toWarehouseId?: string | null;
   noSource?: boolean;
   submitAndExecute?: boolean;
   remark?: string;
@@ -328,7 +328,7 @@ export interface PdaDocumentActionRequest {
   expectedVersion?: number;
   opinion?: string;
   reason?: string;
-  lineId?: number;
+  lineId?: string;
   qty?: number;
   allowFifoOverride?: boolean;
   overrideReason?: string;
@@ -336,9 +336,9 @@ export interface PdaDocumentActionRequest {
 }
 
 export interface PdaStocktakeCountItem {
-  lineId: number;
-  materialId?: number;
-  locationId?: number | null;
+  lineId: string;
+  materialId?: string;
+  locationId?: string | null;
   lotNo?: string | null;
   firstCountQty?: number | null;
   recountQty?: number | null;
@@ -353,18 +353,18 @@ export interface PdaStocktakeCountRequest {
 }
 
 export interface InvBalanceDto {
-  id: number;
-  materialId: number;
+  id: string;
+  materialId: string;
   materialCode: string;
   materialName: string;
   materialSpec?: string | null;
   controlType: string;
-  uomId: number;
+  uomId: string;
   uomName?: string | null;
-  warehouseId: number;
+  warehouseId: string;
   warehouseCode: string;
   warehouseName: string;
-  locationId: number;
+  locationId: string;
   locationCode: string;
   locationName: string;
   lotNo: string;
@@ -378,17 +378,17 @@ export interface InvBalanceDto {
 }
 
 export interface LookupWarehouseDto {
-  id: number;
+  id: string;
   code: string;
   name: string;
   status?: number;
 }
 
 export interface LookupLocationDto {
-  id: number;
+  id: string;
   code: string;
   name: string;
-  warehouseId: number;
+  warehouseId: string;
   warehouseName?: string | null;
   isDefault?: boolean;
   isFrozen?: boolean;
@@ -396,13 +396,13 @@ export interface LookupLocationDto {
 }
 
 export interface LookupMaterialDto {
-  id: number;
+  id: string;
   code: string;
   name: string;
   spec?: string | null;
   controlType?: string;
   inspectMode?: string;
-  stockUomId?: number;
+  stockUomId?: string;
   stockUomName?: string | null;
 }
 

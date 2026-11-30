@@ -15,7 +15,7 @@ export default function InventoryQueryPage() {
 
   const [tab, setTab] = useState<QueryTab>(initialBarcode ? 'barcode' : 'balances');
   const [keyword, setKeyword] = useState('');
-  const [warehouseId, setWarehouseId] = useState<number | undefined>();
+  const [warehouseId, setWarehouseId] = useState<string | undefined>();
   const [balances, setBalances] = useState<InvBalanceDto[]>([]);
   const [barcodeDetail, setBarcodeDetail] = useState<BarcodeDetailDto | null>(null);
   const [loading, setLoading] = useState(false);

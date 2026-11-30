@@ -113,10 +113,10 @@ describe('pdaScanner & scan validation helpers', () => {
       rawValue: 'BOX-01',
       kind: 'container',
       container: {
-        id: 50,
-        barcodeId: 500,
+        id: '50',
+        barcodeId: '500',
         code: 'BOX-01',
-        containerTypeId: 1,
+        containerTypeId: '1',
         kind: 'box',
         capacityMode: 'qty',
         capacity: 100,
@@ -129,10 +129,10 @@ describe('pdaScanner & scan validation helpers', () => {
       },
       expandedBarcodes: [
         {
-          id: 11,
+          id: '11',
           code: 'BC-011',
           kind: 'lot',
-          materialId: 101,
+          materialId: '101',
           materialCode: 'M-001',
           materialName: '铝板',
           lotNo: 'L1',
@@ -144,10 +144,10 @@ describe('pdaScanner & scan validation helpers', () => {
           isHeld: false,
         },
         {
-          id: 12,
+          id: '12',
           code: 'BC-012',
           kind: 'lot',
-          materialId: 101,
+          materialId: '101',
           materialCode: 'M-001',
           materialName: '铝板',
           lotNo: 'L1',
@@ -163,12 +163,12 @@ describe('pdaScanner & scan validation helpers', () => {
 
     const r2 = mergeScanResultIntoEntries(current, validContainerRes, [
       {
-        id: 901,
-        headerId: 1,
+        id: '901',
+        headerId: '1',
         sort: 1,
         version: 1,
         progress: 0,
-        materialId: 101,
+        materialId: '101',
         qty: 20,
         executedQty: 0,
       },

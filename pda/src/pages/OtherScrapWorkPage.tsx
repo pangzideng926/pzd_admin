@@ -22,10 +22,10 @@ export default function OtherScrapWorkPage() {
   const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
   const [selectedApply, setSelectedApply] = useState<PdaDocumentDetailDto | null>(null);
   const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>([]);
-  const [warehouseId, setWarehouseId] = useState<number | undefined>();
-  const [locationId, setLocationId] = useState<number | undefined>();
-  const [toWarehouseId, setToWarehouseId] = useState<number | undefined>();
-  const [toLocationId, setToLocationId] = useState<number | undefined>();
+  const [warehouseId, setWarehouseId] = useState<string | undefined>();
+  const [locationId, setLocationId] = useState<string | undefined>();
+  const [toWarehouseId, setToWarehouseId] = useState<string | undefined>();
+  const [toLocationId, setToLocationId] = useState<string | undefined>();
 
   // Scrap fields
   const [disposalMode, setDisposalMode] = useState<'scrap_out' | 'scrap_transfer_in'>('scrap_out');

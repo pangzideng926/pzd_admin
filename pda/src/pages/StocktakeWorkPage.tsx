@@ -11,8 +11,8 @@ export default function StocktakeWorkPage() {
   const [plans, setPlans] = useState<PdaTodoDocDto[]>([]);
   const [selectedPlan, setSelectedPlan] = useState<PdaDocumentDetailDto | null>(null);
   const [isRecount, setIsRecount] = useState(false);
-  const [counts, setCounts] = useState<Record<number, string>>({});
-  const [activeLineId, setActiveLineId] = useState<number | null>(null);
+  const [counts, setCounts] = useState<Record<string, string>>({});
+  const [activeLineId, setActiveLineId] = useState<string | null>(null);
 
   const submitState = usePdaSubmit({ actionLabel: '盘点录入提交' });
 
@@ -44,7 +44,7 @@ export default function StocktakeWorkPage() {
     try {
       const detail = await pdaApi.getDocument('stk_plan', plan.id);
       setSelectedPlan(detail);
-      const nextCounts: Record<number, string> = {};
+      const nextCounts: Record<string, string> = {};
       for (const line of detail.lines) {
         const existing = isRecount ? line.recountQty : line.firstCountQty;
         if (existing !== undefined && existing !== null) {

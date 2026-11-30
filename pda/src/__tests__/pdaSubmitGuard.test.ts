@@ -179,7 +179,7 @@ describe('pdaSubmitGuard & pdaHttp', () => {
 
     expect(() =>
       pdaApi.generateBarcodes(
-        { kind: 'lot', materialId: 1, totalQty: 10 },
+        { kind: 'lot', materialId: '1', totalQty: 10 },
         '   ',
       ),
     ).toThrow('Idempotency-Key');

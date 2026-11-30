@@ -22,8 +22,8 @@ export default function SalesWorkPage() {
   const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
   const [selectedDoc, setSelectedDoc] = useState<PdaDocumentDetailDto | null>(null);
   const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>([]);
-  const [warehouseId, setWarehouseId] = useState<number | undefined>();
-  const [locationId, setLocationId] = useState<number | undefined>();
+  const [warehouseId, setWarehouseId] = useState<string | undefined>();
+  const [locationId, setLocationId] = useState<string | undefined>();
   const [allowFifoOverride, setAllowFifoOverride] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
 

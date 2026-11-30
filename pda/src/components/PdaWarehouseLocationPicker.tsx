@@ -3,10 +3,10 @@ import { pdaApi } from '@/core/pdaHttp';
 import type { LookupLocationDto, LookupWarehouseDto } from '@/core/pdaTypes';
 
 interface PdaWarehouseLocationPickerProps {
-  warehouseId?: number;
-  locationId?: number;
-  onWarehouseChange: (id: number | undefined) => void;
-  onLocationChange: (id: number | undefined) => void;
+  warehouseId?: string;
+  locationId?: string;
+  onWarehouseChange: (id: string | undefined) => void;
+  onLocationChange: (id: string | undefined) => void;
   warehouseLabel?: string;
   locationLabel?: string;
   hideLocation?: boolean;
@@ -71,7 +71,7 @@ export function PdaWarehouseLocationPicker({
           aria-label={warehouseLabel}
           value={warehouseId ?? ''}
           onChange={(e) => {
-            const next = e.target.value ? Number(e.target.value) : undefined;
+            const next = e.target.value || undefined;
             onWarehouseChange(next);
             onLocationChange(undefined);
           }}
@@ -95,7 +95,7 @@ export function PdaWarehouseLocationPicker({
             aria-label={locationLabel}
             value={locationId ?? ''}
             onChange={(e) => {
-              const next = e.target.value ? Number(e.target.value) : undefined;
+              const next = e.target.value || undefined;
               onLocationChange(next);
             }}
             className="h-11 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-medium text-slate-900 focus:border-blue-600 focus:outline-none"

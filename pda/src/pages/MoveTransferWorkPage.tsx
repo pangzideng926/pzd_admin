@@ -19,10 +19,10 @@ type MoveTransferMode = 'inv_move' | 'transfer_out' | 'transfer_in';
 
 export default function MoveTransferWorkPage() {
   const [mode, setMode] = useState<MoveTransferMode>('inv_move');
-  const [fromWarehouseId, setFromWarehouseId] = useState<number | undefined>();
-  const [fromLocationId, setFromLocationId] = useState<number | undefined>();
-  const [toWarehouseId, setToWarehouseId] = useState<number | undefined>();
-  const [toLocationId, setToLocationId] = useState<number | undefined>();
+  const [fromWarehouseId, setFromWarehouseId] = useState<string | undefined>();
+  const [fromLocationId, setFromLocationId] = useState<string | undefined>();
+  const [toWarehouseId, setToWarehouseId] = useState<string | undefined>();
+  const [toLocationId, setToLocationId] = useState<string | undefined>();
 
   const [inTransitDocs, setInTransitDocs] = useState<PdaTodoDocDto[]>([]);
   const [selectedTransfer, setSelectedTransfer] = useState<PdaDocumentDetailDto | null>(null);
@@ -62,7 +62,7 @@ export default function MoveTransferWorkPage() {
     setSelectedTransfer(null);
   };
 
-  const handleSelectTransfer = async (id: number) => {
+  const handleSelectTransfer = async (id: string) => {
     try {
       const detail = await pdaApi.getDocument('inv_transfer', id);
       setSelectedTransfer(detail);

@@ -6,6 +6,7 @@ import { MenuClient, MenuType } from '@shared/api/types';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaPendingSubmitStore } from '@/core/pdaSubmitGuard';
+import { PdaShell } from '@/components/PdaShell';
 import BarcodeWorkPage from '@/pages/BarcodeWorkPage';
 import ContainerWorkPage from '@/pages/ContainerWorkPage';
 import HomePage from '@/pages/HomePage';
@@ -110,40 +111,41 @@ describe('PDA pages integration flows', () => {
       },
       permissions: ['*'],
       tenantCode: 'default',
+      meLoaded: true,
     });
 
     vi.spyOn(pdaApi, 'lookupWarehouses').mockResolvedValue([
-      { id: 1, code: 'WH01', name: '主仓' },
+      { id: '1', code: 'WH01', name: '主仓' },
     ]);
     vi.spyOn(pdaApi, 'lookupLocations').mockResolvedValue([
-      { id: 10, code: 'A-01', name: 'A区01', warehouseId: 1 },
+      { id: '10', code: 'A-01', name: 'A区01', warehouseId: '1' },
     ]);
     vi.spyOn(pdaApi, 'getTodos').mockResolvedValue([
       {
-        id: 88,
+        id: '88',
         docNo: 'PRCV-20261201-0001',
         docType: 'pur_receive',
         docStatus: 2,
         progress: 0,
-        warehouseId: 1,
+        warehouseId: '1',
         remainingQty: 10,
       },
     ]);
     vi.spyOn(pdaApi, 'getDocument').mockResolvedValue({
-      id: 88,
+      id: '88',
       docNo: 'PRCV-20261201-0001',
       docType: 'pur_receive',
       docStatus: 2,
       progress: 0,
-      warehouseId: 1,
+      warehouseId: '1',
       lines: [
         {
-          id: 881,
-          headerId: 88,
+          id: '881',
+          headerId: '88',
           sort: 1,
           version: 1,
           progress: 0,
-          materialId: 101,
+          materialId: '101',
           materialCode: 'M-001',
           materialName: '铝板',
           qty: 10,
@@ -170,10 +172,10 @@ describe('PDA pages integration flows', () => {
         rawValue: 'BC-M001',
         kind: 'lot',
         barcode: {
-          id: 501,
+          id: '501',
           code: 'BC-M001',
           kind: 'lot',
-          materialId: 101,
+          materialId: '101',
           materialCode: 'M-001',
           materialName: '铝板',
           lotNo: 'LOT-1',
@@ -253,11 +255,12 @@ describe('PDA pages integration flows', () => {
       },
       permissions: ['*'],
       tenantCode: 'default',
+      meLoaded: true,
     });
 
     vi.spyOn(pdaApi, 'getTodos').mockResolvedValue([
       {
-        id: 700,
+        id: '700',
         docNo: 'STK-20261201-0001',
         docType: 'stk_plan',
         docStatus: 2,
@@ -266,22 +269,22 @@ describe('PDA pages integration flows', () => {
       },
     ]);
     vi.spyOn(pdaApi, 'getDocument').mockResolvedValue({
-      id: 700,
+      id: '700',
       docNo: 'STK-20261201-0001',
       docType: 'stk_plan',
       docStatus: 2,
       progress: 0,
       lines: [
         {
-          id: 7001,
-          headerId: 700,
+          id: '7001',
+          headerId: '700',
           sort: 1,
           version: 1,
           progress: 0,
-          materialId: 101,
+          materialId: '101',
           materialCode: 'M-001',
           materialName: '铝板',
-          locationId: 10,
+          locationId: '10',
           locationCode: 'A-01',
           qty: 20,
           bookQty: 20,
@@ -315,13 +318,13 @@ describe('PDA pages integration flows', () => {
     await waitFor(() => {
       expect(countSpy).toHaveBeenCalledTimes(1);
     });
-    expect(countSpy.mock.calls[0][0]).toBe(700);
+    expect(countSpy.mock.calls[0][0]).toBe('700');
     expect(countSpy.mock.calls[0][1]).toEqual({
       counts: [
         {
-          lineId: 7001,
-          materialId: 101,
-          locationId: 10,
+          lineId: '7001',
+          materialId: '101',
+          locationId: '10',
           lotNo: undefined,
           firstCountQty: 18,
           recountQty: undefined,
@@ -347,6 +350,7 @@ describe('PDA pages integration flows', () => {
       },
       permissions: ['*'],
       tenantCode: 'default',
+      meLoaded: true,
     });
 
     vi.spyOn(pdaApi, 'resolveScanGet').mockResolvedValue({
@@ -355,10 +359,10 @@ describe('PDA pages integration flows', () => {
       rawValue: 'BOX-99',
       kind: 'container',
       container: {
-        id: 99,
-        barcodeId: 990,
+        id: '99',
+        barcodeId: '990',
         code: 'BOX-99',
-        containerTypeId: 1,
+        containerTypeId: '1',
         containerTypeName: '标准周转箱',
         kind: 'box',
         capacityMode: 'qty',
@@ -374,7 +378,7 @@ describe('PDA pages integration flows', () => {
       },
       expandedBarcodes: [
         {
-          id: 1,
+          id: '1',
           code: 'BC-A1',
           kind: 'lot',
           materialCode: 'M-001',
@@ -388,7 +392,7 @@ describe('PDA pages integration flows', () => {
           isHeld: false,
         },
         {
-          id: 2,
+          id: '2',
           code: 'BC-A2',
           kind: 'lot',
           materialCode: 'M-001',
@@ -431,10 +435,12 @@ describe('PDA pages integration flows', () => {
       },
       permissions: ['*'],
       tenantCode: 'default',
+      meLoaded: true,
     });
 
+    const snowflakeMaterialId = '2127449153423413248';
     vi.spyOn(pdaApi, 'lookupMaterials').mockResolvedValue([
-      { id: 101, code: 'M-001', name: '铝板' },
+      { id: snowflakeMaterialId, code: 'M-001', name: '铝板' },
     ]);
     const genSpy = vi.spyOn(pdaApi, 'generateBarcodes').mockResolvedValue({ duplicated: false });
 
@@ -447,7 +453,9 @@ describe('PDA pages integration flows', () => {
     await waitFor(() => {
       expect(screen.getByLabelText('选择物料')).toBeInTheDocument();
     });
-    fireEvent.change(screen.getByLabelText('选择物料'), { target: { value: '101' } });
+    const materialSelect = screen.getByLabelText('选择物料') as HTMLSelectElement;
+    fireEvent.change(materialSelect, { target: { value: snowflakeMaterialId } });
+    expect(materialSelect.value).toBe(snowflakeMaterialId);
     fireEvent.click(screen.getByRole('button', { name: '确认生成条码' }));
 
     await waitFor(() => {
@@ -455,7 +463,7 @@ describe('PDA pages integration flows', () => {
     });
     expect(genSpy.mock.calls[0][0]).toMatchObject({
       kind: 'lot',
-      materialId: 101,
+      materialId: snowflakeMaterialId,
       totalQty: 10,
       perPackQty: 5,
     });
@@ -464,10 +472,10 @@ describe('PDA pages integration flows', () => {
 
     vi.spyOn(pdaApi, 'getContainerDetail').mockResolvedValue({
       container: {
-        id: 50,
-        barcodeId: 500,
+        id: '50',
+        barcodeId: '500',
         code: 'BOX-50',
-        containerTypeId: 1,
+        containerTypeId: '1',
         kind: 'box',
         capacityMode: 'qty',
         capacity: 100,
@@ -513,5 +521,104 @@ describe('PDA pages integration flows', () => {
     expect(packSpy.mock.calls[0][0]).toBe('BOX-50');
     expect(packSpy.mock.calls[0][1]).toEqual({ targetCodes: ['BC-001'] });
     expect(packSpy.mock.calls[0][2]).toBeTruthy();
+  });
+
+  it('HomePage renders all 9 tiles including barcode:* permissions', async () => {
+    usePdaAuthStore.setState({
+      accessToken: 't',
+      meLoaded: true,
+      user: {
+        id: '1',
+        tenantId: '1',
+        account: 'operator',
+        name: '仓管员',
+        status: 1,
+        isSuperAdmin: false,
+        isTenantAdmin: false,
+      },
+      permissions: [
+        'lc:pur_receipt:select',
+        'lc:sal_delivery:select',
+        'lc:inv_move:select',
+        'lc:oth_in:select',
+        'lc:stk_plan:select',
+        'barcode:barcode:select',
+        'barcode:container:select',
+        'inv:balance:select',
+      ],
+      tenantCode: 'default',
+    });
+
+    vi.spyOn(pdaApi, 'bootstrap').mockResolvedValue({
+      user: usePdaAuthStore.getState().user!,
+      menus: [],
+      permissions: usePdaAuthStore.getState().permissions,
+      todoCounts: { pur_receive: 2 },
+      params: {},
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <HomePage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('条码现场作业')).toBeInTheDocument();
+    });
+    for (const label of [
+      '采购暂收/入库',
+      '销售发货/退货',
+      '移库与调拨',
+      '其他出入/报废',
+      '盘点扫码录入',
+      '条码现场作业',
+      '容器装拆转箱',
+      '万能扫码解析',
+      '现存量与履历',
+    ]) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
+  });
+
+  it('PdaShell auto-bootstraps user info when accessToken exists and meLoaded is false', async () => {
+    usePdaAuthStore.setState({
+      accessToken: 'persisted-token',
+      meLoaded: false,
+      user: null,
+      permissions: [],
+      tenantCode: 'default',
+    });
+
+    const bootSpy = vi.spyOn(pdaApi, 'bootstrap').mockResolvedValue({
+      user: {
+        id: '1',
+        tenantId: '1',
+        account: 'admin',
+        name: '平台超级管理员',
+        status: 1,
+        isSuperAdmin: true,
+        isTenantAdmin: true,
+      },
+      menus: [],
+      permissions: ['*'],
+      todoCounts: {},
+      params: {},
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/work/barcode']}>
+        <PdaShell title="条码现场作业">
+          <div>child</div>
+        </PdaShell>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(bootSpy).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(screen.getByText('作业员：平台超级管理员')).toBeInTheDocument();
+    });
   });
 });

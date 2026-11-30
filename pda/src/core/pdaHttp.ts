@@ -100,7 +100,7 @@ export const pdaApi = {
 
   getTodos(
     docType: string,
-    params?: { keyword?: string; mode?: string; warehouseId?: number },
+    params?: { keyword?: string; mode?: string; warehouseId?: string },
   ): Promise<PdaTodoDocDto[]> {
     return pdaHttpClient.get<PdaTodoDocDto[]>(
       `/pda/documents/${encodeURIComponent(docType)}/todos`,
@@ -108,9 +108,9 @@ export const pdaApi = {
     );
   },
 
-  getDocument(docType: string, id: number): Promise<PdaDocumentDetailDto> {
+  getDocument(docType: string, id: string): Promise<PdaDocumentDetailDto> {
     return pdaHttpClient.get<PdaDocumentDetailDto>(
-      `/pda/documents/${encodeURIComponent(docType)}/${id}`,
+      `/pda/documents/${encodeURIComponent(docType)}/${encodeURIComponent(id)}`,
     );
   },
 
@@ -128,25 +128,25 @@ export const pdaApi = {
 
   executeDocumentAction(
     docType: string,
-    id: number,
+    id: string,
     action: string,
     data: PdaDocumentActionRequest,
     idempotencyKey: string,
   ): Promise<PdaCommandResponseDto<PdaDocumentDetailDto>> {
     return pdaHttpClient.post<PdaCommandResponseDto<PdaDocumentDetailDto>>(
-      `/pda/documents/${encodeURIComponent(docType)}/${id}/actions/${encodeURIComponent(action)}`,
+      `/pda/documents/${encodeURIComponent(docType)}/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`,
       data,
       { headers: requireIdempotencyHeaders(idempotencyKey) },
     );
   },
 
   submitStocktakeCount(
-    planId: number,
+    planId: string,
     data: PdaStocktakeCountRequest,
     idempotencyKey: string,
   ): Promise<PdaCommandResponseDto<PdaDocumentDetailDto>> {
     return pdaHttpClient.post<PdaCommandResponseDto<PdaDocumentDetailDto>>(
-      `/pda/stocktake/${planId}/count`,
+      `/pda/stocktake/${encodeURIComponent(planId)}/count`,
       data,
       { headers: requireIdempotencyHeaders(idempotencyKey) },
     );
@@ -155,7 +155,7 @@ export const pdaApi = {
   generateBarcodes(
     data: {
       kind: 'unit' | 'lot';
-      materialId: number;
+      materialId: string;
       lotNo?: string;
       totalQty: number;
       perPackQty?: number;
@@ -245,9 +245,9 @@ export const pdaApi = {
 
   getInventoryBalances(query?: {
     keyword?: string;
-    warehouseId?: number;
-    locationId?: number;
-    materialId?: number;
+    warehouseId?: string;
+    locationId?: string;
+    materialId?: string;
     lotNo?: string;
     page?: number;
     pageSize?: number;
@@ -276,7 +276,7 @@ export const pdaApi = {
     });
   },
 
-  lookupLocations(warehouseId?: number, keyword?: string): Promise<LookupLocationDto[]> {
+  lookupLocations(warehouseId?: string, keyword?: string): Promise<LookupLocationDto[]> {
     return pdaHttpClient.get<LookupLocationDto[]>('/pda/lookup/locations', {
       params: {
         ...(warehouseId ? { warehouseId } : {}),

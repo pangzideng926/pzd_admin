@@ -14,7 +14,7 @@ export default function BarcodeWorkPage() {
   const [materials, setMaterials] = useState<LookupMaterialDto[]>([]);
 
   // Generate state
-  const [materialId, setMaterialId] = useState<number | ''>('');
+  const [materialId, setMaterialId] = useState<string>('');
   const [kind, setKind] = useState<'unit' | 'lot'>('lot');
   const [lotNo, setLotNo] = useState('');
   const [totalQty, setTotalQty] = useState('10');
@@ -70,7 +70,7 @@ export default function BarcodeWorkPage() {
           pdaApi.generateBarcodes(
             {
               kind,
-              materialId: Number(materialId),
+              materialId,
               lotNo: lotNo.trim() || undefined,
               totalQty: Number(totalQty || 0),
               perPackQty: perPackQty ? Number(perPackQty) : undefined,
@@ -163,7 +163,7 @@ export default function BarcodeWorkPage() {
             <select
               aria-label="选择物料"
               value={materialId}
-              onChange={(e) => setMaterialId(e.target.value ? Number(e.target.value) : '')}
+              onChange={(e) => setMaterialId(e.target.value)}
               className="h-11 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm"
             >
               <option value="">-- 请选择物料 --</option>
