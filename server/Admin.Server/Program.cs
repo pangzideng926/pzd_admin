@@ -1,6 +1,7 @@
 using Admin.Framework;
 using Admin.Framework.Logging;
 using Admin.Framework.Web;
+using Admin.Server.Features.System.Auth;
 using Admin.Server.Persistence;
 using SqlSugar;
 
@@ -8,6 +9,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.AddAdminSerilog();
 builder.Services.AddAdminFramework(builder.Configuration, typeof(Program).Assembly);
+builder.Services.AddAuthTenantServices();
 
 var app = builder.Build();
 
@@ -15,6 +17,12 @@ using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
     DatabaseInitializer.Initialize(db);
+
+    if (!app.Environment.IsEnvironment("Testing")
+        || app.Configuration.GetValue<bool>("Database:SeedOnStartup"))
+    {
+        await DatabaseSeeder.SeedAsync(db);
+    }
 }
 
 if (app.Environment.IsDevelopment())

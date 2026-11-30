@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
 
 namespace Admin.Tests.Unit.Framework;
@@ -134,6 +135,7 @@ public sealed class JwtAndPermissionFilterTests
             builder.ConfigureServices(services =>
             {
                 services.AddControllers().AddApplicationPart(typeof(TestProbeController).Assembly);
+                services.Replace(ServiceDescriptor.Scoped<ITokenValidator, DefaultTokenValidator>());
                 services.AddScoped<IPermissionProvider>(_ => new StubPermissionProvider(new HashSet<string> { "system:user:list" }));
                 services.AddScoped<IValidator<SamplePayload>, SamplePayloadValidator>();
             });
