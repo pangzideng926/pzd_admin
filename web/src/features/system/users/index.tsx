@@ -1,38 +1,58 @@
-import { useEffect, useMemo, useState } from 'react';
-import {
-  DeleteOutlined,
-  EditOutlined,
-  KeyOutlined,
-  LogoutOutlined,
-  PlusOutlined,
-  SearchOutlined,
-} from '@ant-design/icons';
-import { ProTable, type ProColumns } from '@ant-design/pro-components';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  App,
-  Button,
-  Card,
-  Col,
-  Drawer,
-  Form,
-  Input,
-  Modal,
-  Popconfirm,
-  Radio,
-  Row,
-  Select,
-  Space,
-  Spin,
-  Tag,
-  Tree,
-  TreeSelect,
-  type TreeDataNode,
-} from 'antd';
 import dayjs from 'dayjs';
+import {
+  Building2,
+  ChevronDown,
+  Edit,
+  KeyRound,
+  LogOut,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { http, orgApi, postApi, roleApi, userApi } from '@/app/http';
 import { Auth } from '@/components/Auth';
 import { DictTag } from '@/components/DictTag';
+import { DataTable, type ColumnDef } from '@/components/data-table/DataTable';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/ui/page-header';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { SimpleSelect } from '@/components/ui/select';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
+import { Skeleton } from '@/components/ui/skeleton';
+import {
+  TreeSelect,
+  TreeView,
+  type TreeNodeData,
+} from '@/components/ui/tree-view';
+import { cn } from '@/lib/utils';
 import type {
   OrgTreeNode,
   PageQuery,
@@ -44,96 +64,599 @@ interface UserQueryParams extends PageQuery {
   status?: number;
 }
 
-interface UserFormValues {
-  orgId?: string | null;
+interface UserFormState {
+  orgId: string | null;
   account: string;
-  password?: string;
+  password: string;
   name: string;
-  phone?: string | null;
-  email?: string | null;
+  phone: string;
+  email: string;
   status: number;
-  roleIds?: string[];
-  postIds?: string[];
+  roleIds: string[];
+  postIds: string[];
 }
 
-interface ResetPasswordValues {
+type UserFormErrors = Partial<Record<keyof UserFormState, string>>;
+
+interface ResetPasswordState {
   password: string;
   confirmPassword: string;
 }
 
+type ResetPasswordErrors = Partial<Record<keyof ResetPasswordState, string>>;
+
 type ForceLogoutClientOption = 'all' | 'web' | 'app';
 
-interface OrgTreeSelectNode {
-  title: string;
+interface MultiSelectOption {
+  label: string;
   value: string;
-  children?: OrgTreeSelectNode[];
 }
 
-function filterOrgTree(nodes: readonly OrgTreeNode[], keyword: string): OrgTreeNode[] {
-  const trimmed = keyword.trim().toLowerCase();
-  if (!trimmed) {
-    return [...nodes];
-  }
+interface MultiSelectFieldProps {
+  id?: string;
+  options: readonly MultiSelectOption[];
+  value: readonly string[];
+  onChange: (next: string[]) => void;
+  placeholder: string;
+  loading?: boolean;
+}
 
-  return nodes.reduce<OrgTreeNode[]>((acc, node) => {
-    const matchedChildren = node.children ? filterOrgTree(node.children, trimmed) : [];
-    const selfMatched =
-      node.name.toLowerCase().includes(trimmed) ||
-      node.code.toLowerCase().includes(trimmed);
+function MultiSelectField({
+  id,
+  options,
+  value,
+  onChange,
+  placeholder,
+  loading = false,
+}: MultiSelectFieldProps) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
 
-    if (selfMatched || matchedChildren.length > 0) {
-      acc.push({
-        ...node,
-        children: matchedChildren.length > 0 ? matchedChildren : undefined,
-      });
+  const selectedSet = useMemo(() => new Set(value), [value]);
+  const optionMap = useMemo(() => {
+    const map = new Map<string, MultiSelectOption>();
+    for (const opt of options) {
+      map.set(opt.value, opt);
     }
-    return acc;
-  }, []);
+    return map;
+  }, [options]);
+
+  const filteredOptions = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((opt) => opt.label.toLowerCase().includes(q));
+  }, [options, search]);
+
+  const toggleValue = (val: string) => {
+    if (selectedSet.has(val)) {
+      onChange(value.filter((item) => item !== val));
+    } else {
+      onChange([...value, val]);
+    }
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          id={id}
+          type="button"
+          className={cn(
+            'flex min-h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-sm shadow-xs transition-colors hover:bg-muted/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 focus-visible:outline-none cursor-pointer',
+          )}
+        >
+          <span className="flex flex-1 flex-wrap items-center gap-1.5 text-left">
+            {value.length === 0 ? (
+              <span className="text-muted-foreground">
+                {loading ? '加载中...' : placeholder}
+              </span>
+            ) : (
+              value.map((val) => {
+                const label = optionMap.get(val)?.label ?? val;
+                return (
+                  <Badge
+                    key={val}
+                    variant="secondary"
+                    className="gap-1 pr-1 font-normal"
+                  >
+                    <span>{label}</span>
+                    <span
+                      role="button"
+                      aria-label={`移除 ${label}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onChange(value.filter((item) => item !== val));
+                      }}
+                      className="rounded-sm p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <X className="h-3 w-3" />
+                    </span>
+                  </Badge>
+                );
+              })
+            )}
+          </span>
+          <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-72 p-2.5">
+        <div className="space-y-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="筛选选项..."
+              className="h-8 pl-8 text-xs"
+            />
+          </div>
+          <div className="max-h-52 space-y-0.5 overflow-y-auto">
+            {loading ? (
+              <div className="py-4 text-center text-xs text-muted-foreground">
+                加载中...
+              </div>
+            ) : filteredOptions.length === 0 ? (
+              <div className="py-4 text-center text-xs text-muted-foreground">
+                暂无可选项
+              </div>
+            ) : (
+              filteredOptions.map((opt) => {
+                const checked = selectedSet.has(opt.value);
+                return (
+                  <label
+                    key={opt.value}
+                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-muted/70"
+                  >
+                    <Checkbox
+                      checked={checked}
+                      onCheckedChange={() => toggleValue(opt.value)}
+                    />
+                    <span className="flex-1 truncate">{opt.label}</span>
+                  </label>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
 }
 
-function toAntdTreeData(nodes: readonly OrgTreeNode[]): TreeDataNode[] {
+function toOrgTreeNodes(nodes: readonly OrgTreeNode[]): TreeNodeData[] {
   return nodes.map((node) => ({
     key: node.id,
-    title: node.name,
-    children: node.children && node.children.length > 0 ? toAntdTreeData(node.children) : undefined,
-  }));
-}
-
-function toTreeSelectData(nodes: readonly OrgTreeNode[]): OrgTreeSelectNode[] {
-  return nodes.map((node) => ({
-    title: node.name,
-    value: node.id,
+    label: node.name,
+    searchText: `${node.name} ${node.code}`,
     children:
       node.children && node.children.length > 0
-        ? toTreeSelectData(node.children)
+        ? toOrgTreeNodes(node.children)
         : undefined,
   }));
 }
 
-function collectOrgKeys(nodes: readonly OrgTreeNode[]): string[] {
-  const keys: string[] = [];
-  const walk = (list: readonly OrgTreeNode[]) => {
-    for (const item of list) {
-      keys.push(item.id);
-      if (item.children && item.children.length > 0) {
-        walk(item.children);
+function createInitialUserFormState(
+  editingUser: UserDto | null,
+  detail: UserDto | undefined,
+  defaultOrgId?: string,
+): UserFormState {
+  const source = detail ?? editingUser;
+  if (source) {
+    return {
+      orgId: source.orgId ?? null,
+      account: source.account,
+      password: '',
+      name: source.name,
+      phone: source.phone ?? '',
+      email: source.email ?? '',
+      status: source.status,
+      roleIds: source.roleIds ?? [],
+      postIds: source.postIds ?? [],
+    };
+  }
+  return {
+    orgId: defaultOrgId ?? null,
+    account: '',
+    password: '',
+    name: '',
+    phone: '',
+    email: '',
+    status: 1,
+    roleIds: [],
+    postIds: [],
+  };
+}
+
+interface UserFormSheetContentProps {
+  editingUser: UserDto | null;
+  detail: UserDto | undefined;
+  detailLoading: boolean;
+  defaultOrgId?: string;
+  orgSelectNodes: readonly TreeNodeData[];
+  roleOptions: readonly MultiSelectOption[];
+  postOptions: readonly MultiSelectOption[];
+  rolesLoading: boolean;
+  postsLoading: boolean;
+  isSubmitting: boolean;
+  onCancel: () => void;
+  onSubmit: (values: UserFormState) => void;
+}
+
+function UserFormSheetContent({
+  editingUser,
+  detail,
+  detailLoading,
+  defaultOrgId,
+  orgSelectNodes,
+  roleOptions,
+  postOptions,
+  rolesLoading,
+  postsLoading,
+  isSubmitting,
+  onCancel,
+  onSubmit,
+}: UserFormSheetContentProps) {
+  const [formState, setFormState] = useState<UserFormState>(() =>
+    createInitialUserFormState(editingUser, detail, defaultOrgId),
+  );
+  const [errors, setErrors] = useState<UserFormErrors>({});
+
+  const validate = (): boolean => {
+    const nextErrors: UserFormErrors = {};
+    if (!formState.account.trim()) {
+      nextErrors.account = '请输入账号';
+    }
+    if (!editingUser) {
+      if (!formState.password) {
+        nextErrors.password = '请输入密码';
+      } else if (formState.password.length < 6) {
+        nextErrors.password = '密码长度至少 6 位';
       }
     }
+    if (!formState.name.trim()) {
+      nextErrors.name = '请输入姓名';
+    }
+    if (
+      formState.email.trim() &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formState.email.trim())
+    ) {
+      nextErrors.email = '请输入正确的邮箱格式';
+    }
+    setErrors(nextErrors);
+    return Object.keys(nextErrors).length === 0;
   };
-  walk(nodes);
-  return keys;
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!validate()) {
+      return;
+    }
+    onSubmit(formState);
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto py-1 pr-1">
+        {detailLoading ? (
+          <div className="space-y-3 py-2">
+            <Skeleton className="h-9 w-full" />
+            <Skeleton className="h-9 w-full" />
+            <Skeleton className="h-9 w-full" />
+            <Skeleton className="h-9 w-full" />
+          </div>
+        ) : (
+          <>
+            <div className="space-y-1.5">
+              <Label>所属机构</Label>
+              <TreeSelect
+                nodes={orgSelectNodes}
+                value={formState.orgId}
+                onChange={(val) =>
+                  setFormState((prev) => ({ ...prev, orgId: val }))
+                }
+                placeholder="请选择所属机构"
+                allowClear
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="user-account">
+                账号 <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="user-account"
+                placeholder="请输入登录账号"
+                maxLength={32}
+                disabled={Boolean(editingUser)}
+                value={formState.account}
+                onChange={(e) => {
+                  setFormState((prev) => ({ ...prev, account: e.target.value }));
+                  if (errors.account) {
+                    setErrors((prev) => ({ ...prev, account: undefined }));
+                  }
+                }}
+              />
+              {errors.account ? (
+                <p className="text-xs text-destructive">{errors.account}</p>
+              ) : null}
+            </div>
+
+            {!editingUser ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="user-password">
+                  密码 <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  id="user-password"
+                  type="password"
+                  placeholder="请输入初始密码"
+                  value={formState.password}
+                  onChange={(e) => {
+                    setFormState((prev) => ({ ...prev, password: e.target.value }));
+                    if (errors.password) {
+                      setErrors((prev) => ({ ...prev, password: undefined }));
+                    }
+                  }}
+                />
+                {errors.password ? (
+                  <p className="text-xs text-destructive">{errors.password}</p>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="user-name">
+                姓名 <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="user-name"
+                placeholder="请输入用户姓名"
+                maxLength={32}
+                value={formState.name}
+                onChange={(e) => {
+                  setFormState((prev) => ({ ...prev, name: e.target.value }));
+                  if (errors.name) {
+                    setErrors((prev) => ({ ...prev, name: undefined }));
+                  }
+                }}
+              />
+              {errors.name ? (
+                <p className="text-xs text-destructive">{errors.name}</p>
+              ) : null}
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="user-phone">手机号</Label>
+                <Input
+                  id="user-phone"
+                  placeholder="请输入手机号"
+                  maxLength={20}
+                  value={formState.phone}
+                  onChange={(e) =>
+                    setFormState((prev) => ({ ...prev, phone: e.target.value }))
+                  }
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="user-email">邮箱</Label>
+                <Input
+                  id="user-email"
+                  type="email"
+                  placeholder="请输入邮箱"
+                  maxLength={64}
+                  value={formState.email}
+                  onChange={(e) => {
+                    setFormState((prev) => ({ ...prev, email: e.target.value }));
+                    if (errors.email) {
+                      setErrors((prev) => ({ ...prev, email: undefined }));
+                    }
+                  }}
+                />
+                {errors.email ? (
+                  <p className="text-xs text-destructive">{errors.email}</p>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label>
+                状态 <span className="text-destructive">*</span>
+              </Label>
+              <RadioGroup
+                className="flex items-center gap-6"
+                value={String(formState.status)}
+                onValueChange={(val) =>
+                  setFormState((prev) => ({ ...prev, status: Number(val) }))
+                }
+              >
+                <div className="flex items-center gap-2">
+                  <RadioGroupItem id="user-status-1" value="1" />
+                  <Label htmlFor="user-status-1" className="cursor-pointer font-normal">
+                    正常
+                  </Label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <RadioGroupItem id="user-status-0" value="0" />
+                  <Label htmlFor="user-status-0" className="cursor-pointer font-normal">
+                    停用
+                  </Label>
+                </div>
+              </RadioGroup>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="user-roles">角色</Label>
+              <MultiSelectField
+                id="user-roles"
+                options={roleOptions}
+                value={formState.roleIds}
+                onChange={(roleIds) =>
+                  setFormState((prev) => ({ ...prev, roleIds }))
+                }
+                placeholder="请选择角色"
+                loading={rolesLoading}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="user-posts">岗位</Label>
+              <MultiSelectField
+                id="user-posts"
+                options={postOptions}
+                value={formState.postIds}
+                onChange={(postIds) =>
+                  setFormState((prev) => ({ ...prev, postIds }))
+                }
+                placeholder="请选择岗位"
+                loading={postsLoading}
+              />
+            </div>
+          </>
+        )}
+      </div>
+
+      <SheetFooter className="border-t border-border pt-4">
+        <Button
+          type="button"
+          variant="outline"
+          onClick={onCancel}
+          disabled={isSubmitting}
+        >
+          取消
+        </Button>
+        <Button type="submit" disabled={isSubmitting || detailLoading}>
+          {isSubmitting ? '保存中...' : '保存'}
+        </Button>
+      </SheetFooter>
+    </form>
+  );
+}
+
+interface ResetPasswordDialogProps {
+  user: UserDto | null;
+  isSubmitting: boolean;
+  onClose: () => void;
+  onSubmit: (id: string, password: string) => void;
+}
+
+function ResetPasswordDialog({
+  user,
+  isSubmitting,
+  onClose,
+  onSubmit,
+}: ResetPasswordDialogProps) {
+  const [formState, setFormState] = useState<ResetPasswordState>({
+    password: '',
+    confirmPassword: '',
+  });
+  const [errors, setErrors] = useState<ResetPasswordErrors>({});
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!user) return;
+    const nextErrors: ResetPasswordErrors = {};
+    if (!formState.password) {
+      nextErrors.password = '请输入新密码';
+    } else if (formState.password.length < 6) {
+      nextErrors.password = '密码长度至少 6 位';
+    }
+    if (!formState.confirmPassword) {
+      nextErrors.confirmPassword = '请再次输入新密码';
+    } else if (formState.password !== formState.confirmPassword) {
+      nextErrors.confirmPassword = '两次输入的密码不一致';
+    }
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) {
+      return;
+    }
+    onSubmit(user.id, formState.password);
+  };
+
+  return (
+    <Dialog open={Boolean(user)} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>
+            {user ? `重置密码 - ${user.name}` : '重置密码'}
+          </DialogTitle>
+          <DialogDescription>
+            为该用户设置新的登录密码，长度至少 6 位。
+          </DialogDescription>
+        </DialogHeader>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="reset-password">
+              新密码 <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="reset-password"
+              type="password"
+              placeholder="请输入新密码"
+              value={formState.password}
+              onChange={(e) => {
+                setFormState((prev) => ({ ...prev, password: e.target.value }));
+                if (errors.password) {
+                  setErrors((prev) => ({ ...prev, password: undefined }));
+                }
+              }}
+            />
+            {errors.password ? (
+              <p className="text-xs text-destructive">{errors.password}</p>
+            ) : null}
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="reset-password-confirm">
+              确认新密码 <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="reset-password-confirm"
+              type="password"
+              placeholder="请再次输入新密码"
+              value={formState.confirmPassword}
+              onChange={(e) => {
+                setFormState((prev) => ({
+                  ...prev,
+                  confirmPassword: e.target.value,
+                }));
+                if (errors.confirmPassword) {
+                  setErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+                }
+              }}
+            />
+            {errors.confirmPassword ? (
+              <p className="text-xs text-destructive">{errors.confirmPassword}</p>
+            ) : null}
+          </div>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onClose}
+              disabled={isSubmitting}
+            >
+              取消
+            </Button>
+            <Button type="submit" disabled={isSubmitting}>
+              {isSubmitting ? '提交中...' : '确定'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 export default function UsersPage() {
-  const { message } = App.useApp();
   const queryClient = useQueryClient();
-  const [userForm] = Form.useForm<UserFormValues>();
-  const [resetPwdForm] = Form.useForm<ResetPasswordValues>();
 
-  const [orgSearch, setOrgSearch] = useState('');
   const [selectedOrgId, setSelectedOrgId] = useState<string | undefined>(undefined);
-  const [collapsedOrgIds, setCollapsedOrgIds] = useState<Set<string>>(() => new Set());
-
+  const [keywordInput, setKeywordInput] = useState('');
+  const [statusInput, setStatusInput] = useState('');
   const [queryParams, setQueryParams] = useState<UserQueryParams>({
     page: 1,
     pageSize: 10,
@@ -141,34 +664,21 @@ export default function UsersPage() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserDto | null>(null);
+  const [sheetSeed, setSheetSeed] = useState(0);
 
   const [resetPwdUser, setResetPwdUser] = useState<UserDto | null>(null);
   const [forceLogoutUser, setForceLogoutUser] = useState<UserDto | null>(null);
-  const [forceLogoutClient, setForceLogoutClient] = useState<ForceLogoutClientOption>('all');
+  const [forceLogoutClient, setForceLogoutClient] =
+    useState<ForceLogoutClientOption>('all');
 
   const orgTreeQuery = useQuery({
     queryKey: ['orgs', 'tree'],
     queryFn: () => orgApi.tree(),
   });
 
-  const filteredOrgs = useMemo(
-    () => filterOrgTree(orgTreeQuery.data ?? [], orgSearch),
-    [orgTreeQuery.data, orgSearch],
-  );
-
-  const orgTreeData = useMemo(() => toAntdTreeData(filteredOrgs), [filteredOrgs]);
-  const orgSelectData = useMemo(
-    () => toTreeSelectData(orgTreeQuery.data ?? []),
+  const orgTreeNodes = useMemo(
+    () => toOrgTreeNodes(orgTreeQuery.data ?? []),
     [orgTreeQuery.data],
-  );
-
-  const allVisibleOrgKeys = useMemo(() => collectOrgKeys(filteredOrgs), [filteredOrgs]);
-  const expandedOrgKeys = useMemo(
-    () =>
-      orgSearch.trim()
-        ? allVisibleOrgKeys
-        : allVisibleOrgKeys.filter((id) => !collapsedOrgIds.has(id)),
-    [allVisibleOrgKeys, collapsedOrgIds, orgSearch],
   );
 
   const usersQuery = useQuery({
@@ -198,33 +708,27 @@ export default function UsersPage() {
     enabled: drawerOpen,
   });
 
-  useEffect(() => {
-    if (drawerOpen && editingUser && userDetailQuery.data) {
-      const detail = userDetailQuery.data;
-      userForm.setFieldsValue({
-        orgId: detail.orgId ?? undefined,
-        account: detail.account,
-        name: detail.name,
-        phone: detail.phone ?? '',
-        email: detail.email ?? '',
-        status: detail.status,
-        roleIds: detail.roleIds ?? [],
-        postIds: detail.postIds ?? [],
-      });
-    }
-  }, [drawerOpen, editingUser, userDetailQuery.data, userForm]);
+  const roleOptions = useMemo<MultiSelectOption[]>(
+    () => (rolesQuery.data ?? []).map((r) => ({ label: r.name, value: r.id })),
+    [rolesQuery.data],
+  );
+
+  const postOptions = useMemo<MultiSelectOption[]>(
+    () => (postsQuery.data ?? []).map((p) => ({ label: p.name, value: p.id })),
+    [postsQuery.data],
+  );
 
   const saveMutation = useMutation({
-    mutationFn: async (values: UserFormValues) => {
+    mutationFn: async (values: UserFormState) => {
       const payload: UserSaveRequest = {
         orgId: values.orgId || null,
         account: values.account.trim(),
         name: values.name.trim(),
-        phone: values.phone?.trim() || null,
-        email: values.email?.trim() || null,
+        phone: values.phone.trim() || null,
+        email: values.email.trim() || null,
         status: values.status,
-        roleIds: values.roleIds ?? [],
-        postIds: values.postIds ?? [],
+        roleIds: values.roleIds,
+        postIds: values.postIds,
       };
       if (!editingUser) {
         payload.password = values.password;
@@ -233,10 +737,9 @@ export default function UsersPage() {
       return userApi.update(editingUser.id, payload);
     },
     onSuccess: async () => {
-      message.success(editingUser ? '用户更新成功' : '用户创建成功');
+      toast.success(editingUser ? '用户更新成功' : '用户创建成功');
       setDrawerOpen(false);
       setEditingUser(null);
-      userForm.resetFields();
       await queryClient.invalidateQueries({ queryKey: ['users'] });
     },
   });
@@ -244,7 +747,7 @@ export default function UsersPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: string) => userApi.remove(id),
     onSuccess: async () => {
-      message.success('用户删除成功');
+      toast.success('用户删除成功');
       await queryClient.invalidateQueries({ queryKey: ['users'] });
     },
   });
@@ -253,9 +756,8 @@ export default function UsersPage() {
     mutationFn: ({ id, password }: { id: string; password: string }) =>
       userApi.resetPassword(id, password),
     onSuccess: () => {
-      message.success('密码重置成功');
+      toast.success('密码重置成功');
       setResetPwdUser(null);
-      resetPwdForm.resetFields();
     },
   });
 
@@ -263,7 +765,7 @@ export default function UsersPage() {
     mutationFn: ({ id, client }: { id: string; client?: 'web' | 'app' }) =>
       http.post<void>(`/users/${id}/force-logout`, { client }),
     onSuccess: () => {
-      message.success('已强制下线');
+      toast.success('已强制下线');
       setForceLogoutUser(null);
       setForceLogoutClient('all');
     },
@@ -271,484 +773,436 @@ export default function UsersPage() {
 
   const openCreateDrawer = () => {
     setEditingUser(null);
-    userForm.resetFields();
-    userForm.setFieldsValue({
-      orgId: selectedOrgId,
-      status: 1,
-      roleIds: [],
-      postIds: [],
-    });
+    setSheetSeed((n) => n + 1);
     setDrawerOpen(true);
   };
 
   const openEditDrawer = (record: UserDto) => {
     setEditingUser(record);
-    userForm.resetFields();
-    userForm.setFieldsValue({
-      orgId: record.orgId ?? undefined,
-      account: record.account,
-      name: record.name,
-      phone: record.phone ?? '',
-      email: record.email ?? '',
-      status: record.status,
-      roleIds: record.roleIds ?? [],
-      postIds: record.postIds ?? [],
-    });
+    setSheetSeed((n) => n + 1);
     setDrawerOpen(true);
   };
 
-  const openResetPwdModal = (record: UserDto) => {
-    setResetPwdUser(record);
-    resetPwdForm.resetFields();
+  const handleSearch = (event?: FormEvent) => {
+    event?.preventDefault();
+    const nextKeyword = keywordInput.trim() || undefined;
+    const nextStatus = statusInput !== '' ? Number(statusInput) : undefined;
+    setQueryParams((prev) => ({
+      page: 1,
+      pageSize: prev.pageSize ?? 10,
+      keyword: nextKeyword,
+      status: nextStatus !== undefined && !Number.isNaN(nextStatus) ? nextStatus : undefined,
+    }));
   };
 
-  const openForceLogoutModal = (record: UserDto) => {
-    setForceLogoutUser(record);
-    setForceLogoutClient('all');
+  const handleReset = () => {
+    setKeywordInput('');
+    setStatusInput('');
+    setQueryParams((prev) => ({
+      page: 1,
+      pageSize: prev.pageSize ?? 10,
+    }));
   };
 
-  const columns: ProColumns<UserDto>[] = [
+  const columns: ColumnDef<UserDto>[] = [
     {
-      title: '关键字',
-      dataIndex: 'keyword',
-      hideInTable: true,
-      fieldProps: {
-        placeholder: '账号 / 姓名 / 手机号',
-        allowClear: true,
+      accessorKey: 'account',
+      header: '账号',
+      size: 130,
+      cell: ({ row }) => (
+        <span className="font-medium text-foreground">{row.original.account}</span>
+      ),
+    },
+    {
+      accessorKey: 'name',
+      header: '姓名',
+      size: 120,
+    },
+    {
+      accessorKey: 'orgName',
+      header: '所属机构',
+      size: 140,
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">{row.original.orgName || '-'}</span>
+      ),
+    },
+    {
+      accessorKey: 'phone',
+      header: '手机号',
+      size: 130,
+      cell: ({ row }) => (
+        <span className="tabular-nums text-muted-foreground">
+          {row.original.phone || '-'}
+        </span>
+      ),
+    },
+    {
+      accessorKey: 'email',
+      header: '邮箱',
+      cell: ({ row }) => (
+        <span className="truncate text-muted-foreground">
+          {row.original.email || '-'}
+        </span>
+      ),
+    },
+    {
+      accessorKey: 'status',
+      header: '状态',
+      size: 90,
+      cell: ({ row }) => (
+        <DictTag dictCode="sys_common_status" value={row.original.status} />
+      ),
+    },
+    {
+      accessorKey: 'isTenantAdmin',
+      header: '管理员',
+      size: 100,
+      cell: ({ row }) =>
+        row.original.isTenantAdmin ? (
+          <Badge variant="info">租户管理员</Badge>
+        ) : (
+          <span className="text-muted-foreground">-</span>
+        ),
+    },
+    {
+      accessorKey: 'createdAt',
+      header: '创建时间',
+      size: 170,
+      cell: ({ row }) => (
+        <span className="tabular-nums text-muted-foreground">
+          {row.original.createdAt
+            ? dayjs(row.original.createdAt).format('YYYY-MM-DD HH:mm:ss')
+            : '-'}
+        </span>
+      ),
+    },
+    {
+      id: 'actions',
+      header: '操作',
+      size: 270,
+      enableHiding: false,
+      cell: ({ row }) => {
+        const record = row.original;
+        return (
+          <div className="flex flex-wrap items-center gap-1">
+            <Auth code="system:user:edit">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => openEditDrawer(record)}
+              >
+                <Edit className="h-3.5 w-3.5" />
+                编辑
+              </Button>
+            </Auth>
+            <Auth code="system:user:resetPwd">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => setResetPwdUser(record)}
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                重置密码
+              </Button>
+            </Auth>
+            <Auth code="system:user:edit">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => {
+                  setForceLogoutUser(record);
+                  setForceLogoutClient('all');
+                }}
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                强退
+              </Button>
+            </Auth>
+            <Auth code="system:user:delete">
+              <ConfirmDialog
+                title="确认删除该用户？"
+                description={`删除后用户「${record.name}」将无法登录`}
+                confirmText="确认删除"
+                onConfirm={async () => {
+                  await deleteMutation.mutateAsync(record.id);
+                }}
+                trigger={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    删除
+                  </Button>
+                }
+              />
+            </Auth>
+          </div>
+        );
       },
-    },
-    {
-      title: '账号',
-      dataIndex: 'account',
-      search: false,
-      width: 130,
-    },
-    {
-      title: '姓名',
-      dataIndex: 'name',
-      search: false,
-      width: 120,
-    },
-    {
-      title: '所属机构',
-      dataIndex: 'orgName',
-      search: false,
-      width: 150,
-      render: (_, record) => record.orgName || '-',
-    },
-    {
-      title: '手机号',
-      dataIndex: 'phone',
-      search: false,
-      width: 130,
-      render: (_, record) => record.phone || '-',
-    },
-    {
-      title: '邮箱',
-      dataIndex: 'email',
-      search: false,
-      ellipsis: true,
-      render: (_, record) => record.email || '-',
-    },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      width: 90,
-      valueType: 'select',
-      valueEnum: {
-        1: { text: '正常', status: 'Success' },
-        0: { text: '停用', status: 'Error' },
-      },
-      render: (_, record) => <DictTag dictCode="sys_common_status" value={record.status} />,
-    },
-    {
-      title: '管理员',
-      dataIndex: 'isTenantAdmin',
-      search: false,
-      width: 90,
-      render: (_, record) =>
-        record.isTenantAdmin ? <Tag color="blue">租户管理员</Tag> : '-',
-    },
-    {
-      title: '创建时间',
-      dataIndex: 'createdAt',
-      search: false,
-      width: 170,
-      render: (_, record) =>
-        record.createdAt ? dayjs(record.createdAt).format('YYYY-MM-DD HH:mm:ss') : '-',
-    },
-    {
-      title: '操作',
-      valueType: 'option',
-      width: 260,
-      render: (_, record) => [
-        <Auth key="edit" code="system:user:edit">
-          <Button
-            type="link"
-            size="small"
-            icon={<EditOutlined />}
-            onClick={() => openEditDrawer(record)}
-          >
-            编辑
-          </Button>
-        </Auth>,
-        <Auth key="resetPwd" code="system:user:resetPwd">
-          <Button
-            type="link"
-            size="small"
-            icon={<KeyOutlined />}
-            onClick={() => openResetPwdModal(record)}
-          >
-            重置密码
-          </Button>
-        </Auth>,
-        <Auth key="forceLogout" code="system:user:edit">
-          <Button
-            type="link"
-            size="small"
-            icon={<LogoutOutlined />}
-            onClick={() => openForceLogoutModal(record)}
-          >
-            强退
-          </Button>
-        </Auth>,
-        <Auth key="delete" code="system:user:delete">
-          <Popconfirm
-            title="确认删除该用户？"
-            description={`删除后用户「${record.name}」将无法登录`}
-            onConfirm={() => deleteMutation.mutate(record.id)}
-          >
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-              删除
-            </Button>
-          </Popconfirm>
-        </Auth>,
-      ],
     },
   ];
 
+  const formKey = `${editingUser?.id ?? 'new'}-${sheetSeed}-${
+    editingUser && userDetailQuery.data ? 'loaded' : 'init'
+  }`;
+
   return (
-    <>
-      <Row gutter={16}>
-        <Col xs={24} md={7} lg={6}>
-          <Card
-            title="组织机构"
-            size="small"
-            extra={
-              selectedOrgId ? (
-                <Button
-                  type="link"
-                  size="small"
-                  onClick={() => {
-                    setSelectedOrgId(undefined);
-                    setQueryParams((prev) => ({ ...prev, page: 1 }));
-                  }}
-                >
-                  全部
-                </Button>
-              ) : null
-            }
-          >
-            <Input
-              allowClear
-              prefix={<SearchOutlined />}
-              placeholder="搜索机构名称或编码"
-              value={orgSearch}
-              onChange={(e) => setOrgSearch(e.target.value)}
-              style={{ marginBottom: 12 }}
-            />
-            <Spin spinning={orgTreeQuery.isLoading}>
-              <Tree
-                blockNode
-                treeData={orgTreeData}
-                expandedKeys={expandedOrgKeys}
-                onExpand={(keys) => {
-                  const nextExpanded = new Set(keys.map(String));
-                  setCollapsedOrgIds(
-                    new Set(allVisibleOrgKeys.filter((id) => !nextExpanded.has(id))),
-                  );
+    <div className="space-y-5">
+      <PageHeader
+        title="用户管理"
+        subtitle="按组织机构筛选用户，配置角色、岗位与登录会话控制。"
+        actions={
+          <Auth code="system:user:add">
+            <Button onClick={openCreateDrawer}>
+              <Plus className="h-4 w-4" />
+              新建用户
+            </Button>
+          </Auth>
+        }
+      />
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
+        <Card className="h-fit">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <Building2 className="h-4 w-4 text-primary" />
+              组织机构
+            </CardTitle>
+            {selectedOrgId ? (
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-auto px-1 py-0 text-xs"
+                onClick={() => {
+                  setSelectedOrgId(undefined);
+                  setQueryParams((prev) => ({ ...prev, page: 1 }));
                 }}
-                selectedKeys={selectedOrgId ? [selectedOrgId] : []}
-                onSelect={(keys) => {
-                  const nextOrgId = keys.length > 0 ? String(keys[0]) : undefined;
+              >
+                全部
+              </Button>
+            ) : null}
+          </CardHeader>
+          <CardContent>
+            {orgTreeQuery.isLoading ? (
+              <div className="space-y-2">
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-7 w-5/6" />
+                <Skeleton className="h-7 w-4/6" />
+              </div>
+            ) : (
+              <TreeView
+                nodes={orgTreeNodes}
+                selectedKey={selectedOrgId ?? null}
+                searchable
+                searchPlaceholder="搜索机构名称或编码"
+                defaultExpandAll
+                onSelect={(key) => {
+                  const nextOrgId = selectedOrgId === key ? undefined : key;
                   setSelectedOrgId(nextOrgId);
                   setQueryParams((prev) => ({ ...prev, page: 1 }));
                 }}
               />
-            </Spin>
-          </Card>
-        </Col>
-        <Col xs={24} md={17} lg={18}>
-          <ProTable<UserDto>
-            rowKey="id"
-            headerTitle="用户管理"
-            columns={columns}
-            dataSource={usersQuery.data?.items ?? []}
-            loading={usersQuery.isLoading || usersQuery.isFetching}
-            search={{ labelWidth: 'auto' }}
-            options={{
-              reload: () => {
-                void usersQuery.refetch();
-              },
-            }}
-            onSubmit={(params) => {
-              const nextKeyword =
-                typeof params.keyword === 'string' && params.keyword.trim()
-                  ? params.keyword.trim()
-                  : undefined;
-              const nextStatus =
-                params.status !== undefined && params.status !== ''
-                  ? Number(params.status)
-                  : undefined;
-              setQueryParams({
-                page: 1,
-                pageSize: queryParams.pageSize ?? 10,
-                keyword: nextKeyword,
-                status: Number.isNaN(nextStatus) ? undefined : nextStatus,
-              });
-            }}
-            onReset={() => {
-              setQueryParams({
-                page: 1,
-                pageSize: queryParams.pageSize ?? 10,
-              });
-            }}
-            pagination={{
-              current: queryParams.page ?? 1,
-              pageSize: queryParams.pageSize ?? 10,
-              total: usersQuery.data?.total ?? 0,
-              showSizeChanger: true,
-              onChange: (page, pageSize) => {
-                setQueryParams((prev) => ({
-                  ...prev,
-                  page,
-                  pageSize,
-                }));
-              },
-            }}
-            toolBarRender={() => [
-              <Auth key="add" code="system:user:add">
-                <Button type="primary" icon={<PlusOutlined />} onClick={openCreateDrawer}>
-                  新建用户
-                </Button>
-              </Auth>,
-            ]}
-          />
-        </Col>
-      </Row>
+            )}
+          </CardContent>
+        </Card>
 
-      <Drawer
-        title={editingUser ? '编辑用户' : '新建用户'}
-        open={drawerOpen}
-        width={520}
-        destroyOnHidden
-        onClose={() => {
-          setDrawerOpen(false);
-          setEditingUser(null);
-          userForm.resetFields();
-        }}
-        extra={
-          <Space>
+        <DataTable<UserDto>
+          data={usersQuery.data?.items ?? []}
+          columns={columns}
+          loading={usersQuery.isLoading || usersQuery.isFetching}
+          page={queryParams.page ?? 1}
+          pageSize={queryParams.pageSize ?? 10}
+          total={usersQuery.data?.total ?? 0}
+          onPageChange={(page, pageSize) => {
+            setQueryParams((prev) => ({
+              ...prev,
+              page,
+              pageSize,
+            }));
+          }}
+          searchSlot={
+            <form onSubmit={handleSearch} className="flex flex-wrap items-center gap-2">
+              <div className="relative w-56">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  placeholder="账号 / 姓名 / 手机号"
+                  value={keywordInput}
+                  onChange={(e) => setKeywordInput(e.target.value)}
+                  className="h-8 pl-8 text-xs"
+                />
+              </div>
+              <SimpleSelect
+                aria-label="状态筛选"
+                className="h-8 w-32 text-xs"
+                value={statusInput}
+                onValueChange={setStatusInput}
+                allowClear
+                clearLabel="全部状态"
+                placeholder="状态"
+                options={[
+                  { label: '正常', value: '1' },
+                  { label: '停用', value: '0' },
+                ]}
+              />
+              <Button type="submit" size="sm" variant="secondary">
+                查询
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={handleReset}>
+                <RotateCcw className="h-3.5 w-3.5" />
+                重置
+              </Button>
+            </form>
+          }
+          actionsSlot={
             <Button
-              onClick={() => {
+              variant="outline"
+              size="sm"
+              onClick={() => void usersQuery.refetch()}
+              disabled={usersQuery.isFetching}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${usersQuery.isFetching ? 'animate-spin' : ''}`}
+              />
+              刷新
+            </Button>
+          }
+        />
+      </div>
+
+      <Sheet
+        open={drawerOpen}
+        onOpenChange={(open) => {
+          setDrawerOpen(open);
+          if (!open) {
+            setEditingUser(null);
+          }
+        }}
+      >
+        <SheetContent className="flex flex-col sm:max-w-lg">
+          <SheetHeader>
+            <SheetTitle>{editingUser ? '编辑用户' : '新建用户'}</SheetTitle>
+            <SheetDescription>
+              {editingUser
+                ? '更新用户所属机构、基本资料及关联角色岗位。'
+                : '创建新用户账号并分配组织机构、角色与岗位。'}
+            </SheetDescription>
+          </SheetHeader>
+
+          {drawerOpen ? (
+            <UserFormSheetContent
+              key={formKey}
+              editingUser={editingUser}
+              detail={userDetailQuery.data}
+              detailLoading={Boolean(editingUser) && userDetailQuery.isLoading}
+              defaultOrgId={selectedOrgId}
+              orgSelectNodes={orgTreeNodes}
+              roleOptions={roleOptions}
+              postOptions={postOptions}
+              rolesLoading={rolesQuery.isLoading}
+              postsLoading={postsQuery.isLoading}
+              isSubmitting={saveMutation.isPending}
+              onCancel={() => {
                 setDrawerOpen(false);
                 setEditingUser(null);
-                userForm.resetFields();
               }}
+              onSubmit={(values) => saveMutation.mutate(values)}
+            />
+          ) : null}
+        </SheetContent>
+      </Sheet>
+
+      {resetPwdUser ? (
+        <ResetPasswordDialog
+          key={resetPwdUser.id}
+          user={resetPwdUser}
+          isSubmitting={resetPwdMutation.isPending}
+          onClose={() => setResetPwdUser(null)}
+          onSubmit={(id, password) => resetPwdMutation.mutate({ id, password })}
+        />
+      ) : null}
+
+      <Dialog
+        open={Boolean(forceLogoutUser)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setForceLogoutUser(null);
+            setForceLogoutClient('all');
+          }
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {forceLogoutUser ? `强制下线 - ${forceLogoutUser.name}` : '强制下线'}
+            </DialogTitle>
+            <DialogDescription>
+              请选择需要强制下线的终端范围，目标会话将立即失效。
+            </DialogDescription>
+          </DialogHeader>
+
+          <RadioGroup
+            className="space-y-2.5 py-2"
+            value={forceLogoutClient}
+            onValueChange={(val) =>
+              setForceLogoutClient(val as ForceLogoutClientOption)
+            }
+          >
+            <div className="flex items-center gap-2.5">
+              <RadioGroupItem id="force-logout-all" value="all" />
+              <Label htmlFor="force-logout-all" className="cursor-pointer font-normal">
+                全部终端
+              </Label>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <RadioGroupItem id="force-logout-web" value="web" />
+              <Label htmlFor="force-logout-web" className="cursor-pointer font-normal">
+                仅 Web 端 (web)
+              </Label>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <RadioGroupItem id="force-logout-app" value="app" />
+              <Label htmlFor="force-logout-app" className="cursor-pointer font-normal">
+                仅 App 端 (app)
+              </Label>
+            </div>
+          </RadioGroup>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setForceLogoutUser(null);
+                setForceLogoutClient('all');
+              }}
+              disabled={forceLogoutMutation.isPending}
             >
               取消
             </Button>
             <Button
-              type="primary"
-              loading={saveMutation.isPending}
-              onClick={() => userForm.submit()}
+              type="button"
+              variant="destructive"
+              disabled={forceLogoutMutation.isPending}
+              onClick={() => {
+                if (!forceLogoutUser) return;
+                forceLogoutMutation.mutate({
+                  id: forceLogoutUser.id,
+                  client:
+                    forceLogoutClient === 'all' ? undefined : forceLogoutClient,
+                });
+              }}
             >
-              保存
+              {forceLogoutMutation.isPending ? '处理中...' : '确认强退'}
             </Button>
-          </Space>
-        }
-      >
-        <Spin spinning={Boolean(editingUser) && userDetailQuery.isLoading}>
-          <Form<UserFormValues>
-            form={userForm}
-            layout="vertical"
-            onFinish={(values) => saveMutation.mutate(values)}
-          >
-            <Form.Item label="所属机构" name="orgId">
-              <TreeSelect
-                allowClear
-                treeDefaultExpandAll
-                treeData={orgSelectData}
-                placeholder="请选择所属机构"
-              />
-            </Form.Item>
-            <Form.Item
-              label="账号"
-              name="account"
-              rules={[{ required: true, message: '请输入账号' }]}
-            >
-              <Input
-                placeholder="请输入登录账号"
-                maxLength={32}
-                disabled={Boolean(editingUser)}
-              />
-            </Form.Item>
-            {!editingUser && (
-              <Form.Item
-                label="密码"
-                name="password"
-                rules={[
-                  { required: true, message: '请输入密码' },
-                  { min: 6, message: '密码长度至少 6 位' },
-                ]}
-              >
-                <Input.Password placeholder="请输入初始密码" />
-              </Form.Item>
-            )}
-            <Form.Item
-              label="姓名"
-              name="name"
-              rules={[{ required: true, message: '请输入姓名' }]}
-            >
-              <Input placeholder="请输入用户姓名" maxLength={32} />
-            </Form.Item>
-            <Form.Item label="手机号" name="phone">
-              <Input placeholder="请输入手机号" maxLength={20} />
-            </Form.Item>
-            <Form.Item
-              label="邮箱"
-              name="email"
-              rules={[{ type: 'email', message: '请输入正确的邮箱格式' }]}
-            >
-              <Input placeholder="请输入邮箱" maxLength={64} />
-            </Form.Item>
-            <Form.Item
-              label="状态"
-              name="status"
-              rules={[{ required: true, message: '请选择状态' }]}
-            >
-              <Radio.Group>
-                <Radio value={1}>正常</Radio>
-                <Radio value={0}>停用</Radio>
-              </Radio.Group>
-            </Form.Item>
-            <Form.Item label="角色" name="roleIds">
-              <Select
-                mode="multiple"
-                allowClear
-                loading={rolesQuery.isLoading}
-                placeholder="请选择角色"
-                options={(rolesQuery.data ?? []).map((r) => ({
-                  label: r.name,
-                  value: r.id,
-                }))}
-              />
-            </Form.Item>
-            <Form.Item label="岗位" name="postIds">
-              <Select
-                mode="multiple"
-                allowClear
-                loading={postsQuery.isLoading}
-                placeholder="请选择岗位"
-                options={(postsQuery.data ?? []).map((p) => ({
-                  label: p.name,
-                  value: p.id,
-                }))}
-              />
-            </Form.Item>
-          </Form>
-        </Spin>
-      </Drawer>
-
-      <Modal
-        title={resetPwdUser ? `重置密码 - ${resetPwdUser.name}` : '重置密码'}
-        open={Boolean(resetPwdUser)}
-        onCancel={() => {
-          setResetPwdUser(null);
-          resetPwdForm.resetFields();
-        }}
-        onOk={() => resetPwdForm.submit()}
-        confirmLoading={resetPwdMutation.isPending}
-        destroyOnHidden
-      >
-        <Form<ResetPasswordValues>
-          form={resetPwdForm}
-          layout="vertical"
-          onFinish={(values) => {
-            if (!resetPwdUser) {
-              return;
-            }
-            resetPwdMutation.mutate({
-              id: resetPwdUser.id,
-              password: values.password,
-            });
-          }}
-        >
-          <Form.Item
-            label="新密码"
-            name="password"
-            rules={[
-              { required: true, message: '请输入新密码' },
-              { min: 6, message: '密码长度至少 6 位' },
-            ]}
-          >
-            <Input.Password placeholder="请输入新密码" />
-          </Form.Item>
-          <Form.Item
-            label="确认新密码"
-            name="confirmPassword"
-            dependencies={['password']}
-            rules={[
-              { required: true, message: '请再次输入新密码' },
-              ({ getFieldValue }) => ({
-                validator(_, value) {
-                  if (!value || getFieldValue('password') === value) {
-                    return Promise.resolve();
-                  }
-                  return Promise.reject(new Error('两次输入的密码不一致'));
-                },
-              }),
-            ]}
-          >
-            <Input.Password placeholder="请再次输入新密码" />
-          </Form.Item>
-        </Form>
-      </Modal>
-
-      <Modal
-        title={forceLogoutUser ? `强制下线 - ${forceLogoutUser.name}` : '强制下线'}
-        open={Boolean(forceLogoutUser)}
-        onCancel={() => {
-          setForceLogoutUser(null);
-          setForceLogoutClient('all');
-        }}
-        onOk={() => {
-          if (!forceLogoutUser) {
-            return;
-          }
-          forceLogoutMutation.mutate({
-            id: forceLogoutUser.id,
-            client: forceLogoutClient === 'all' ? undefined : forceLogoutClient,
-          });
-        }}
-        confirmLoading={forceLogoutMutation.isPending}
-        okText="确认强退"
-        destroyOnHidden
-      >
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          <div>请选择需要强制下线的终端范围：</div>
-          <Radio.Group
-            value={forceLogoutClient}
-            onChange={(e) => setForceLogoutClient(e.target.value as ForceLogoutClientOption)}
-          >
-            <Space direction="vertical">
-              <Radio value="all">全部终端</Radio>
-              <Radio value="web">仅 Web 端 (web)</Radio>
-              <Radio value="app">仅 App 端 (app)</Radio>
-            </Space>
-          </Radio.Group>
-        </Space>
-      </Modal>
-    </>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
   );
 }

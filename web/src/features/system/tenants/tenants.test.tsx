@@ -2,9 +2,7 @@ import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { App as AntdApp, ConfigProvider } from 'antd';
-import zhCN from 'antd/locale/zh_CN';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/app/stores/authStore';
 import TenantsPage from './index';
 
@@ -36,30 +34,6 @@ vi.mock('@/app/http', () => ({
   },
 }));
 
-beforeAll(() => {
-  Object.defineProperty(window, 'matchMedia', {
-    writable: true,
-    value: vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  });
-
-  if (typeof globalThis.ResizeObserver === 'undefined') {
-    globalThis.ResizeObserver = class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
-});
-
 function renderWithProviders(ui: ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -69,11 +43,7 @@ function renderWithProviders(ui: ReactNode) {
   });
 
   return render(
-    <QueryClientProvider client={queryClient}>
-      <ConfigProvider locale={zhCN}>
-        <AntdApp>{ui}</AntdApp>
-      </ConfigProvider>
-    </QueryClientProvider>,
+    <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>,
   );
 }
 
@@ -143,6 +113,13 @@ describe('TenantsPage', () => {
       },
     ]);
 
+    mocks.tenantCreate.mockResolvedValue({
+      id: 't2',
+      name: '测试租户',
+      code: 'acme',
+      status: 1,
+    });
+    mocks.tenantRemove.mockResolvedValue(undefined);
     mocks.tenantGetMenuIds.mockResolvedValue(['m-sys', 'm-user']);
     mocks.tenantSetMenus.mockResolvedValue(undefined);
   });
@@ -170,7 +147,7 @@ describe('TenantsPage', () => {
     expect(screen.queryByRole('button', { name: /删\s*除/ })).not.toBeInTheDocument();
   });
 
-  it('loads tenant menu drawer and submits updated selected menuIds', async () => {
+  it('supports keyword search, creating tenant, menu authorization sheet, and delete confirmation', async () => {
     const user = userEvent.setup();
 
     useAuthStore.setState({
@@ -194,6 +171,48 @@ describe('TenantsPage', () => {
 
     renderWithProviders(<TenantsPage />);
 
+    expect(await screen.findByText('默认租户')).toBeInTheDocument();
+
+    // Filter by keyword
+    await user.type(screen.getByPlaceholderText('租户名称 / 编码'), 'default');
+    await user.click(screen.getByRole('button', { name: '查询' }));
+
+    await waitFor(() => {
+      expect(mocks.tenantPage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          page: 1,
+          pageSize: 10,
+          keyword: 'default',
+        }),
+      );
+    });
+
+    // Create tenant via Dialog
+    await user.click(screen.getByRole('button', { name: /新建租户/ }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText('请输入租户名称'), '测试租户');
+    await user.type(screen.getByPlaceholderText('请输入租户编码'), 'acme');
+    await user.type(screen.getByPlaceholderText('请输入管理员登录账号'), 'acme_admin');
+    await user.type(screen.getByPlaceholderText('请输入管理员初始密码'), 'Pass1234');
+    await user.type(screen.getByPlaceholderText('请输入管理员姓名'), '张管理');
+    await user.click(screen.getByRole('button', { name: '确定' }));
+
+    await waitFor(() => {
+      expect(mocks.tenantCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: '测试租户',
+          code: 'acme',
+          status: 1,
+          expireAt: null,
+          adminAccount: 'acme_admin',
+          adminPassword: 'Pass1234',
+          adminName: '张管理',
+        }),
+      );
+    });
+
+    // Open menu authorization Sheet
     const authBtn = await screen.findByRole('button', { name: /可用菜单授权/ });
     await user.click(authBtn);
 
@@ -206,15 +225,10 @@ describe('TenantsPage', () => {
     expect(screen.getByText('用户管理')).toBeInTheDocument();
     expect(screen.getByText('角色管理')).toBeInTheDocument();
 
-    // Check "角色管理" so both children and parent are checked
-    const roleTitle = screen.getByText('角色管理');
-    const roleNode = roleTitle.closest('.ant-tree-treenode');
-    const roleCheckbox = roleNode?.querySelector('.ant-tree-checkbox');
-    expect(roleCheckbox).not.toBeNull();
-    await user.click(roleCheckbox!);
+    const roleCheckbox = screen.getByRole('checkbox', { name: '角色管理' });
+    await user.click(roleCheckbox);
 
-    const saveBtn = screen.getByRole('button', { name: /保存授权/ });
-    await user.click(saveBtn);
+    await user.click(screen.getByRole('button', { name: /保存授权/ }));
 
     await waitFor(() => {
       expect(mocks.tenantSetMenus).toHaveBeenCalledTimes(1);
@@ -222,6 +236,17 @@ describe('TenantsPage', () => {
 
     const [calledTenantId, calledMenuIds] = mocks.tenantSetMenus.mock.calls[0];
     expect(calledTenantId).toBe('t1');
-    expect(calledMenuIds).toEqual(expect.arrayContaining(['m-sys', 'm-user', 'm-role']));
+    expect(calledMenuIds).toEqual(
+      expect.arrayContaining(['m-sys', 'm-user', 'm-role']),
+    );
+
+    // Delete via ConfirmDialog
+    await user.click(screen.getByRole('button', { name: /删\s*除/ }));
+    expect(await screen.findByText('确认删除该租户？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认删除' }));
+
+    await waitFor(() => {
+      expect(mocks.tenantRemove).toHaveBeenCalledWith('t1');
+    });
   });
 });
