@@ -38,29 +38,38 @@
 
 ```
 pzd-admin/
-├─ backend/
-│  ├─ PzdAdmin.sln
-│  ├─ src/
-│  │  ├─ Pzd.Admin.Api        # 宿主：Program、中间件管线、Swagger、配置
-│  │  ├─ Pzd.Admin.Core       # 横切：实体基类、认证、租户、数据权限、日志、统一返回、异常、缓存
-│  │  ├─ Pzd.Admin.System     # 组织/用户/角色/菜单/字典/日志查询
-│  │  ├─ Pzd.Admin.LowCode    # 元数据、DDL 差异、动态 CRUD、发布
-│  │  └─ Pzd.Admin.Print      # 打印模板
-│  └─ tests/
-│     ├─ Pzd.Admin.UnitTests
-│     └─ Pzd.Admin.IntegrationTests   # WebApplicationFactory + SQLite 内存库
-├─ frontend/
+├─ server/
+│  ├─ Admin.slnx
+│  ├─ Admin.Framework/          # 通用能力，不依赖任何业务
+│  │  ├─ Auth/                  # JWT、Refresh Token、当前用户、权限过滤器
+│  │  ├─ Tenancy/               # 租户上下文与过滤
+│  │  ├─ DataScope/             # 数据权限
+│  │  ├─ Logging/               # 操作 / 异常日志采集、后台写入队列
+│  │  ├─ Persistence/           # SqlSugar 配置、实体基类、审计 AOP
+│  │  └─ Web/                   # 统一返回、异常中间件、校验
+│  ├─ Admin.Server/             # 宿主 + 业务
+│  │  ├─ Program.cs
+│  │  └─ Features/
+│  │     ├─ System/             # Auth、Tenants、Orgs、Posts、Users、Roles、Menus、Dicts、Logs
+│  │     ├─ LowCode/            # Designs、Ddl、Runtime、Publish
+│  │     └─ Print/              # Templates
+│  └─ Admin.Tests/
+│     ├─ Unit/
+│     └─ Integration/           # WebApplicationFactory + SQLite 内存库
+├─ web/
 │  └─ src/
-│     ├─ app/          # 路由、布局、全局状态、请求封装
-│     ├─ components/   # Auth、通用组件
+│     ├─ app/                   # 路由、布局、全局状态、请求封装
+│     ├─ components/            # Auth、通用组件
 │     └─ features/
-│        ├─ system/    # org、user、role、menu、dict、log …
-│        ├─ lowcode/   # designer、runtime
-│        └─ print/     # designer、preview
+│        ├─ system/             # org、user、role、menu、dict、log …
+│        ├─ lowcode/            # designer、runtime
+│        └─ print/              # designer、preview
 └─ docs/
 ```
 
-模块化单体：每个业务模块自带 Entity / Dto / Service / Controller，模块之间只通过 Core 的抽象和服务接口交互。
+- 后端只有两个项目：`Admin.Framework` 提供通用能力，`Admin.Server` 依赖它并承载全部业务；测试集中在 `Admin.Tests`。
+- 业务按功能放置：每个功能目录（如 `Features/System/Users/`）内放该功能的实体、DTO、服务和控制器，不按技术层拆分到不同目录。
+- 功能之间通过服务接口调用，不直接操作对方的表；`Admin.Framework` 不引用 `Admin.Server`。
 
 ## 4. 后端横切机制
 
