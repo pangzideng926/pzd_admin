@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   changeStatus: vi.fn(),
   executeAction: vi.fn(),
   exportCsv: vi.fn(),
+  exportExcel: vi.fn(),
   getPrintData: vi.fn(),
   triggerBlobDownload: vi.fn(),
   schemesList: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock('./runtimeApi', () => ({
     changeStatus: mocks.changeStatus,
     executeAction: mocks.executeAction,
     exportCsv: mocks.exportCsv,
+    exportExcel: mocks.exportExcel,
     getPrintData: mocks.getPrintData,
   },
   schemesApi: {
@@ -523,6 +525,11 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
     mocks.updateRecord.mockResolvedValue(undefined);
     mocks.deleteRecords.mockResolvedValue(undefined);
     mocks.exportCsv.mockResolvedValue(new Blob(['csv-data'], { type: 'text/csv' }));
+    mocks.exportExcel.mockResolvedValue(
+      new Blob(['xlsx-data'], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      }),
+    );
     mocks.getPrintData.mockResolvedValue([
       {
         id: 'so-1',
@@ -844,10 +851,14 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
 
     expect(await screen.findByText('SO-001')).toBeInTheDocument();
 
-    // 导出 CSV
-    await user.click(screen.getByRole('button', { name: /导出 CSV/ }));
+    // 导出 CSV（通过导出下拉菜单）
+    await user.click(screen.getByRole('button', { name: /^导出$/ }));
+    await user.click(await screen.findByRole('menuitem', { name: /导出 CSV/ }));
     await waitFor(() => {
-      expect(mocks.exportCsv).toHaveBeenCalledWith('sales_order', expect.any(Object));
+      expect(mocks.exportCsv).toHaveBeenCalledWith(
+        'sales_order',
+        expect.objectContaining({ format: 'csv' }),
+      );
       expect(mocks.triggerBlobDownload).toHaveBeenCalled();
     });
 

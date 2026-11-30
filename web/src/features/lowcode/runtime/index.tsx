@@ -14,16 +14,20 @@ import type {
 import dayjs from 'dayjs';
 import {
   AlertCircle,
+  ChevronDown,
   Download,
   Eye,
+  FileSpreadsheet,
   FileWarning,
   Filter,
+  History,
   Loader2,
   Pencil,
   Plus,
   Printer,
   RefreshCw,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -43,6 +47,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
@@ -74,8 +84,12 @@ import {
 } from '../api';
 import { ColumnSettingsPopover } from './ColumnSettingsPopover';
 import { ExpandedDetailTabs } from './ExpandedDetailTabs';
+import { importApi } from './importAuditApi';
+import { ImportLogsDrawer } from './ImportLogsDrawer';
+import { ImportWizardDialog } from './ImportWizardDialog';
 import { QuerySchemeBar, type BuiltinSchemeKey } from './QuerySchemeBar';
 import { QuickFilterBuilder } from './QuickFilterBuilder';
+import { RecordChangeLogDrawer } from './RecordChangeLogDrawer';
 import {
   AuditStatusDropdownButton,
   CustomActionsDropdownButton,
@@ -408,6 +422,14 @@ function LowCodeRuntimeView({
   const [activePrintTemplate, setActivePrintTemplate] =
     useState<PrintTemplateDto | null>(null);
   const [printRecords, setPrintRecords] = useState<PrintDataRecord[]>([]);
+
+  const [importWizardOpen, setImportWizardOpen] = useState(false);
+  const [importLogsOpen, setImportLogsOpen] = useState(false);
+  const [changeLogDrawerOpen, setChangeLogDrawerOpen] = useState(false);
+  const [changeLogRecordId, setChangeLogRecordId] = useState<string | null>(
+    null,
+  );
+  const [downloadingTemplate, setDownloadingTemplate] = useState(false);
 
   const metaQuery = useQuery({
     queryKey: ['lowcode-runtime', 'meta', code],
@@ -768,6 +790,9 @@ function LowCodeRuntimeView({
       await queryClient.invalidateQueries({
         queryKey: ['lowcode-runtime', 'page', code],
       });
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'change-logs', code],
+      });
     },
   });
 
@@ -781,6 +806,9 @@ function LowCodeRuntimeView({
       });
       await queryClient.invalidateQueries({
         queryKey: ['lowcode-runtime', 'record', code],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'change-logs', code],
       });
     },
   });
@@ -801,26 +829,34 @@ function LowCodeRuntimeView({
       await queryClient.invalidateQueries({
         queryKey: ['lowcode-runtime', 'record', code],
       });
+      await queryClient.invalidateQueries({
+        queryKey: ['lowcode-runtime', 'change-logs', code],
+      });
     },
   });
 
   const exportMutation = useMutation({
-    mutationFn: async () => {
-      const blob = await runtimeStep2Api.exportCsv(code, {
+    mutationFn: async (format: 'csv' | 'xlsx') => {
+      const req = {
         ...(appliedKeyword ? { keyword: appliedKeyword } : {}),
         ...(appliedConditions.length > 0
           ? { conditions: appliedConditions }
           : {}),
         ...(sortBy ? { sortBy, sortDesc } : {}),
         ...(selectedRowKeys.length > 0 ? { ids: selectedRowKeys } : {}),
-      });
+        format,
+      };
+      const blob =
+        format === 'xlsx'
+          ? await runtimeStep2Api.exportExcel(code, req)
+          : await runtimeStep2Api.exportCsv(code, req);
       triggerBlobDownload(
         blob,
-        `${code}-${dayjs().format('YYYYMMDDHHmmss')}.csv`,
+        `${code}-${dayjs().format('YYYYMMDDHHmmss')}.${format}`,
       );
     },
-    onSuccess: () => {
-      toast.success('CSV 导出已开始');
+    onSuccess: (_data, format) => {
+      toast.success(format === 'xlsx' ? 'Excel 导出已开始' : 'CSV 导出已开始');
     },
   });
 
@@ -1088,7 +1124,7 @@ function LowCodeRuntimeView({
     result.push({
       id: '__actions__',
       header: '操作',
-      size: 230,
+      size: 280,
       enableHiding: false,
       enableSorting: false,
       enableResizing: false,
@@ -1171,6 +1207,21 @@ function LowCodeRuntimeView({
                 删除
               </Button>
             ) : null}
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              onClick={() => {
+                if (!rowId) return;
+                setChangeLogRecordId(rowId);
+                setChangeLogDrawerOpen(true);
+              }}
+            >
+              <History className="h-3.5 w-3.5" />
+              变更记录
+            </Button>
 
             {visibleRowActions.map((act) => (
               <Button
@@ -1387,20 +1438,101 @@ function LowCodeRuntimeView({
 
             {canPerm(`lc:${code}:export`) &&
             config.actions.builtin.export !== false ? (
-              <Button
-                type="button"
-                variant="outline"
-                disabled={exportMutation.isPending}
-                onClick={() => exportMutation.mutate()}
-              >
-                {exportMutation.isPending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Download className="h-4 w-4" />
-                )}
-                导出 CSV
-              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={exportMutation.isPending}
+                  >
+                    {exportMutation.isPending ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Download className="h-4 w-4" />
+                    )}
+                    导出
+                    <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuItem
+                    onSelect={() => exportMutation.mutate('xlsx')}
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                    导出 Excel (.xlsx)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => exportMutation.mutate('csv')}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    导出 CSV (.csv)
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             ) : null}
+
+            {(canPerm(`lc:${code}:import`) || canPerm(`lc:${code}:add`)) &&
+            config.actions.builtin.import !== false ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={downloadingTemplate}
+                  >
+                    {downloadingTemplate ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Upload className="h-4 w-4" />
+                    )}
+                    导入
+                    <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-48">
+                  <DropdownMenuItem onSelect={() => setImportWizardOpen(true)}>
+                    <Upload className="h-3.5 w-3.5" />
+                    导入数据 (Excel / CSV)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={async () => {
+                      setDownloadingTemplate(true);
+                      try {
+                        const blob = await importApi.downloadTemplate(code);
+                        triggerBlobDownload(
+                          blob,
+                          `${code}-import-template.xlsx`,
+                        );
+                        toast.success('导入模板下载已开始');
+                      } catch {
+                        // 拦截器已提示
+                      } finally {
+                        setDownloadingTemplate(false);
+                      }
+                    }}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    下载导入模板
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setImportLogsOpen(true)}>
+                    <History className="h-3.5 w-3.5" />
+                    导入记录
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setChangeLogRecordId(null);
+                setChangeLogDrawerOpen(true);
+              }}
+            >
+              <History className="h-4 w-4" />
+              异动日志
+            </Button>
           </>
         }
       />
@@ -1817,6 +1949,42 @@ function LowCodeRuntimeView({
           setPrintPreviewOpen(false);
           setActivePrintTemplate(null);
           setPrintRecords([]);
+        }}
+      />
+
+      <ImportWizardDialog
+        open={importWizardOpen}
+        code={code}
+        pageName={meta.name || config.basic.name || code}
+        onOpenChange={setImportWizardOpen}
+        onImported={async () => {
+          await queryClient.invalidateQueries({
+            queryKey: ['lowcode-runtime', 'page', code],
+          });
+          await queryClient.invalidateQueries({
+            queryKey: ['lowcode-runtime', 'change-logs', code],
+          });
+        }}
+        onOpenLogs={() => setImportLogsOpen(true)}
+      />
+
+      <ImportLogsDrawer
+        open={importLogsOpen}
+        code={code}
+        pageName={meta.name || config.basic.name || code}
+        onOpenChange={setImportLogsOpen}
+      />
+
+      <RecordChangeLogDrawer
+        open={changeLogDrawerOpen}
+        code={code}
+        pageName={meta.name || config.basic.name || code}
+        recordId={changeLogRecordId}
+        onOpenChange={(next) => {
+          setChangeLogDrawerOpen(next);
+          if (!next) {
+            setChangeLogRecordId(null);
+          }
         }}
       />
     </div>

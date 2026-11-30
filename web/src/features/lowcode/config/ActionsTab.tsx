@@ -36,7 +36,8 @@ const BUILTIN_ACTION_ITEMS: ReadonlyArray<{
   { key: 'add', label: '新增', description: '工具栏新增按钮及新建表单入口' },
   { key: 'edit', label: '编辑', description: '列表行编辑操作及详情保存' },
   { key: 'delete', label: '删除', description: '工具栏批量删除与行内删除' },
-  { key: 'export', label: '导出', description: '按当前条件导出 UTF-8 CSV 文件' },
+  { key: 'export', label: '导出', description: '按当前条件导出 Excel (.xlsx) 或 CSV 文件' },
+  { key: 'import', label: '导入', description: '从 Excel/CSV 批量导入数据并配置字段映射' },
   { key: 'print', label: '打印', description: '套打预览及打印数据接口调用' },
   {
     key: 'confirm',
@@ -195,7 +196,10 @@ export function ActionsTab({ config, onChange }: ActionsTabProps) {
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
           {BUILTIN_ACTION_ITEMS.map((item) => {
             const disabled = Boolean(item.requiresAudit && !auditEnabled);
-            const checked = Boolean(config.actions.builtin[item.key]);
+            const checked =
+              item.key === 'import'
+                ? config.actions.builtin.import !== false
+                : Boolean(config.actions.builtin[item.key]);
             return (
               <label
                 key={item.key}

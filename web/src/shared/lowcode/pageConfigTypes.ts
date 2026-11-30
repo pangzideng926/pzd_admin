@@ -275,6 +275,7 @@ export interface BuiltinActions {
   edit: boolean;
   delete: boolean;
   export: boolean;
+  import?: boolean;
   print: boolean;
   confirm: boolean;
   audit: boolean;
