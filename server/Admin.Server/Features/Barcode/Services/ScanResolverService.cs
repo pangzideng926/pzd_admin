@@ -1,0 +1,287 @@
+using System.Data;
+using System.Globalization;
+using System.Text.RegularExpressions;
+using Admin.Framework.Auth;
+using Admin.Framework.Tenancy;
+using Admin.Server.Features.Barcode.Dtos;
+using Admin.Server.Features.Barcode.Entities;
+using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.MasterData.Entities;
+using SqlSugar;
+
+namespace Admin.Server.Features.Barcode.Services;
+
+/// <summary>
+/// 统一扫码解析服务接口（Web 与 PDA 共用，Spec §10.6）。
+/// </summary>
+public interface IScanResolverService
+{
+    Task<ScanResolveResultDto> ResolveAsync(string value, CancellationToken ct = default);
+}
+
+/// <summary>
+/// 统一扫码解析服务实现：按 条码/容器 -> 物料 -> 库位 -> 已发布低代码单据号 顺序识别。
+/// </summary>
+public sealed partial class ScanResolverService(
+    ISqlSugarClient db,
+    IContainerService containerService,
+    ICurrentUser currentUser,
+    ICurrentTenant currentTenant) : IScanResolverService
+{
+    [GeneratedRegex("^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.Compiled)]
+    private static partial Regex SafeTableNameRegex();
+
+    public async Task<ScanResolveResultDto> ResolveAsync(string value, CancellationToken ct = default)
+    {
+        var raw = value?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(raw))
+        {
+            return new ScanResolveResultDto
+            {
+                Matched = false,
+                RawValue = raw,
+                Kind = ScanResolveKinds.Unknown
+            };
+        }
+
+        // 1. 优先识别 bc_barcode（unit / lot / container）
+        var barcode = await db.Queryable<BcBarcode>()
+            .Where(b => b.Code == raw)
+            .FirstAsync(ct);
+
+        if (barcode is not null)
+        {
+            var mappedBarcode = (await BarcodeServiceHelper.MapBarcodesAsync(db, [barcode], ct))[0];
+
+            if (string.Equals(barcode.Kind, BarcodeKinds.Container, StringComparison.OrdinalIgnoreCase))
+            {
+                var containerExists = await db.Queryable<BcContainer>()
+                    .Where(c => c.Code == barcode.Code)
+                    .AnyAsync(ct);
+
+                if (containerExists)
+                {
+                    var detail = await containerService.GetDetailAsync(barcode.Code, ct);
+                    return new ScanResolveResultDto
+                    {
+                        Matched = true,
+                        RawValue = raw,
+                        Kind = ScanResolveKinds.Container,
+                        Barcode = mappedBarcode,
+                        Container = detail.Container,
+                        ExpandedBarcodes = detail.ExpandedBarcodes
+                    };
+                }
+            }
+
+            return new ScanResolveResultDto
+            {
+                Matched = true,
+                RawValue = raw,
+                Kind = BarcodeKinds.Normalize(barcode.Kind),
+                Barcode = mappedBarcode
+            };
+        }
+
+        // 2. 按物料编码识别 md_material
+        var material = await db.Queryable<MdMaterial>()
+            .Where(m => m.Code == raw)
+            .FirstAsync(ct);
+
+        if (material is not null)
+        {
+            var uom = await db.Queryable<MdUom>()
+                .Where(u => u.Id == material.StockUomId)
+                .Select(u => new { u.Code, u.Name })
+                .FirstAsync(ct);
+
+            return new ScanResolveResultDto
+            {
+                Matched = true,
+                RawValue = raw,
+                Kind = ScanResolveKinds.Material,
+                Material = new ScanMaterialDto
+                {
+                    Id = material.Id,
+                    Code = material.Code,
+                    Name = material.Name,
+                    Spec = material.Spec,
+                    Model = material.Model,
+                    ControlType = material.ControlType,
+                    InspectMode = material.InspectMode,
+                    StockUomId = material.StockUomId,
+                    StockUomCode = uom?.Code,
+                    StockUomName = uom?.Name,
+                    Status = material.Status
+                }
+            };
+        }
+
+        // 3. 按库位编码识别 md_location
+        var location = await db.Queryable<MdLocation>()
+            .Where(l => l.Code == raw)
+            .OrderByDescending(l => l.Status)
+            .OrderBy(l => l.Id)
+            .FirstAsync(ct);
+
+        if (location is not null)
+        {
+            var wh = await db.Queryable<MdWarehouse>()
+                .Where(w => w.Id == location.WarehouseId)
+                .Select(w => new { w.Code, w.Name })
+                .FirstAsync(ct);
+
+            return new ScanResolveResultDto
+            {
+                Matched = true,
+                RawValue = raw,
+                Kind = ScanResolveKinds.Location,
+                Location = new ScanLocationDto
+                {
+                    Id = location.Id,
+                    Code = location.Code,
+                    Name = location.Name,
+                    WarehouseId = location.WarehouseId,
+                    WarehouseCode = wh?.Code,
+                    WarehouseName = wh?.Name,
+                    Zone = location.Zone,
+                    IsDefault = location.IsDefault,
+                    IsFrozen = location.IsFrozen,
+                    Status = location.Status
+                }
+            };
+        }
+
+        // 4. 检索已发布的低代码业务单据（检查表含 doc_no 列）
+        var docMatch = await TryResolvePublishedDocumentAsync(raw, ct);
+        if (docMatch is not null)
+        {
+            return new ScanResolveResultDto
+            {
+                Matched = true,
+                RawValue = raw,
+                Kind = ScanResolveKinds.Document,
+                Document = docMatch
+            };
+        }
+
+        return new ScanResolveResultDto
+        {
+            Matched = false,
+            RawValue = raw,
+            Kind = ScanResolveKinds.Unknown
+        };
+    }
+
+    private async Task<ScanDocumentDto?> TryResolvePublishedDocumentAsync(string docNo, CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable("lc_page", false))
+        {
+            return null;
+        }
+
+        var publishedPages = await db.Queryable<LcPage>()
+            .Where(p => p.Status == LcPageStatus.Published)
+            .OrderBy(p => p.Id)
+            .ToListAsync(ct);
+
+        if (publishedPages.Count == 0)
+        {
+            return null;
+        }
+
+        var pageIds = publishedPages.Select(p => p.Id).ToList();
+        var headerTableMap = new Dictionary<long, string>();
+        if (db.DbMaintenance.IsAnyTable("lc_table", false))
+        {
+            var headerTables = await db.Queryable<LcTable>()
+                .Where(t => pageIds.Contains(t.PageId) && t.Role == LcTableRole.Header && t.Status == LcMetaStatus.Active)
+                .ToListAsync(ct);
+
+            foreach (var t in headerTables)
+            {
+                if (!string.IsNullOrWhiteSpace(t.PhysicalName))
+                {
+                    headerTableMap[t.PageId] = t.PhysicalName.Trim();
+                }
+            }
+        }
+
+        var tenantId = currentTenant.TenantId ?? currentUser.TenantId ?? 0;
+
+        foreach (var page in publishedPages)
+        {
+            var physicalTable = headerTableMap.TryGetValue(page.Id, out var explicitName)
+                ? explicitName
+                : $"lc_{page.Code}";
+
+            if (!SafeTableNameRegex().IsMatch(physicalTable)
+                || !db.DbMaintenance.IsAnyTable(physicalTable, false))
+            {
+                continue;
+            }
+
+            var columns = db.DbMaintenance
+                .GetColumnInfosByTableName(physicalTable, false)
+                .Select(c => c.DbColumnName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            if (!columns.Contains("doc_no") || !columns.Contains("id"))
+            {
+                continue;
+            }
+
+            var selectCols = new List<string> { "\"id\"", "\"doc_no\"" };
+            var hasDocStatus = columns.Contains("doc_status");
+            var hasProgress = columns.Contains("progress");
+            var hasCreatedAt = columns.Contains("created_at");
+            var hasTenantId = columns.Contains("tenant_id");
+            var hasIsDeleted = columns.Contains("is_deleted");
+
+            if (hasDocStatus) selectCols.Add("\"doc_status\"");
+            if (hasProgress) selectCols.Add("\"progress\"");
+            if (hasCreatedAt) selectCols.Add("\"created_at\"");
+
+            var whereClauses = new List<string> { "\"doc_no\" = @docNo" };
+            var parameters = new List<SugarParameter> { new("@docNo", docNo) };
+
+            if (hasTenantId)
+            {
+                whereClauses.Add("\"tenant_id\" = @tenantId");
+                parameters.Add(new("@tenantId", tenantId));
+            }
+
+            if (hasIsDeleted)
+            {
+                whereClauses.Add("\"is_deleted\" = 0");
+            }
+
+            var sql = $"SELECT {string.Join(", ", selectCols)} FROM \"{physicalTable}\" WHERE {string.Join(" AND ", whereClauses)} LIMIT 1";
+            var table = await db.Ado.GetDataTableAsync(sql, parameters.ToArray());
+            if (table.Rows.Count == 0)
+            {
+                continue;
+            }
+
+            var row = table.Rows[0];
+            return new ScanDocumentDto
+            {
+                PageCode = page.Code,
+                PageName = page.Name,
+                RecordId = Convert.ToInt64(row["id"], CultureInfo.InvariantCulture),
+                DocNo = Convert.ToString(row["doc_no"], CultureInfo.InvariantCulture) ?? docNo,
+                DocStatus = hasDocStatus && row["doc_status"] is not null and not DBNull
+                    ? Convert.ToInt32(row["doc_status"], CultureInfo.InvariantCulture)
+                    : null,
+                Progress = hasProgress && row["progress"] is not null and not DBNull
+                    ? Convert.ToInt32(row["progress"], CultureInfo.InvariantCulture)
+                    : null,
+                CreatedAt = hasCreatedAt && row["created_at"] is not null and not DBNull
+                    ? Convert.ToDateTime(row["created_at"], CultureInfo.InvariantCulture)
+                    : null
+            };
+        }
+
+        return null;
+    }
+}
