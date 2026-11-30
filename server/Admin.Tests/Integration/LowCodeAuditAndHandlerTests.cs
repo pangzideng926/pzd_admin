@@ -540,7 +540,7 @@ public sealed class LowCodeAuditAndHandlerTests
 
         await CreateAndPublishAsync(client, adminToken, BuildAuditOrderConfig());
 
-        // 创建仅拥有 view + confirm（无 audit）的角色用户
+        // 创建仅拥有 select + audit（无 unaudit）的角色用户
         using (var scope = app.Factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
@@ -549,23 +549,23 @@ public sealed class LowCodeAuditAndHandlerTests
             {
                 var tenantId = (await db.Queryable<SysTenant>().FirstAsync(t => t.Code == "default")).Id;
                 var rootOrg = await db.Queryable<SysOrg>().FirstAsync(o => o.TenantId == tenantId && o.ParentId == 0);
-                var confirmMenu = await db.Queryable<SysMenu>().FirstAsync(m => !m.IsDeleted && m.PermissionCode == "lc:audit_order:confirm");
-                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => !m.IsDeleted && m.PermissionCode == "lc:audit_order:view");
+                var auditMenu = await db.Queryable<SysMenu>().FirstAsync(m => !m.IsDeleted && m.PermissionCode == "lc:audit_order:audit");
+                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => !m.IsDeleted && m.PermissionCode == "lc:audit_order:select");
 
-                var role = new SysRole { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, Name = "仅确认员", Code = "only_confirm", DataScope = DataScopeType.All, Status = 1 };
-                var user = new SysUser { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = rootOrg.Id, Account = "confirmer", PasswordHash = BCrypt.Net.BCrypt.HashPassword("Admin@123"), Name = "确认员", Status = 1 };
+                var role = new SysRole { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, Name = "仅审核员", Code = "only_audit", DataScope = DataScopeType.All, Status = 1 };
+                var user = new SysUser { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = rootOrg.Id, Account = "auditor_only", PasswordHash = BCrypt.Net.BCrypt.HashPassword("Admin@123"), Name = "审核员", Status = 1 };
                 await db.Insertable(role).ExecuteCommandAsync();
                 await db.Insertable(user).ExecuteCommandAsync();
                 await db.Insertable(new SysUserRole { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, UserId = user.Id, RoleId = role.Id }).ExecuteCommandAsync();
                 await db.Insertable(new[]
                 {
                     new SysRoleMenu { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, RoleId = role.Id, MenuId = viewMenu.Id },
-                    new SysRoleMenu { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, RoleId = role.Id, MenuId = confirmMenu.Id }
+                    new SysRoleMenu { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, RoleId = role.Id, MenuId = auditMenu.Id }
                 }).ExecuteCommandAsync();
             }
         }
 
-        var confirmerToken = await LoginAndGetTokenAsync(client, "default", "confirmer", "Admin@123");
+        var auditorOnlyToken = await LoginAndGetTokenAsync(client, "default", "auditor_only", "Admin@123");
 
         // 1. 新增待确认单据 (docStatus = 0)
         var createRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/audit_order", adminToken, new
@@ -587,8 +587,8 @@ public sealed class LowCodeAuditAndHandlerTests
         }));
         skipConfirmRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
 
-        // 3. 确认 0 -> 1（confirmer 有权确认）
-        var confirmRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/audit_order/status", confirmerToken, new
+        // 3. 确认 0 -> 1（auditorOnly 有 audit 权限，有权确认）
+        var confirmRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/audit_order/status", auditorOnlyToken, new
         {
             ids = new[] { orderId },
             to = 1
@@ -619,19 +619,18 @@ public sealed class LowCodeAuditAndHandlerTests
         var delConfirmedRes = await client.SendAsync(Authorized(HttpMethod.Delete, "/api/v1/lc/audit_order", adminToken, new { ids = new[] { orderId } }));
         delConfirmedRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
 
-        // 5. 无 audit 权限的 confirmer 尝试 1 -> 2 必须返回 403
-        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/audit_order/status", confirmerToken, new
-        {
-            ids = new[] { orderId },
-            to = 2
-        }))).StatusCode.Should().Be(HttpStatusCode.Forbidden);
-
-        // 6. Admin 审核 1 -> 2
-        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/audit_order/status", adminToken, new
+        // 5. auditorOnly 审核 1 -> 2 放行，但无 unaudit 权限尝试反审核 2 -> 1 必须返回 403
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/audit_order/status", auditorOnlyToken, new
         {
             ids = new[] { orderId },
             to = 2
         }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/audit_order/status", auditorOnlyToken, new
+        {
+            ids = new[] { orderId },
+            to = 1
+        }))).StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         var afterAudit = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/audit_order/{orderId}", adminToken)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
@@ -654,7 +653,7 @@ public sealed class LowCodeAuditAndHandlerTests
         var pageData = (await pageRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
         pageData.GetProperty("total").GetInt32().Should().Be(1);
         pageData.TryGetProperty("summary", out _).Should().BeTrue();
-        pageData.GetProperty("items")[0].GetProperty("updatedByName").GetString().Should().Be("默认租户管理员");
+        pageData.GetProperty("items")[0].GetProperty("updatedByName").GetString().Should().Be("审核员");
 
         // 8. 非法跃迁 2 -> 0 必须被拒
         (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/audit_order/status", adminToken, new
@@ -817,7 +816,7 @@ public sealed class LowCodeAuditAndHandlerTests
             {
                 var tenantId = (await db.Queryable<SysTenant>().FirstAsync(t => t.Code == "default")).Id;
                 var rootOrg = await db.Queryable<SysOrg>().FirstAsync(o => o.TenantId == tenantId && o.ParentId == 0);
-                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => !m.IsDeleted && m.PermissionCode == "lc:audit_order:view");
+                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => !m.IsDeleted && m.PermissionCode == "lc:audit_order:select");
 
                 var role = new SysRole { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, Name = "无动作权限", Code = "no_action_role", DataScope = DataScopeType.All, Status = 1 };
                 var user = new SysUser { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = rootOrg.Id, Account = "no_action_user", PasswordHash = BCrypt.Net.BCrypt.HashPassword("Admin@123"), Name = "无权操作员", Status = 1 };

@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using Admin.Framework.DataScope;
+using Admin.Server.Features.System.Actions;
 using Admin.Server.Features.System.Dicts;
 using Admin.Server.Features.System.Orgs;
 using Admin.Server.Features.System.Posts;
@@ -24,6 +25,7 @@ public static class OrgIamServiceExtensions
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IRoleService, RoleService>();
         services.AddScoped<IDictService, DictService>();
+        services.AddScoped<IActionService, ActionService>();
 
         return services;
     }

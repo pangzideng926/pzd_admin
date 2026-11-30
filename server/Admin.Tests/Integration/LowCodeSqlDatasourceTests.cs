@@ -141,7 +141,7 @@ public sealed class LowCodeSqlDatasourceTests
                 await db.Insertable(new[] { plainRole, editorRole }).ExecuteCommandAsync();
 
                 var pageViewMenu = await db.Queryable<SysMenu>()
-                    .FirstAsync(m => m.PermissionCode == "lowcode:page:view" && !m.IsDeleted);
+                    .FirstAsync(m => m.PermissionCode == "lowcode:page:select" && !m.IsDeleted);
                 await db.Insertable(new SysRoleMenu
                 {
                     Id = SnowFlakeSingle.Instance.NextId(),

@@ -153,7 +153,8 @@ public sealed class LowCodePagePublishTests
                 Label = "关闭订单",
                 Position = JsonDocument.Parse("\"toolbar\"").RootElement,
                 Handler = "CloseOrderHandler",
-                Multiple = true
+                Multiple = true,
+                Standalone = true
             });
         }
 
@@ -165,7 +166,8 @@ public sealed class LowCodePagePublishTests
                 Label = "重新打开",
                 Position = JsonDocument.Parse("\"row\"").RootElement,
                 Handler = "ReopenOrderHandler",
-                Multiple = false
+                Multiple = false,
+                Standalone = true
             });
         }
 
@@ -242,7 +244,7 @@ public sealed class LowCodePagePublishTests
         var adminPerms = adminMe.GetProperty("data").GetProperty("permissions")
             .EnumerateArray().Select(x => x.GetString()!).ToList();
 
-        adminPerms.Should().Contain(["lowcode:page:view", "lowcode:page:add", "lowcode:page:edit", "lowcode:page:delete", "lowcode:page:publish"]);
+        adminPerms.Should().Contain(["lowcode:page:select", "lowcode:page:create", "lowcode:page:update", "lowcode:page:delete", "lowcode:page:other"]);
         adminPerms.Should().NotContain(p => p.StartsWith("lowcode:datasource:", StringComparison.Ordinal));
 
         var superMe = await (await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/auth/me", superToken)))
@@ -250,7 +252,7 @@ public sealed class LowCodePagePublishTests
         var superPerms = superMe.GetProperty("data").GetProperty("permissions")
             .EnumerateArray().Select(x => x.GetString()!).ToList();
 
-        superPerms.Should().Contain(["lowcode:datasource:view", "lowcode:datasource:add", "lowcode:datasource:edit", "lowcode:datasource:delete"]);
+        superPerms.Should().Contain(["lowcode:datasource:select", "lowcode:datasource:create", "lowcode:datasource:update", "lowcode:datasource:delete"]);
     }
 
     [Fact]
@@ -334,14 +336,14 @@ public sealed class LowCodePagePublishTests
         var perms1 = meAfter1.GetProperty("data").GetProperty("permissions").EnumerateArray().Select(x => x.GetString()!).ToList();
         perms1.Should().Contain(
         [
-            "lc:purchase_order:view",
-            "lc:purchase_order:add",
-            "lc:purchase_order:edit",
+            "lc:purchase_order:select",
+            "lc:purchase_order:create",
+            "lc:purchase_order:update",
             "lc:purchase_order:delete",
             "lc:purchase_order:export",
-            "lc:purchase_order:print",
-            "lc:purchase_order:confirm",
+            "lc:purchase_order:other",
             "lc:purchase_order:audit",
+            "lc:purchase_order:unaudit",
             "lc:purchase_order:action:close_order"
         ]);
 

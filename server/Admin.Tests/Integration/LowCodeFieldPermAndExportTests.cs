@@ -214,7 +214,7 @@ public sealed class LowCodeFieldPermAndExportTests
             {
                 var tenantId = (await db.Queryable<SysTenant>().FirstAsync(t => t.Code == "default" && !t.IsDeleted)).Id;
                 var rootOrg = await db.Queryable<SysOrg>().FirstAsync(o => o.TenantId == tenantId && o.ParentId == 0 && !o.IsDeleted);
-                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:sales_order:view" && !m.IsDeleted);
+                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:sales_order:select" && !m.IsDeleted);
 
                 var role = new SysRole { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, Name = "销售查看", Code = "so_viewer_pref", DataScope = DataScopeType.All, Status = 1 };
                 var user2 = new SysUser { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = rootOrg.Id, Account = "so_user2", PasswordHash = BCrypt.Net.BCrypt.HashPassword("Admin@123"), Name = "用户二", Status = 1 };
@@ -378,9 +378,9 @@ public sealed class LowCodeFieldPermAndExportTests
                 tenantId = (await db.Queryable<SysTenant>().FirstAsync(t => t.Code == "default" && !t.IsDeleted)).Id;
                 var rootOrg = await db.Queryable<SysOrg>().FirstAsync(o => o.TenantId == tenantId && o.ParentId == 0 && !o.IsDeleted);
 
-                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:sales_order:view" && !m.IsDeleted);
+                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:sales_order:select" && !m.IsDeleted);
                 var exportMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:sales_order:export" && !m.IsDeleted);
-                var printMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:sales_order:print" && !m.IsDeleted);
+                var printMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:sales_order:other" && !m.IsDeleted);
 
                 clerkRoleId = SnowFlakeSingle.Instance.NextId();
                 exporterRoleId = SnowFlakeSingle.Instance.NextId();

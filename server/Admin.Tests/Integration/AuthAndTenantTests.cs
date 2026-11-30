@@ -115,7 +115,7 @@ public sealed class AuthAndTenantTests
         data.GetProperty("user").GetProperty("isSuperAdmin").GetBoolean().Should().BeTrue();
 
         var permissions = data.GetProperty("permissions").EnumerateArray().Select(x => x.GetString()!).ToList();
-        permissions.Should().Contain(["system:tenant:view", "system:user:add", "system:menu:view"]);
+        permissions.Should().Contain(["system:tenant:select", "system:user:create", "system:menu:select"]);
 
         var flatMenus = FlattenMenus(data.GetProperty("menus")).ToList();
         flatMenus.Should().NotBeEmpty();
@@ -536,7 +536,7 @@ public sealed class AuthAndTenantTests
             parentId = (string?)null,
             type = 3,
             title = "重复按钮",
-            permissionCode = "system:user:add",
+            permissionCode = "system:user:create",
             sort = 1,
             visible = false,
             client = "web"
@@ -597,7 +597,7 @@ public sealed class AuthAndTenantTests
                 var demo = await db.Queryable<SysTenant>().FirstAsync(t => t.Code == "demo" && !t.IsDeleted);
                 demoTenantId = demo.Id;
                 var org = await db.Queryable<SysOrg>().FirstAsync(o => o.TenantId == demo.Id && !o.IsDeleted);
-                var menuView = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "system:menu:view" && !m.IsDeleted);
+                var menuView = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "system:menu:select" && !m.IsDeleted);
                 menuViewId = menuView.Id;
 
                 var normalUser = new SysUser

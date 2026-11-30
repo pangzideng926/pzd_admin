@@ -202,7 +202,7 @@ public sealed class LowCodeExportPrintService(
     {
         ArgumentNullException.ThrowIfNull(request);
         var (userId, tenantId) = RequireAuthenticatedContext();
-        await EnsurePermissionAsync(code, "print", userId, tenantId, ct);
+        await EnsurePermissionAsync(code, PermissionActions.Other, userId, tenantId, ct);
 
         var distinctIds = (request.Ids ?? []).Where(id => id > 0).Distinct().ToList();
         if (distinctIds.Count == 0)
@@ -318,7 +318,7 @@ public sealed class LowCodeExportPrintService(
     {
         ArgumentNullException.ThrowIfNull(request);
         var (userId, tenantId) = RequireAuthenticatedContext();
-        await EnsurePermissionAsync(code, "view", userId, tenantId, ct);
+        await EnsurePermissionAsync(code, PermissionActions.Select, userId, tenantId, ct);
 
         var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
         var fieldPermissions = await fieldPermissionProvider.GetFieldPermissionsAsync(page.Id, userId, tenantId, ct);

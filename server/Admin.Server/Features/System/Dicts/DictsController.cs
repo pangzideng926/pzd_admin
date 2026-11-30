@@ -10,18 +10,18 @@ namespace Admin.Server.Features.System.Dicts;
 public sealed class DictsController(IDictService dictService) : ControllerBase
 {
     [HttpGet("types")]
-    [Permission("system:dict:view")]
+    [Permission("system:dict:select")]
     public async Task<ApiResult<PagedResult<DictTypeDto>>> GetTypesPage([FromQuery] DictPageQuery query, CancellationToken ct)
         => ApiResult.Ok(await dictService.GetTypesPageAsync(query, ct));
 
     [HttpPost("types")]
-    [Permission("system:dict:add")]
+    [Permission("system:dict:create")]
     [OpLog("新增字典类型", "字典管理")]
     public async Task<ApiResult<DictTypeDto>> CreateType([FromBody] DictTypeSaveRequest request, CancellationToken ct)
         => ApiResult.Ok(await dictService.CreateTypeAsync(request, ct));
 
     [HttpPut("types/{id:long}")]
-    [Permission("system:dict:edit")]
+    [Permission("system:dict:update")]
     [OpLog("修改字典类型", "字典管理")]
     public async Task<ApiResult<DictTypeDto>> UpdateType(long id, [FromBody] DictTypeSaveRequest request, CancellationToken ct)
         => ApiResult.Ok(await dictService.UpdateTypeAsync(id, request, ct));
@@ -40,7 +40,7 @@ public sealed class DictsController(IDictService dictService) : ControllerBase
         => ApiResult.Ok(await dictService.GetItemsByCodeAsync(dictCode, ct));
 
     [HttpGet("types/{dictTypeId:long}/items")]
-    [Permission("system:dict:view")]
+    [Permission("system:dict:select")]
     public async Task<ApiResult<PagedResult<DictDataDto>>> GetItemsPageByType(
         long dictTypeId,
         [FromQuery] DictPageQuery query,
@@ -48,13 +48,13 @@ public sealed class DictsController(IDictService dictService) : ControllerBase
         => ApiResult.Ok(await dictService.GetItemsPageByTypeAsync(dictTypeId, query, ct));
 
     [HttpPost("items")]
-    [Permission("system:dict:add")]
+    [Permission("system:dict:create")]
     [OpLog("新增字典数据", "字典管理")]
     public async Task<ApiResult<DictDataDto>> CreateItem([FromBody] DictDataSaveRequest request, CancellationToken ct)
         => ApiResult.Ok(await dictService.CreateItemAsync(request, ct));
 
     [HttpPut("items/{id:long}")]
-    [Permission("system:dict:edit")]
+    [Permission("system:dict:update")]
     [OpLog("修改字典数据", "字典管理")]
     public async Task<ApiResult<DictDataDto>> UpdateItem(long id, [FromBody] DictDataSaveRequest request, CancellationToken ct)
         => ApiResult.Ok(await dictService.UpdateItemAsync(id, request, ct));

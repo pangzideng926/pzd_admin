@@ -260,7 +260,7 @@ public sealed class LowCodeChangeLogService(
     {
         ArgumentNullException.ThrowIfNull(request);
         var (userId, tenantId) = RequireAuthenticatedContext();
-        await EnsurePermissionAsync(code, "view", userId, tenantId, ct);
+        await EnsurePermissionAsync(code, PermissionActions.Select, userId, tenantId, ct);
 
         var (page, _) = await LoadPublishedSnapshotAsync(code, ct);
         var exists = await RecordExistsWithinScopeAsync(page.Code, recordId, tenantId, userId);
@@ -289,7 +289,7 @@ public sealed class LowCodeChangeLogService(
     {
         ArgumentNullException.ThrowIfNull(request);
         var (userId, tenantId) = RequireAuthenticatedContext();
-        await EnsurePermissionAsync(code, "view", userId, tenantId, ct);
+        await EnsurePermissionAsync(code, PermissionActions.Select, userId, tenantId, ct);
 
         var (page, _) = await LoadPublishedSnapshotAsync(code, ct);
         EnsureTableInitialized();

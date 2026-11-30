@@ -10,7 +10,7 @@ namespace Admin.Server.Features.System.Menus;
 public sealed class MenusController(IMenuService menuService) : ControllerBase
 {
     [HttpGet("tree")]
-    [Permission("system:menu:view")]
+    [Permission("system:menu:select")]
     public async Task<ApiResult<IReadOnlyList<MenuTreeNodeDto>>> GetTree(
         [FromQuery] string? client,
         [FromQuery] bool tenantAvailable = false,
@@ -18,12 +18,12 @@ public sealed class MenusController(IMenuService menuService) : ControllerBase
         => ApiResult.Ok(await menuService.GetTreeAsync(client, tenantAvailable, cancellationToken));
 
     [HttpGet("{id:long}")]
-    [Permission("system:menu:view")]
+    [Permission("system:menu:select")]
     public async Task<ApiResult<MenuTreeNodeDto>> GetById(long id, CancellationToken cancellationToken)
         => ApiResult.Ok(await menuService.GetByIdAsync(id, cancellationToken));
 
     [HttpPost]
-    [Permission("system:menu:add")]
+    [Permission("system:menu:create")]
     [OpLog("新增菜单", "菜单管理")]
     public async Task<ApiResult<MenuTreeNodeDto>> Create(
         [FromBody] MenuSaveRequest request,
@@ -31,7 +31,7 @@ public sealed class MenusController(IMenuService menuService) : ControllerBase
         => ApiResult.Ok(await menuService.CreateAsync(request, cancellationToken));
 
     [HttpPut("{id:long}")]
-    [Permission("system:menu:edit")]
+    [Permission("system:menu:update")]
     [OpLog("修改菜单", "菜单管理")]
     public async Task<ApiResult<MenuTreeNodeDto>> Update(
         long id,

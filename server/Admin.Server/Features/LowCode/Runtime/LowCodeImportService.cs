@@ -729,7 +729,7 @@ public sealed class LowCodeImportService(
             return;
 
         var perms = await permissionProvider.GetPermissionsAsync(userId, tenantId, ct);
-        if (!perms.Contains($"lc:{code}:import") && !perms.Contains($"lc:{code}:add"))
+        if (!perms.Contains($"lc:{code}:{PermissionActions.Import}") && !perms.Contains($"lc:{code}:{PermissionActions.Create}"))
         {
             throw new BizException("没有操作权限", StatusCodes.Status403Forbidden, StatusCodes.Status403Forbidden);
         }

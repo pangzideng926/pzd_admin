@@ -227,6 +227,7 @@ public sealed class CustomActionConfig
     public JsonElement? VisibleWhen { get; set; }
     public string? Handler { get; set; }
     public bool? Multiple { get; set; }
+    public bool Standalone { get; set; }
 }
 
 /// <summary>

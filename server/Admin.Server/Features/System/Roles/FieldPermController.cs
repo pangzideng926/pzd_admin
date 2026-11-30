@@ -13,7 +13,7 @@ namespace Admin.Server.Features.System.Roles;
 public sealed class FieldPermController(IFieldPermService fieldPermService) : ControllerBase
 {
     [HttpGet("{pageId:long}")]
-    [Permission("system:role:view")]
+    [Permission("system:role:select")]
     public async Task<ApiResult<FieldPermPageDto>> GetFieldPerms(
         long roleId,
         long pageId,
@@ -21,7 +21,7 @@ public sealed class FieldPermController(IFieldPermService fieldPermService) : Co
         => ApiResult.Ok(await fieldPermService.GetFieldPermsAsync(roleId, pageId, ct));
 
     [HttpPut("{pageId:long}")]
-    [Permission("system:role:edit")]
+    [Permission("system:role:update")]
     [OpLog("配置字段权限", "角色管理")]
     public async Task<ApiResult> SaveFieldPerms(
         long roleId,

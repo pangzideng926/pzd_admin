@@ -22,7 +22,7 @@ public sealed class LowCodeExtensibilityController(IPageExtensibilityRegistry re
 {
     /// <summary>获取已注册的页面处理器与自定义操作清单。</summary>
     [HttpGet]
-    [Permission("lowcode:page:view")]
+    [Permission("lowcode:page:select")]
     public ApiResult<ExtensibilityCatalogDto> GetCatalog()
         => ApiResult.Ok(new ExtensibilityCatalogDto
         {

@@ -345,15 +345,15 @@ public sealed class PagePublishService(
                 .FirstAsync(ct);
         }
 
+        var selectPermCode = $"lc:{page.Code}:{PermissionActions.Select}";
         var newlyCreatedMenuIds = new List<long>();
         if (menu is null)
         {
-            var viewPermCode = $"lc:{page.Code}:view";
             var permConflict = await db.Queryable<SysMenu>()
-                .AnyAsync(m => !m.IsDeleted && m.PermissionCode == viewPermCode && m.LowCodeFormId != page.Id, ct);
+                .AnyAsync(m => !m.IsDeleted && m.PermissionCode == selectPermCode && m.LowCodeFormId != page.Id, ct);
             if (permConflict)
             {
-                throw new BizException($"菜单权限标识 '{viewPermCode}' 已存在");
+                throw new BizException($"菜单权限标识 '{selectPermCode}' 已存在");
             }
 
             var menuSort = config.Menu?.Sort > 0
@@ -371,7 +371,7 @@ public sealed class PagePublishService(
                 Path = $"/lc/{page.Code}",
                 Component = "lowcode/runtime",
                 Icon = menuIcon,
-                PermissionCode = viewPermCode,
+                PermissionCode = selectPermCode,
                 Sort = menuSort,
                 Visible = true,
                 KeepAlive = false,
@@ -391,6 +391,7 @@ public sealed class PagePublishService(
             menu.Path = $"/lc/{page.Code}";
             menu.Component = "lowcode/runtime";
             menu.Icon = menuIcon;
+            menu.PermissionCode = selectPermCode;
             menu.Client = menuClient;
             if (config.Menu is not null)
             {
@@ -405,6 +406,7 @@ public sealed class PagePublishService(
                     m.Path,
                     m.Component,
                     m.Icon,
+                    m.PermissionCode,
                     m.Sort,
                     m.Client,
                     m.UpdatedAt,
@@ -511,21 +513,30 @@ public sealed class PagePublishService(
             Audit = auditEnabled
         };
 
-        if (builtin.Add) result.Add(("新增", $"lc:{pageCode}:add", sort++));
-        if (builtin.Edit) result.Add(("编辑", $"lc:{pageCode}:edit", sort++));
-        if (builtin.Delete) result.Add(("删除", $"lc:{pageCode}:delete", sort++));
-        if (builtin.Import) result.Add(("导入", $"lc:{pageCode}:import", sort++));
-        if (builtin.Export) result.Add(("导出", $"lc:{pageCode}:export", sort++));
-        if (builtin.Print) result.Add(("打印", $"lc:{pageCode}:print", sort++));
-        if (auditEnabled && builtin.Confirm) result.Add(("确认", $"lc:{pageCode}:confirm", sort++));
-        if (auditEnabled && builtin.Audit) result.Add(("审核", $"lc:{pageCode}:audit", sort++));
-
-        foreach (var custom in config.Actions?.Custom ?? [])
+        if (builtin.Add) result.Add(("新增", $"lc:{pageCode}:{PermissionActions.Create}", sort++));
+        if (builtin.Edit) result.Add(("编辑", $"lc:{pageCode}:{PermissionActions.Update}", sort++));
+        if (builtin.Delete) result.Add(("删除", $"lc:{pageCode}:{PermissionActions.Delete}", sort++));
+        if (builtin.Import) result.Add(("导入", $"lc:{pageCode}:{PermissionActions.Import}", sort++));
+        if (builtin.Export) result.Add(("导出", $"lc:{pageCode}:{PermissionActions.Export}", sort++));
+        if (auditEnabled && (builtin.Confirm || builtin.Audit))
         {
-            if (string.IsNullOrWhiteSpace(custom.Code))
+            result.Add(("审核/确认", $"lc:{pageCode}:{PermissionActions.Audit}", sort++));
+            result.Add(("反审核/取消确认", $"lc:{pageCode}:{PermissionActions.Unaudit}", sort++));
+        }
+
+        var customActions = config.Actions?.Custom ?? [];
+        var hasCustomActions = customActions.Any(c => !string.IsNullOrWhiteSpace(c.Code));
+        if (builtin.Print || hasCustomActions)
+        {
+            result.Add(("更多功能", $"lc:{pageCode}:{PermissionActions.Other}", sort++));
+        }
+
+        foreach (var custom in customActions)
+        {
+            if (string.IsNullOrWhiteSpace(custom.Code) || !custom.Standalone)
                 continue;
 
-            var label = string.IsNullOrWhiteSpace(custom.Label) ? custom.Code : custom.Label.Trim();
+            var label = string.IsNullOrWhiteSpace(custom.Label) ? custom.Code.Trim() : custom.Label.Trim();
             result.Add((label, $"lc:{pageCode}:action:{custom.Code.Trim()}", sort++));
         }
 
