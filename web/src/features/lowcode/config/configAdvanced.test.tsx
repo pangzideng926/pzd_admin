@@ -242,11 +242,11 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
     useAuthStore.getState().clearAuth();
     useAuthStore.setState({
       permissions: [
-        'lowcode:page:view',
-        'lowcode:page:add',
-        'lowcode:page:edit',
+        'lowcode:page:select',
+        'lowcode:page:create',
+        'lowcode:page:update',
         'lowcode:page:delete',
-        'lowcode:page:publish',
+        'lowcode:page:other',
       ],
       user: {
         id: 'u1',
@@ -436,6 +436,31 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
     await user.click(
       await screen.findByText('标记加急 (mark_urgent · 全局)'),
     );
+
+    // 默认未开启独立授权，只读权限预览不生成 action:*；开启独立授权后提示并生成独立权限码
+    const actionCode = (
+      screen.getByLabelText('自定义操作编码') as HTMLInputElement
+    ).value;
+    expect(actionCode).toBeTruthy();
+
+    await user.click(screen.getByRole('tab', { name: '菜单与权限' }));
+    expect(
+      screen.queryByText(`lc:purchase_order:action:${actionCode}`),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /操作 \(1\)/ }));
+    const standaloneSwitch = screen.getByRole('switch', { name: '独立授权' });
+    expect(standaloneSwitch).not.toBeChecked();
+    await user.click(standaloneSwitch);
+    expect(standaloneSwitch).toBeChecked();
+    expect(
+      screen.getByText(new RegExp(`lc:purchase_order:action:${actionCode}`)),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: '菜单与权限' }));
+    expect(
+      screen.getByText(`lc:purchase_order:action:${actionCode}`),
+    ).toBeInTheDocument();
 
     // 切换到无审核模式后，确认/审核开关置灰并显示依赖提示
     await user.click(screen.getByRole('tab', { name: '基本信息' }));

@@ -111,6 +111,7 @@ import {
   formatSummaryValue,
   getDocStatusMeta,
   getHeaderFieldPermission,
+  hasCustomActionPermission,
   isRecordAuditLocked,
   mergeColumnSettings,
   parseSchemeQueryJson,
@@ -1138,13 +1139,13 @@ function LowCodeRuntimeView({
         const evalData = buildEvalData(record);
         const visibleRowActions = rowCustomActions.filter(
           (act) =>
-            canPerm(`lc:${code}:action:${act.code}`) &&
+            hasCustomActionPermission(code, act, canPerm) &&
             (!act.visibleWhen || evaluateCondition(act.visibleWhen, evalData)),
         );
 
         return (
           <div className="flex flex-wrap items-center gap-1">
-            {canPerm(`lc:${code}:edit`) &&
+            {canPerm(`lc:${code}:update`) &&
             config?.actions?.builtin?.edit !== false ? (
               <Button
                 type="button"
@@ -1173,7 +1174,7 @@ function LowCodeRuntimeView({
               </Button>
             ) : null}
 
-            {canPerm(`lc:${code}:print`) &&
+            {canPerm(`lc:${code}:other`) &&
             config?.actions?.builtin?.print !== false ? (
               <Button
                 type="button"
@@ -1358,14 +1359,14 @@ function LowCodeRuntimeView({
               刷新
             </Button>
 
-            {canPerm(`lc:${code}:add`) && config.actions.builtin.add !== false ? (
+            {canPerm(`lc:${code}:create`) && config.actions.builtin.add !== false ? (
               <Button type="button" onClick={handleOpenAdd}>
                 <Plus className="h-4 w-4" />
                 新增
               </Button>
             ) : null}
 
-            {canPerm(`lc:${code}:edit`) && config.actions.builtin.edit !== false ? (
+            {canPerm(`lc:${code}:update`) && config.actions.builtin.edit !== false ? (
               <Button
                 type="button"
                 variant="outline"
@@ -1393,7 +1394,7 @@ function LowCodeRuntimeView({
               </Button>
             ) : null}
 
-            {canPerm(`lc:${code}:print`) &&
+            {canPerm(`lc:${code}:other`) &&
             config.actions.builtin.print !== false ? (
               <PrintDropdownButton
                 code={code}
@@ -1409,11 +1410,19 @@ function LowCodeRuntimeView({
               <AuditStatusDropdownButton
                 selectedRecords={selectedRecords}
                 canConfirm={
-                  canPerm(`lc:${code}:confirm`) &&
+                  canPerm(`lc:${code}:audit`) &&
+                  config.actions.builtin.confirm !== false
+                }
+                canUnconfirm={
+                  canPerm(`lc:${code}:unaudit`) &&
                   config.actions.builtin.confirm !== false
                 }
                 canAudit={
                   canPerm(`lc:${code}:audit`) &&
+                  config.actions.builtin.audit !== false
+                }
+                canUnaudit={
+                  canPerm(`lc:${code}:unaudit`) &&
                   config.actions.builtin.audit !== false
                 }
                 loading={statusMutation.isPending}
@@ -1471,7 +1480,7 @@ function LowCodeRuntimeView({
               </DropdownMenu>
             ) : null}
 
-            {(canPerm(`lc:${code}:import`) || canPerm(`lc:${code}:add`)) &&
+            {(canPerm(`lc:${code}:import`) || canPerm(`lc:${code}:create`)) &&
             config.actions.builtin.import !== false ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

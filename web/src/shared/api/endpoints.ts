@@ -1,5 +1,6 @@
 import type { HttpClient } from './client';
 import type {
+  ActionDictDto,
   ChangePasswordRequest,
   DictDataDto,
   DictDataSaveRequest,
@@ -220,6 +221,14 @@ export function createDictApi(client: HttpClient) {
   };
 }
 
+export function createActionApi(client: HttpClient) {
+  return {
+    list(): Promise<ActionDictDto[]> {
+      return client.get<ActionDictDto[]>('/actions');
+    },
+  };
+}
+
 export function createEndpoints(client: HttpClient) {
   return {
     authApi: createAuthApi(client),
@@ -230,6 +239,7 @@ export function createEndpoints(client: HttpClient) {
     roleApi: createRoleApi(client),
     menuApi: createMenuApi(client),
     dictApi: createDictApi(client),
+    actionApi: createActionApi(client),
   };
 }
 
@@ -241,3 +251,4 @@ export const userApi = createUserApi;
 export const roleApi = createRoleApi;
 export const menuApi = createMenuApi;
 export const dictApi = createDictApi;
+export const actionApi = createActionApi;

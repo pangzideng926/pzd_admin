@@ -885,7 +885,7 @@ export default function UsersPage() {
         const record = row.original;
         return (
           <div className="flex flex-nowrap items-center gap-1 whitespace-nowrap">
-            <Auth code="system:user:edit">
+            <Auth code="system:user:update">
               <Button
                 variant="ghost"
                 size="sm"
@@ -896,7 +896,7 @@ export default function UsersPage() {
                 编辑
               </Button>
             </Auth>
-            <Auth code="system:user:resetPwd">
+            <Auth code="system:user:other">
               <Button
                 variant="ghost"
                 size="sm"
@@ -907,7 +907,7 @@ export default function UsersPage() {
                 重置密码
               </Button>
             </Auth>
-            <Auth code="system:user:edit">
+            <Auth code="system:user:update">
               <Button
                 variant="ghost"
                 size="sm"
@@ -957,7 +957,7 @@ export default function UsersPage() {
         title="用户管理"
         subtitle="按组织机构筛选用户，配置角色、岗位与登录会话控制。"
         actions={
-          <Auth code="system:user:add">
+          <Auth code="system:user:create">
             <Button onClick={openCreateDrawer}>
               <Plus className="h-4 w-4" />
               新建用户

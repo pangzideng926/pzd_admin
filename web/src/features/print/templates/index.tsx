@@ -564,7 +564,7 @@ export default function PrintTemplatesPage() {
           const record = row.original;
           return (
             <div className="flex items-center gap-1">
-              <Auth code="print:template:edit">
+              <Auth code="print:template:update">
                 <Button
                   variant="ghost"
                   size="sm"
@@ -584,7 +584,7 @@ export default function PrintTemplatesPage() {
                 <Eye className="h-3.5 w-3.5" />
                 预览
               </Button>
-              <Auth code="print:template:edit">
+              <Auth code="print:template:update">
                 <Button
                   variant="ghost"
                   size="sm"
@@ -630,7 +630,7 @@ export default function PrintTemplatesPage() {
         subtitle="设计可视化套打模板，绑定低代码表单字段并支持批量预览与 PDF 导出"
         actions={
           <>
-            <Auth code="print:template:add">
+            <Auth code="print:template:create">
               <Button
                 variant="outline"
                 onClick={() => setImportModalOpen(true)}
@@ -639,7 +639,7 @@ export default function PrintTemplatesPage() {
                 导入 JSON
               </Button>
             </Auth>
-            <Auth code="print:template:add">
+            <Auth code="print:template:create">
               <Button onClick={openCreateModal}>
                 <Plus className="h-4 w-4" />
                 新增模板

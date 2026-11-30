@@ -152,7 +152,7 @@ describe('LogsPage', () => {
     const user = userEvent.setup();
 
     useAuthStore.setState({
-      permissions: ['system:log:view', 'system:log:export'],
+      permissions: ['system:log:select', 'system:log:export'],
       user: {
         id: 'u1',
         tenantId: 't1',
@@ -196,7 +196,7 @@ describe('LogsPage', () => {
     const user = userEvent.setup();
 
     useAuthStore.setState({
-      permissions: ['system:log:view'],
+      permissions: ['system:log:select'],
       user: {
         id: 'u1',
         tenantId: 't1',
@@ -257,9 +257,9 @@ describe('LogsPage', () => {
     expect(screen.getByText('已变更')).toBeInTheDocument();
   });
 
-  it('hides clean button for non-superadmin even if system:log:clean permission is present', async () => {
+  it('hides clean button for non-superadmin even if system:log:other permission is present', async () => {
     useAuthStore.setState({
-      permissions: ['system:log:view', 'system:log:export', 'system:log:clean'],
+      permissions: ['system:log:select', 'system:log:export', 'system:log:other'],
       user: {
         id: 'u2',
         tenantId: 't1',
@@ -284,7 +284,7 @@ describe('LogsPage', () => {
     const user = userEvent.setup();
 
     useAuthStore.setState({
-      permissions: ['system:log:view', 'system:log:export', 'system:log:clean'],
+      permissions: ['system:log:select', 'system:log:export', 'system:log:other'],
       user: {
         id: 'u0',
         tenantId: 't1',
@@ -340,7 +340,7 @@ describe('LogsPage', () => {
     const user = userEvent.setup();
 
     useAuthStore.setState({
-      permissions: ['system:log:view', 'system:log:export'],
+      permissions: ['system:log:select', 'system:log:export'],
       user: {
         id: 'u1',
         tenantId: 't1',

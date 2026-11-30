@@ -116,7 +116,7 @@ describe('LowCodeDataSourcesPage', () => {
 
   it('非超级管理员进入时显示只读提示并隐藏新增、编辑、删除与试运行操作', async () => {
     useAuthStore.setState({
-      permissions: ['lowcode:datasource:view'],
+      permissions: ['lowcode:datasource:select'],
       user: {
         id: 'u2',
         tenantId: 't1',

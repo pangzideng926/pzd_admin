@@ -146,7 +146,7 @@ describe('UsersPage', () => {
 
   it('hides user action buttons when permission codes are missing', async () => {
     useAuthStore.setState({
-      permissions: ['system:user:view'],
+      permissions: ['system:user:select'],
       user: {
         id: 'u-1',
         tenantId: 't-1',
@@ -173,10 +173,10 @@ describe('UsersPage', () => {
 
     useAuthStore.setState({
       permissions: [
-        'system:user:view',
-        'system:user:add',
-        'system:user:edit',
-        'system:user:resetPwd',
+        'system:user:select',
+        'system:user:create',
+        'system:user:update',
+        'system:user:other',
         'system:user:delete',
       ],
       user: {

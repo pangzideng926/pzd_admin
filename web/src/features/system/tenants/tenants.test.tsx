@@ -126,7 +126,7 @@ describe('TenantsPage', () => {
 
   it('hides create/edit/menu/delete buttons when permission codes are absent', async () => {
     useAuthStore.setState({
-      permissions: ['system:tenant:view'],
+      permissions: ['system:tenant:select'],
       user: {
         id: 'u1',
         tenantId: 't1',
@@ -152,11 +152,11 @@ describe('TenantsPage', () => {
 
     useAuthStore.setState({
       permissions: [
-        'system:tenant:view',
-        'system:tenant:add',
-        'system:tenant:edit',
+        'system:tenant:select',
+        'system:tenant:create',
+        'system:tenant:update',
         'system:tenant:delete',
-        'system:tenant:menu',
+        'system:tenant:other',
       ],
       user: {
         id: 'u0',

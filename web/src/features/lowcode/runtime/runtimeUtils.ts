@@ -3,6 +3,7 @@ import { ApiClientError } from '@/shared/api/client';
 import type { ValidationErrorItem } from '@/shared/api/types';
 import {
   applyComputeRules,
+  type CustomAction,
   type DataSourceRef,
   type Field,
   type FieldPermissionMode,
@@ -769,4 +770,19 @@ export function mergeColumnSettings(
   }
 
   return result;
+}
+
+/** 自定义操作权限判定：普通自定义操作校验 other，独立权限额外校验 action:{code} */
+export function hasCustomActionPermission(
+  pageCode: string,
+  action: CustomAction,
+  canPerm: (perm: string) => boolean,
+): boolean {
+  if (!canPerm(`lc:${pageCode}:other`)) {
+    return false;
+  }
+  if (action.standalone) {
+    return canPerm(`lc:${pageCode}:action:${action.code}`);
+  }
+  return true;
 }

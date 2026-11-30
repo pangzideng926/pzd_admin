@@ -491,7 +491,7 @@ export default function OrgsPage() {
         const record = row.original;
         return (
           <div className="flex flex-wrap items-center gap-1">
-            <Auth code="system:org:add">
+            <Auth code="system:org:create">
               <Button
                 variant="ghost"
                 size="sm"
@@ -502,7 +502,7 @@ export default function OrgsPage() {
                 新增下级
               </Button>
             </Auth>
-            <Auth code="system:org:edit">
+            <Auth code="system:org:update">
               <Button
                 variant="ghost"
                 size="sm"
@@ -545,7 +545,7 @@ export default function OrgsPage() {
         title="机构管理"
         subtitle="维护公司与部门组织架构树，支持多级展开与节点编排。"
         actions={
-          <Auth code="system:org:add">
+          <Auth code="system:org:create">
             <Button onClick={() => openCreateModal()}>
               <Plus className="h-4 w-4" />
               新建机构

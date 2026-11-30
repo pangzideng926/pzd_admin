@@ -293,6 +293,7 @@ export interface CustomAction {
   visibleWhen?: JsonLogic;
   handler?: string;
   multiple?: boolean;
+  standalone?: boolean;
 }
 
 /** 页面操作集合配置 */

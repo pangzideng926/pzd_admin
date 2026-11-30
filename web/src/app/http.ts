@@ -45,4 +45,5 @@ export const {
   roleApi,
   menuApi,
   dictApi,
+  actionApi,
 } = createEndpoints(http);

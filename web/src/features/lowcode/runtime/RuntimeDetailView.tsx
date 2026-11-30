@@ -423,8 +423,10 @@ export function RuntimeDetailView({
     config.actions?.builtin?.delete !== false;
   const canPrintRecord =
     !isNew &&
-    canPerm(`lc:${code}:print`) &&
+    canPerm(`lc:${code}:other`) &&
     config.actions?.builtin?.print !== false;
+  const canAudit = canPerm(`lc:${code}:audit`);
+  const canUnaudit = canPerm(`lc:${code}:unaudit`);
 
   const currentRecordForMenus: RuntimeRecord[] = useMemo(() => {
     if (isNew || !recordId) return [];
@@ -507,14 +509,10 @@ export function RuntimeDetailView({
       {!isNew && isAuditEnabled ? (
         <AuditStatusDropdownButton
           selectedRecords={currentRecordForMenus}
-          canConfirm={
-            canPerm(`lc:${code}:confirm`) &&
-            config.actions?.builtin?.confirm !== false
-          }
-          canAudit={
-            canPerm(`lc:${code}:audit`) &&
-            config.actions?.builtin?.audit !== false
-          }
+          canConfirm={canAudit && config.actions?.builtin?.confirm !== false}
+          canUnconfirm={canUnaudit && config.actions?.builtin?.confirm !== false}
+          canAudit={canAudit && config.actions?.builtin?.audit !== false}
+          canUnaudit={canUnaudit && config.actions?.builtin?.audit !== false}
           loading={statusMutation.isPending}
           size="sm"
           onChangeStatus={(ids, to) =>

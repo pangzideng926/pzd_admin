@@ -234,11 +234,11 @@ describe('LowCodeConfigPage', () => {
     useAuthStore.getState().clearAuth();
     useAuthStore.setState({
       permissions: [
-        'lowcode:page:view',
-        'lowcode:page:add',
-        'lowcode:page:edit',
+        'lowcode:page:select',
+        'lowcode:page:create',
+        'lowcode:page:update',
         'lowcode:page:delete',
-        'lowcode:page:publish',
+        'lowcode:page:other',
       ],
       user: {
         id: 'u1',
@@ -327,10 +327,17 @@ describe('LowCodeConfigPage', () => {
     await user.click(screen.getByRole('tab', { name: '列表' }));
     expect(screen.getByLabelText('汇总方式')).toBeInTheDocument();
 
-    // 切换到菜单与权限 Tab，检查只读权限码生成
+    // 切换到菜单与权限 Tab，检查只读权限码生成（9 动作）
     await user.click(screen.getByRole('tab', { name: '菜单与权限' }));
-    expect(screen.getByText('lc:xsck:view')).toBeInTheDocument();
-    expect(screen.getByText('lc:xsck:add')).toBeInTheDocument();
+    expect(screen.getByText('lc:xsck:select')).toBeInTheDocument();
+    expect(screen.getByText('lc:xsck:create')).toBeInTheDocument();
+    expect(screen.getByText('lc:xsck:update')).toBeInTheDocument();
+    expect(screen.getByText('lc:xsck:delete')).toBeInTheDocument();
+    expect(screen.getByText('lc:xsck:import')).toBeInTheDocument();
+    expect(screen.getByText('lc:xsck:export')).toBeInTheDocument();
+    expect(screen.getByText('lc:xsck:audit')).toBeInTheDocument();
+    expect(screen.getByText('lc:xsck:unaudit')).toBeInTheDocument();
+    expect(screen.getByText('lc:xsck:other')).toBeInTheDocument();
 
     // 校验已实现的操作与规则 Tab
     await user.click(screen.getByRole('tab', { name: /操作 \(0\)/ }));
@@ -400,7 +407,7 @@ describe('LowCodeConfigPage', () => {
         isTenantAdmin: true,
       },
       menus: [],
-      permissions: ['lowcode:page:view', 'lc:purchase_order:view'],
+      permissions: ['lowcode:page:select', 'lc:purchase_order:select'],
     });
 
     await user.click(screen.getByRole('button', { name: /^发布$/ }));
@@ -435,6 +442,6 @@ describe('LowCodeConfigPage', () => {
     await waitFor(() => {
       expect(mocks.authMe).toHaveBeenCalledTimes(1);
     });
-    expect(useAuthStore.getState().permissions).toContain('lc:purchase_order:view');
+    expect(useAuthStore.getState().permissions).toContain('lc:purchase_order:select');
   });
 });

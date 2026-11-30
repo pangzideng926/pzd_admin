@@ -319,6 +319,11 @@ export function ActionsTab({ config, onChange }: ActionsTabProps) {
                         <span className="truncate text-xs font-medium text-foreground">
                           {item.act.label || '未命名操作'}
                         </span>
+                        {item.act.standalone ? (
+                          <Badge variant="info" className="px-1 py-0 text-[10px]">
+                            独立权限
+                          </Badge>
+                        ) : null}
                         {item.act.handler ? (
                           <Badge variant="outline" className="px-1 py-0 font-mono text-[10px]">
                             {item.act.handler}
@@ -490,6 +495,31 @@ export function ActionsTab({ config, onChange }: ActionsTabProps) {
                       handleUpdateCustomAction(selectedActionIdx, {
                         ...activeAction,
                         confirmText: e.target.value || undefined,
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5 rounded-lg border border-border bg-muted/20 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <span className="text-xs font-medium text-foreground">
+                      独立授权 (standalone)
+                    </span>
+                    <p className="text-[11px] text-muted-foreground">
+                      {activeAction.standalone
+                        ? `开启后将额外生成独立权限码 lc:${config.basic.code?.trim() || '{code}'}:action:${activeAction.code?.trim() || '{actionCode}'}，需同时拥有“更多功能 (other)”与该独立权限码方可执行`
+                        : '关闭时仅受页面“更多功能 (other)”总开关控制，不单独生成独立权限列'}
+                    </p>
+                  </div>
+                  <Switch
+                    aria-label="独立授权"
+                    checked={Boolean(activeAction.standalone)}
+                    onCheckedChange={(standalone) =>
+                      handleUpdateCustomAction(selectedActionIdx, {
+                        ...activeAction,
+                        standalone,
                       })
                     }
                   />

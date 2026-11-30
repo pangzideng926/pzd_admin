@@ -60,9 +60,9 @@ describe('Role Field Permissions', () => {
     useAuthStore.getState().clearAuth();
     useAuthStore.setState({
       permissions: [
-        'system:role:list',
-        'system:role:add',
-        'system:role:edit',
+        'system:role:select',
+        'system:role:create',
+        'system:role:update',
         'system:role:delete',
       ],
       user: {
@@ -160,9 +160,9 @@ describe('Role Field Permissions', () => {
     mocks.httpPut.mockResolvedValue(undefined);
   });
 
-  it('hides 字段权限 button when system:role:edit permission is missing', async () => {
+  it('hides 字段权限 button when system:role:update permission is missing', async () => {
     useAuthStore.setState({
-      permissions: ['system:role:list'],
+      permissions: ['system:role:select'],
       user: {
         id: '2',
         tenantId: '10',

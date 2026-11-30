@@ -44,9 +44,9 @@ describe('MenusPage', () => {
     useAuthStore.getState().clearAuth();
     useAuthStore.setState({
       permissions: [
-        'system:menu:list',
-        'system:menu:add',
-        'system:menu:edit',
+        'system:menu:select',
+        'system:menu:create',
+        'system:menu:update',
         'system:menu:delete',
       ],
       user: {
@@ -90,7 +90,7 @@ describe('MenusPage', () => {
       parentId: 'm2',
       type: MenuType.Button,
       title: '新增菜单按钮',
-      permissionCode: 'system:menu:add',
+      permissionCode: 'system:menu:create',
       sort: 1,
       visible: false,
       client: MenuClient.Web,
@@ -120,7 +120,7 @@ describe('MenusPage', () => {
     expect(mocks.menuCreate).not.toHaveBeenCalled();
 
     // Fill permissionCode and submit again
-    await user.type(within(modal).getByLabelText('权限码'), 'system:menu:add');
+    await user.type(within(modal).getByLabelText('权限码'), 'system:menu:create');
     await user.click(within(modal).getByRole('button', { name: /保\s*存/ }));
 
     await waitFor(() => {
@@ -130,7 +130,7 @@ describe('MenusPage', () => {
     expect(mocks.menuCreate.mock.calls[0][0]).toMatchObject({
       type: MenuType.Button,
       title: '新增按钮',
-      permissionCode: 'system:menu:add',
+      permissionCode: 'system:menu:create',
     });
   });
 

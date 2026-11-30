@@ -31,6 +31,7 @@ import {
 } from '@/shared/lowcode';
 import type { RuntimeRecord } from '../api';
 import { runtimeStep2Api } from './runtimeApi';
+import { hasCustomActionPermission } from './runtimeUtils';
 import {
   useRuntimePrintTemplates,
   type ResolvedPrintOption,
@@ -159,6 +160,8 @@ export interface AuditStatusDropdownButtonProps {
   selectedRecords: RuntimeRecord[];
   canConfirm: boolean;
   canAudit: boolean;
+  canUnaudit?: boolean;
+  canUnconfirm?: boolean;
   loading?: boolean;
   size?: 'sm' | 'default';
   onChangeStatus: (ids: string[], to: number) => Promise<void>;
@@ -169,11 +172,18 @@ export function AuditStatusDropdownButton({
   selectedRecords,
   canConfirm,
   canAudit,
+  canUnaudit = false,
+  canUnconfirm,
   loading = false,
   size = 'default',
   onChangeStatus,
 }: AuditStatusDropdownButtonProps) {
-  if (!canConfirm && !canAudit) {
+  const showConfirm = canConfirm;
+  const showUnconfirm = canUnconfirm ?? canUnaudit;
+  const showAudit = canAudit;
+  const showUnaudit = canUnaudit;
+
+  if (!showConfirm && !showUnconfirm && !showAudit && !showUnaudit) {
     return null;
   }
 
@@ -207,41 +217,41 @@ export function AuditStatusDropdownButton({
       <DropdownMenuContent align="end" className="w-44">
         <DropdownMenuLabel>单据状态流转</DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {canConfirm ? (
-          <>
-            <DropdownMenuItem
-              disabled={!allPending || loading}
-              onSelect={() => void onChangeStatus(ids, 1)}
-            >
-              <CheckCircle2 className="h-3.5 w-3.5 text-sky-600" />
-              确认
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={!allConfirmed || loading}
-              onSelect={() => void onChangeStatus(ids, 0)}
-            >
-              <Undo2 className="h-3.5 w-3.5 text-amber-600" />
-              取消确认
-            </DropdownMenuItem>
-          </>
+        {showConfirm ? (
+          <DropdownMenuItem
+            disabled={!allPending || loading}
+            onSelect={() => void onChangeStatus(ids, 1)}
+          >
+            <CheckCircle2 className="h-3.5 w-3.5 text-sky-600" />
+            确认
+          </DropdownMenuItem>
         ) : null}
-        {canAudit ? (
-          <>
-            <DropdownMenuItem
-              disabled={!allConfirmed || loading}
-              onSelect={() => void onChangeStatus(ids, 2)}
-            >
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-              审核
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={!allAudited || loading}
-              onSelect={() => void onChangeStatus(ids, 1)}
-            >
-              <Undo2 className="h-3.5 w-3.5 text-amber-600" />
-              反审核
-            </DropdownMenuItem>
-          </>
+        {showUnconfirm ? (
+          <DropdownMenuItem
+            disabled={!allConfirmed || loading}
+            onSelect={() => void onChangeStatus(ids, 0)}
+          >
+            <Undo2 className="h-3.5 w-3.5 text-amber-600" />
+            取消确认
+          </DropdownMenuItem>
+        ) : null}
+        {showAudit ? (
+          <DropdownMenuItem
+            disabled={!allConfirmed || loading}
+            onSelect={() => void onChangeStatus(ids, 2)}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+            审核
+          </DropdownMenuItem>
+        ) : null}
+        {showUnaudit ? (
+          <DropdownMenuItem
+            disabled={!allAudited || loading}
+            onSelect={() => void onChangeStatus(ids, 1)}
+          >
+            <Undo2 className="h-3.5 w-3.5 text-amber-600" />
+            反审核
+          </DropdownMenuItem>
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -271,7 +281,7 @@ export function CustomActionsDropdownButton({
   const [pendingAction, setPendingAction] = useState<CustomAction | null>(null);
 
   const visibleActions = actions.filter((action) => {
-    if (!canPerm(`lc:${code}:action:${action.code}`)) {
+    if (!hasCustomActionPermission(code, action, canPerm)) {
       return false;
     }
     if (!action.visibleWhen) {

@@ -15,7 +15,7 @@ describe('Auth component and useAuth hook', () => {
 
   it('renders children when user has required permission and fallback otherwise', () => {
     useAuthStore.setState({
-      permissions: ['system:user:list', 'system:user:add'],
+      permissions: ['system:user:select', 'system:user:create'],
       user: {
         id: '1',
         tenantId: '10',
@@ -29,13 +29,13 @@ describe('Auth component and useAuth hook', () => {
 
     render(
       <div>
-        <Auth code="system:user:add">
+        <Auth code="system:user:create">
           <button type="button">新增用户</button>
         </Auth>
         <Auth code="system:user:delete" fallback={<span>无删除权限</span>}>
           <button type="button">删除用户</button>
         </Auth>
-        <Auth code="system:role:add">
+        <Auth code="system:role:create">
           <button type="button">隐藏按钮</button>
         </Auth>
       </div>,
@@ -49,19 +49,19 @@ describe('Auth component and useAuth hook', () => {
 
   it('supports multiple codes with any/all modes and super admin bypass', () => {
     useAuthStore.setState({
-      permissions: ['system:user:list'],
+      permissions: ['system:user:select'],
       user: null,
     });
 
     const { rerender } = render(
       <div>
-        <Auth codes={['system:user:list', 'system:user:edit']} mode="any">
+        <Auth codes={['system:user:select', 'system:user:update']} mode="any">
           <span>任意命中</span>
         </Auth>
-        <Auth codes={['system:user:list', 'system:user:edit']} mode="all">
+        <Auth codes={['system:user:select', 'system:user:update']} mode="all">
           <span>全部命中</span>
         </Auth>
-        <HookProbe targetCode="system:user:edit" />
+        <HookProbe targetCode="system:user:update" />
       </div>,
     );
 
@@ -86,10 +86,10 @@ describe('Auth component and useAuth hook', () => {
 
     rerender(
       <div>
-        <Auth codes={['system:user:list', 'system:user:edit']} mode="all">
+        <Auth codes={['system:user:select', 'system:user:update']} mode="all">
           <span>全部命中</span>
         </Auth>
-        <HookProbe targetCode="system:user:edit" />
+        <HookProbe targetCode="system:user:update" />
       </div>,
     );
 

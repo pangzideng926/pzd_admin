@@ -80,7 +80,7 @@ describe('PostsPage', () => {
     const user = userEvent.setup();
 
     useAuthStore.setState({
-      permissions: ['system:post:view', 'system:post:add'],
+      permissions: ['system:post:select', 'system:post:create'],
       user: {
         id: 'u1',
         tenantId: 't1',
@@ -120,8 +120,8 @@ describe('PostsPage', () => {
 
     useAuthStore.setState({
       permissions: [
-        'system:post:view',
-        'system:post:edit',
+        'system:post:select',
+        'system:post:update',
         'system:post:delete',
       ],
       user: {
