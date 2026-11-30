@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { App as AntdApp, ConfigProvider } from 'antd';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Toaster } from 'sonner';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/app/stores/authStore';
 import { DataScopeType, MenuClient, MenuType } from '@/shared/api/types';
 import RolesPage from './index';
@@ -37,30 +37,6 @@ vi.mock('@/app/http', () => ({
   },
 }));
 
-beforeAll(() => {
-  Object.defineProperty(window, 'matchMedia', {
-    writable: true,
-    value: vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  });
-
-  if (!globalThis.ResizeObserver) {
-    globalThis.ResizeObserver = class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
-});
-
 function renderRolesPage() {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -70,11 +46,8 @@ function renderRolesPage() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ConfigProvider>
-        <AntdApp>
-          <RolesPage />
-        </AntdApp>
-      </ConfigProvider>
+      <RolesPage />
+      <Toaster />
     </QueryClientProvider>,
   );
 }
@@ -84,7 +57,12 @@ describe('RolesPage', () => {
     vi.clearAllMocks();
     useAuthStore.getState().clearAuth();
     useAuthStore.setState({
-      permissions: ['system:role:list', 'system:role:add', 'system:role:edit', 'system:role:delete'],
+      permissions: [
+        'system:role:list',
+        'system:role:add',
+        'system:role:edit',
+        'system:role:delete',
+      ],
       user: {
         id: '1',
         tenantId: '10',
@@ -176,6 +154,7 @@ describe('RolesPage', () => {
       sort: 2,
       status: 1,
     });
+    mocks.roleRemove.mockResolvedValue(undefined);
   });
 
   it('shows custom org tree only when dataScope is Custom (5) and submits menuIds + orgIds', async () => {
@@ -202,26 +181,18 @@ describe('RolesPage', () => {
 
     // Switch dataScope to Custom (5)
     const dataScopeSelect = within(drawer).getByLabelText('数据范围');
-    fireEvent.mouseDown(dataScopeSelect);
-    const customOption = await screen.findByText('自定义');
+    await user.click(dataScopeSelect);
+    const customOption = await screen.findByRole('option', { name: '自定义' });
     await user.click(customOption);
 
     expect(await within(drawer).findByText('自定义机构权限')).toBeInTheDocument();
     expect(await within(drawer).findByText('研发部')).toBeInTheDocument();
 
     // Check org node "研发部"
-    const orgNodeTitle = within(drawer).getByText('研发部');
-    const orgTreeNode = orgNodeTitle.closest('.ant-tree-treenode');
-    const orgCheckbox = orgTreeNode?.querySelector('.ant-tree-checkbox');
-    expect(orgCheckbox).toBeTruthy();
-    await user.click(orgCheckbox!);
+    await user.click(within(drawer).getByRole('checkbox', { name: '研发部' }));
 
     // Check menu button node "新增角色权限" (half-checked ancestors should also be included)
-    const menuNodeTitle = within(drawer).getByText('新增角色权限');
-    const menuTreeNode = menuNodeTitle.closest('.ant-tree-treenode');
-    const menuCheckbox = menuTreeNode?.querySelector('.ant-tree-checkbox');
-    expect(menuCheckbox).toBeTruthy();
-    await user.click(menuCheckbox!);
+    await user.click(within(drawer).getByRole('checkbox', { name: '新增角色权限' }));
 
     await user.click(within(drawer).getByRole('button', { name: /保\s*存/ }));
 
@@ -237,6 +208,25 @@ describe('RolesPage', () => {
     expect(submitted.menuIds).toEqual(
       expect.arrayContaining(['m-role-add', 'm-role', 'm-dir']),
     );
+  });
+
+  it('confirms deletion via ConfirmDialog before calling roleApi.remove', async () => {
+    const user = userEvent.setup();
+    renderRolesPage();
+
+    expect(await screen.findByText('普通员工')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /删\s*除/ }));
+
+    const confirmDialog = await screen.findByRole('alertdialog');
+    expect(
+      within(confirmDialog).getByText('确认删除角色“普通员工”吗？'),
+    ).toBeInTheDocument();
+    expect(mocks.roleRemove).not.toHaveBeenCalled();
+
+    await user.click(within(confirmDialog).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(mocks.roleRemove).toHaveBeenCalledWith('r1');
+    });
   });
 
   it('hides action buttons when permissions are missing', async () => {

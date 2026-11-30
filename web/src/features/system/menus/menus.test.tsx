@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { App as AntdApp, ConfigProvider } from 'antd';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Toaster } from 'sonner';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthStore } from '@/app/stores/authStore';
 import { MenuClient, MenuType } from '@/shared/api/types';
 import MenusPage from './index';
@@ -23,30 +23,6 @@ vi.mock('@/app/http', () => ({
   },
 }));
 
-beforeAll(() => {
-  Object.defineProperty(window, 'matchMedia', {
-    writable: true,
-    value: vi.fn().mockImplementation((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  });
-
-  if (!globalThis.ResizeObserver) {
-    globalThis.ResizeObserver = class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
-});
-
 function renderMenusPage() {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -56,11 +32,8 @@ function renderMenusPage() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ConfigProvider>
-        <AntdApp>
-          <MenusPage />
-        </AntdApp>
-      </ConfigProvider>
+      <MenusPage />
+      <Toaster />
     </QueryClientProvider>,
   );
 }
@@ -70,7 +43,12 @@ describe('MenusPage', () => {
     vi.clearAllMocks();
     useAuthStore.getState().clearAuth();
     useAuthStore.setState({
-      permissions: ['system:menu:list', 'system:menu:add', 'system:menu:edit', 'system:menu:delete'],
+      permissions: [
+        'system:menu:list',
+        'system:menu:add',
+        'system:menu:edit',
+        'system:menu:delete',
+      ],
       user: {
         id: '1',
         tenantId: '10',
@@ -117,6 +95,7 @@ describe('MenusPage', () => {
       visible: false,
       client: MenuClient.Web,
     });
+    mocks.menuRemove.mockResolvedValue(undefined);
   });
 
   it('enforces permissionCode required when type is Button (3) and allows submit when provided', async () => {
@@ -135,7 +114,9 @@ describe('MenusPage', () => {
     // Try submitting without permissionCode
     await user.click(within(modal).getByRole('button', { name: /保\s*存/ }));
 
-    expect(await within(modal).findByText('按钮类型必须填写权限码')).toBeInTheDocument();
+    expect(
+      await within(modal).findByText('按钮类型必须填写权限码'),
+    ).toBeInTheDocument();
     expect(mocks.menuCreate).not.toHaveBeenCalled();
 
     // Fill permissionCode and submit again
@@ -159,10 +140,37 @@ describe('MenusPage', () => {
 
     expect(await screen.findByText('系统管理')).toBeInTheDocument();
 
-    await user.click(screen.getByText('Mobile'));
+    await user.click(screen.getByRole('tab', { name: 'Mobile' }));
 
     await waitFor(() => {
       expect(mocks.menuTree).toHaveBeenCalledWith({ client: 'mobile' });
+    });
+  });
+
+  it('supports 新增下级 and ConfirmDialog deletion', async () => {
+    const user = userEvent.setup();
+    renderMenusPage();
+
+    expect(await screen.findByText('/system/menus')).toBeInTheDocument();
+
+    const addChildButtons = screen.getAllByRole('button', { name: /新增下级/ });
+    await user.click(addChildButtons[1]!);
+
+    const modal = await screen.findByRole('dialog');
+    expect(within(modal).getByLabelText('菜单标题')).toHaveValue('');
+    await user.click(within(modal).getByRole('button', { name: '取消' }));
+
+    const deleteButtons = screen.getAllByRole('button', { name: /删\s*除/ });
+    await user.click(deleteButtons[1]!);
+
+    const confirmDialog = await screen.findByRole('alertdialog');
+    expect(
+      within(confirmDialog).getByText('确认删除“菜单管理”吗？'),
+    ).toBeInTheDocument();
+    await user.click(within(confirmDialog).getByRole('button', { name: '确认删除' }));
+
+    await waitFor(() => {
+      expect(mocks.menuRemove).toHaveBeenCalledWith('m2');
     });
   });
 });
