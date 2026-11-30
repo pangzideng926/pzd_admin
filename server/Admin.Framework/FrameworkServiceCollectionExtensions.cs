@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Admin.Framework.Auth;
 using Admin.Framework.DataScope;
+using Admin.Framework.Logging;
 using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
@@ -38,6 +39,11 @@ public static class FrameworkServiceCollectionExtensions
         services.TryAddScoped<ITokenValidator, DefaultTokenValidator>();
         services.TryAddScoped<IPermissionProvider, EmptyPermissionProvider>();
         services.TryAddScoped<IDataScopeProvider, DefaultDataScopeProvider>();
+
+        services.AddSingleton<ChannelBackgroundLogQueue>();
+        services.AddSingleton<IBackgroundLogQueue>(sp => sp.GetRequiredService<ChannelBackgroundLogQueue>());
+        services.TryAddScoped<IBackgroundLogWriter, NullBackgroundLogWriter>();
+        services.AddHostedService<LogQueueHostedService>();
 
         services.AddAdminSqlSugar();
 
@@ -103,6 +109,7 @@ public static class FrameworkServiceCollectionExtensions
         {
             options.Filters.Add<PermissionAuthorizationFilter>();
             options.Filters.Add<FluentValidationFilter>();
+            options.Filters.Add<OpLogActionFilter>();
         })
         .AddJsonOptions(options =>
         {

@@ -59,7 +59,7 @@ public sealed class DictService(ISqlSugarClient db, ICurrentUser currentUser) : 
             Remark = request.Remark
         };
 
-        await db.Insertable(entity).ExecuteCommandAsync(ct);
+        await db.Insertable(entity).EnableDiffLogEvent().ExecuteCommandAsync(ct);
         return MapTypeDto(entity);
     }
 
@@ -83,7 +83,7 @@ public sealed class DictService(ISqlSugarClient db, ICurrentUser currentUser) : 
         entity.Status = request.Status;
         entity.Remark = request.Remark;
 
-        await db.Updateable(entity).ExecuteCommandAsync(ct);
+        await db.Updateable(entity).EnableDiffLogEvent().ExecuteCommandAsync(ct);
         return MapTypeDto(entity);
     }
 
@@ -179,7 +179,7 @@ public sealed class DictService(ISqlSugarClient db, ICurrentUser currentUser) : 
             Remark = request.Remark
         };
 
-        await db.Insertable(entity).ExecuteCommandAsync(ct);
+        await db.Insertable(entity).EnableDiffLogEvent().ExecuteCommandAsync(ct);
         return MapDataDto(entity, dictType.Code);
     }
 
@@ -211,7 +211,7 @@ public sealed class DictService(ISqlSugarClient db, ICurrentUser currentUser) : 
         entity.Status = request.Status;
         entity.Remark = request.Remark;
 
-        await db.Updateable(entity).ExecuteCommandAsync(ct);
+        await db.Updateable(entity).EnableDiffLogEvent().ExecuteCommandAsync(ct);
         return MapDataDto(entity, dictType.Code);
     }
 

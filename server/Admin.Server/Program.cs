@@ -3,6 +3,7 @@ using Admin.Framework.Logging;
 using Admin.Framework.Web;
 using Admin.Server.Features.System;
 using Admin.Server.Features.System.Auth;
+using Admin.Server.Features.System.Logs;
 using Admin.Server.Persistence;
 using SqlSugar;
 
@@ -12,6 +13,7 @@ builder.AddAdminSerilog();
 builder.Services.AddAdminFramework(builder.Configuration, typeof(Program).Assembly);
 builder.Services.AddAuthTenantServices();
 builder.Services.AddOrgIamServices();
+builder.Services.AddLogsServices();
 
 var app = builder.Build();
 

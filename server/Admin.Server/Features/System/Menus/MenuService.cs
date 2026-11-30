@@ -120,7 +120,7 @@ public sealed class MenuService(
             Client = client
         };
 
-        await db.Insertable(entity).ExecuteCommandAsync(cancellationToken);
+        await db.Insertable(entity).EnableDiffLogEvent().ExecuteCommandAsync(cancellationToken);
         PermissionCacheKeys.BumpGlobalVersion(cache);
 
         return MenuTreeBuilder.ToDto(entity);
@@ -202,6 +202,7 @@ public sealed class MenuService(
                 m.UpdatedAt,
                 m.UpdatedBy
             })
+            .EnableDiffLogEvent()
             .ExecuteCommandAsync(cancellationToken);
 
         PermissionCacheKeys.BumpGlobalVersion(cache);

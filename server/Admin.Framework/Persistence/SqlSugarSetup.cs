@@ -1,6 +1,7 @@
 using System.Reflection;
 using Admin.Framework.Auth;
 using Admin.Framework.DataScope;
+using Admin.Framework.Logging;
 using Admin.Framework.Tenancy;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -22,6 +23,7 @@ public static class SqlSugarSetup
             var currentUser = sp.GetRequiredService<ICurrentUser>();
             var currentTenant = sp.GetRequiredService<ICurrentTenant>();
             var dataScopeContext = sp.GetRequiredService<IDataScopeContext>();
+            var logQueue = sp.GetService<IBackgroundLogQueue>();
             var env = sp.GetService<IHostEnvironment>();
             var logger = sp.GetService<ILoggerFactory>()?.CreateLogger("Admin.SqlSugar");
 
@@ -56,6 +58,7 @@ public static class SqlSugarSetup
 
             ConfigureAuditAop(db, currentUser, currentTenant);
             ConfigureQueryFilters(db, filterBridge);
+            ConfigureDiffLogAop(db, logQueue, currentUser, currentTenant, logger);
 
             if (dbOptions.EnableSqlLog || (env?.IsDevelopment() ?? false))
             {
@@ -148,6 +151,151 @@ public static class SqlSugarSetup
             bridge.IsDataScopeBypassedOrAll
             || (bridge.HasAllowedOrgs && bridge.AllowedOrgIds.Contains(it.OrgId))
             || (bridge.IncludeSelf && bridge.HasCurrentUserId && it.CreatedBy == bridge.CurrentUserIdValue));
+    }
+
+    private static void ConfigureDiffLogAop(
+        SqlSugarClient db,
+        IBackgroundLogQueue? logQueue,
+        ICurrentUser currentUser,
+        ICurrentTenant currentTenant,
+        ILogger? logger)
+    {
+        if (logQueue is null)
+            return;
+
+        db.Aop.OnDiffLogEvent = diff =>
+        {
+            try
+            {
+                EmitDiffLogs(diff, logQueue, currentUser, currentTenant);
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "Failed to enqueue SqlSugar diff log");
+            }
+        };
+    }
+
+    private static void EmitDiffLogs(
+        DiffLogModel diff,
+        IBackgroundLogQueue logQueue,
+        ICurrentUser currentUser,
+        ICurrentTenant currentTenant)
+    {
+        var beforeRows = diff.BeforeData ?? [];
+        var afterRows = diff.AfterData ?? [];
+        var tableName = afterRows.FirstOrDefault()?.TableName ?? beforeRows.FirstOrDefault()?.TableName;
+
+        if (string.IsNullOrWhiteSpace(tableName))
+            return;
+
+        if (tableName.StartsWith("sys_log_", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(tableName, "sys_refresh_token", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var diffType = diff.DiffType switch
+        {
+            DiffType.insert => "Insert",
+            DiffType.update => "Update",
+            DiffType.delete => "Delete",
+            _ => diff.DiffType.ToString()
+        };
+
+        var count = Math.Max(beforeRows.Count, afterRows.Count);
+        if (count == 0)
+            return;
+
+        // Index beforeRows by PK when updating multiple rows in one command
+        Dictionary<string, DiffLogTableInfo>? beforeByPk = null;
+        if (diff.DiffType == DiffType.update && beforeRows.Count > 1 && afterRows.Count > 1)
+        {
+            beforeByPk = new Dictionary<string, DiffLogTableInfo>(StringComparer.Ordinal);
+            foreach (var row in beforeRows)
+            {
+                var pk = ExtractPrimaryKey(row);
+                if (!string.IsNullOrEmpty(pk))
+                    beforeByPk.TryAdd(pk, row);
+            }
+        }
+
+        var operatorId = currentUser.UserId;
+        var operatorAccount = currentUser.Account;
+        var fallbackTenantId = currentTenant.TenantId ?? currentUser.TenantId;
+        var now = DateTime.UtcNow;
+
+        for (var i = 0; i < count; i++)
+        {
+            var afterRow = i < afterRows.Count ? afterRows[i] : null;
+            var pk = ExtractPrimaryKey(afterRow);
+
+            DiffLogTableInfo? beforeRow = null;
+            if (beforeByPk is not null && !string.IsNullOrEmpty(pk) && beforeByPk.TryGetValue(pk, out var matched))
+            {
+                beforeRow = matched;
+            }
+            else if (i < beforeRows.Count)
+            {
+                beforeRow = beforeRows[i];
+            }
+
+            pk ??= ExtractPrimaryKey(beforeRow);
+            var tenantId = ExtractTenantId(afterRow) ?? ExtractTenantId(beforeRow) ?? fallbackTenantId;
+
+            logQueue.Enqueue(new DiffLogEntry
+            {
+                TenantId = tenantId,
+                TableName = tableName,
+                PrimaryKey = pk,
+                DiffType = diffType,
+                BeforeJson = SerializeDiffRow(beforeRow),
+                AfterJson = SerializeDiffRow(afterRow),
+                OperatorId = operatorId,
+                OperatorAccount = operatorAccount,
+                CreatedAt = now
+            });
+        }
+    }
+
+    private static string? SerializeDiffRow(DiffLogTableInfo? row)
+    {
+        if (row?.Columns is null || row.Columns.Count == 0)
+            return null;
+
+        var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var col in row.Columns)
+        {
+            if (!string.IsNullOrEmpty(col.ColumnName))
+            {
+                dict[col.ColumnName] = col.Value;
+            }
+        }
+
+        return LogSanitizer.SanitizeDictionary(dict);
+    }
+
+    private static string? ExtractPrimaryKey(DiffLogTableInfo? row)
+    {
+        if (row?.Columns is null)
+            return null;
+
+        var pkCol = row.Columns.FirstOrDefault(c => c.IsPrimaryKey)
+            ?? row.Columns.FirstOrDefault(c => string.Equals(c.ColumnName, "id", StringComparison.OrdinalIgnoreCase));
+
+        return pkCol?.Value?.ToString();
+    }
+
+    private static long? ExtractTenantId(DiffLogTableInfo? row)
+    {
+        var col = row?.Columns?.FirstOrDefault(c => string.Equals(c.ColumnName, "tenant_id", StringComparison.OrdinalIgnoreCase));
+        if (col?.Value is null)
+            return null;
+
+        if (col.Value is long l)
+            return l;
+
+        return long.TryParse(col.Value.ToString(), out var parsed) ? parsed : null;
     }
 
     private static DbType ParseDbType(string dbType)

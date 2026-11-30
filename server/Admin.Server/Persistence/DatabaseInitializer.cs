@@ -1,6 +1,7 @@
 using Admin.Server.Features.System.Auth.Entities;
 using Admin.Server.Features.System.Config.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
+using Admin.Server.Features.System.Logs.Entities;
 using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.Orgs.Entities;
 using Admin.Server.Features.System.Posts.Entities;
@@ -31,6 +32,10 @@ public static class DatabaseInitializer
             typeof(SysDictType),
             typeof(SysDictData),
             typeof(SysRefreshToken),
-            typeof(SysConfig));
+            typeof(SysConfig),
+            typeof(SysLoginLog),
+            typeof(SysOpLog),
+            typeof(SysExLog),
+            typeof(SysDiffLog));
     }
 }

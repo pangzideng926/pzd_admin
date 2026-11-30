@@ -109,7 +109,7 @@ public sealed class RoleService(
 
         await DbTransactionHelper.ExecuteAsync(db, async () =>
         {
-            await db.Insertable(role).ExecuteCommandAsync(ct);
+            await db.Insertable(role).EnableDiffLogEvent().ExecuteCommandAsync(ct);
 
             if (menuIds.Count > 0)
             {
@@ -118,7 +118,7 @@ public sealed class RoleService(
                     RoleId = role.Id,
                     MenuId = mId
                 }).ToList();
-                await db.Insertable(roleMenus).ExecuteCommandAsync(ct);
+                await db.Insertable(roleMenus).EnableDiffLogEvent().ExecuteCommandAsync(ct);
             }
 
             if (orgIds.Count > 0)
@@ -128,7 +128,7 @@ public sealed class RoleService(
                     RoleId = role.Id,
                     OrgId = oId
                 }).ToList();
-                await db.Insertable(roleOrgs).ExecuteCommandAsync(ct);
+                await db.Insertable(roleOrgs).EnableDiffLogEvent().ExecuteCommandAsync(ct);
             }
         });
 
@@ -167,7 +167,7 @@ public sealed class RoleService(
 
         await DbTransactionHelper.ExecuteAsync(db, async () =>
         {
-            await db.Updateable(role).ExecuteCommandAsync(ct);
+            await db.Updateable(role).EnableDiffLogEvent().ExecuteCommandAsync(ct);
 
             if (menuIds is not null)
             {
@@ -179,7 +179,7 @@ public sealed class RoleService(
                         RoleId = id,
                         MenuId = mId
                     }).ToList();
-                    await db.Insertable(roleMenus).ExecuteCommandAsync(ct);
+                    await db.Insertable(roleMenus).EnableDiffLogEvent().ExecuteCommandAsync(ct);
                 }
             }
 
@@ -193,7 +193,7 @@ public sealed class RoleService(
                         RoleId = id,
                         OrgId = oId
                     }).ToList();
-                    await db.Insertable(roleOrgs).ExecuteCommandAsync(ct);
+                    await db.Insertable(roleOrgs).EnableDiffLogEvent().ExecuteCommandAsync(ct);
                 }
             }
         });
