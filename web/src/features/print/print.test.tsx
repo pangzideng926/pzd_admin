@@ -551,7 +551,7 @@ describe('PrintDesigner', () => {
       expect(hiprintSpies.design).toHaveBeenCalledTimes(1);
     });
 
-    // Basic palette items (Ant Design inserts a space inside 2-character Chinese buttons)
+    // Basic palette items
     for (const pattern of [
       /^文\s*本$/,
       /^长文本$/,
