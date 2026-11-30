@@ -14,6 +14,7 @@ using Admin.Server.Features.System.Outbox;
 using Admin.Server.Features.System.Params;
 using Admin.Server.Features.System.Roles;
 using Admin.Server.Features.System.Tasks;
+using Admin.Server.Features.Warehouse.Purchase;
 using Admin.Server.Persistence;
 using SqlSugar;
 
@@ -37,6 +38,7 @@ builder.Services.AddMasterDataServices();
 builder.Services.AddBarcodeServices();
 builder.Services.AddInventoryServices();
 builder.Services.AddDocumentKernelServices();
+builder.Services.AddPurchaseServices();
 
 var app = builder.Build();
 

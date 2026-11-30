@@ -15,6 +15,7 @@ using Admin.Server.Features.System.SerialRules;
 using Admin.Server.Features.System.Tenants;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Features.Warehouse.Purchase;
 using SqlSugar;
 
 namespace Admin.Server.Persistence;
@@ -73,6 +74,7 @@ public static class DatabaseSeeder
             await MasterDataPageSeeder.SeedAsync(db, cancellationToken);
             await BarcodeSeeder.SeedAsync(db, cancellationToken);
             await InventorySeeder.SeedAsync(db, cancellationToken);
+            await PurchaseSeeder.SeedAsync(db, cancellationToken);
         }
     }
 
