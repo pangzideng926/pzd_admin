@@ -357,6 +357,7 @@ export type PageValidationErrorCode =
   | 'INVALID_DRAWER_SIZE'
   | 'INVALID_RULE_TARGET'
   | 'UNKNOWN_FIELD_REF'
+  | 'CIRCULAR_RULE_DEPENDENCY'
   | 'INVALID_UNIQUE_BY';
 
 /** 配置校验错误条目 */

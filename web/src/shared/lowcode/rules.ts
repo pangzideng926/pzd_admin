@@ -1,0 +1,804 @@
+/**
+ * 低代码 JSON Logic 规则引擎与自定义运算符实现
+ * 纯 TypeScript 模块，禁止引入 UI 框架或浏览器全局对象
+ */
+import jsonLogic from 'json-logic-js';
+import type {
+  Field,
+  JsonLogic,
+  PageConfig,
+  Rule,
+  RuleScope,
+  RuleTrigger,
+} from './pageConfigTypes';
+
+/** 规则求值数据记录类型 */
+export type RuleDataRecord = Record<string, unknown>;
+
+/** 明细表行数据集合映射 */
+export type RuleDetailsMap = Record<string, RuleDataRecord[]>;
+
+/** 变量引用分类 */
+export type LogicVarRefKind = 'var' | 'sum' | 'count';
+
+/** 带运算符来源的变量引用信息 */
+export interface LogicVarRef {
+  ref: string;
+  kind: LogicVarRefKind;
+}
+
+/** 校验规则触发后的错误条目 */
+export interface ValidateRuleViolation {
+  ruleId: string;
+  scope: RuleScope;
+  rowIndex?: number;
+  message: string;
+  trigger: RuleTrigger;
+}
+
+/** today() 运算符的日期提供器函数类型 */
+export type TodayProvider = () => string;
+
+const DEFAULT_TODAY_PROVIDER: TodayProvider = () => new Date().toISOString().slice(0, 10);
+let currentTodayProvider: TodayProvider = DEFAULT_TODAY_PROVIDER;
+
+/**
+ * 配置 today() 运算符的日期提供器（主要用于测试确定性控制）
+ * 传入 null 或 undefined 时恢复默认 UTC 日期（YYYY-MM-DD）
+ */
+export function setTodayProvider(provider?: TodayProvider | null): void {
+  currentTodayProvider = provider ?? DEFAULT_TODAY_PROVIDER;
+}
+
+interface DecimalParts {
+  sign: 1 | -1;
+  digits: string;
+  scale: number;
+}
+
+const NUMERIC_STRING_REGEX = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function parseDecimalParts(value: unknown): DecimalParts | null {
+  let raw: string;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return null;
+    }
+    raw = value.toString();
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length === 0 || !NUMERIC_STRING_REGEX.test(trimmed)) {
+      return null;
+    }
+    raw = trimmed;
+  } else {
+    return null;
+  }
+
+  let sign: 1 | -1 = 1;
+  if (raw.startsWith('-')) {
+    sign = -1;
+    raw = raw.slice(1);
+  } else if (raw.startsWith('+')) {
+    raw = raw.slice(1);
+  }
+
+  const [mantissa, expPart] = raw.toLowerCase().split('e');
+  const exp = expPart !== undefined ? Number.parseInt(expPart, 10) : 0;
+  if (!Number.isFinite(exp)) {
+    return null;
+  }
+
+  const dotIdx = mantissa.indexOf('.');
+  const intPart = dotIdx >= 0 ? mantissa.slice(0, dotIdx) : mantissa;
+  const fracPart = dotIdx >= 0 ? mantissa.slice(dotIdx + 1) : '';
+  let digits = `${intPart}${fracPart}`;
+  let scale = fracPart.length - exp;
+
+  if (scale < 0) {
+    digits = `${digits}${'0'.repeat(-scale)}`;
+    scale = 0;
+  }
+
+  // 归一化全零数字，避免产生 -0
+  if (/^0*$/.test(digits)) {
+    return { sign: 1, digits: '0', scale: 0 };
+  }
+
+  return { sign, digits, scale };
+}
+
+function formatBigIntDecimal(value: bigint, scale: number): string {
+  if (scale <= 0) {
+    return value.toString();
+  }
+  const padded = value.toString().padStart(scale + 1, '0');
+  const split = padded.length - scale;
+  return `${padded.slice(0, split)}.${padded.slice(split)}`;
+}
+
+/**
+ * 远离零的十进制高精度半值舍入（对齐 .NET MidpointRounding.AwayFromZero）
+ * 空值或 NaN 返回 0，默认保留 0 位小数
+ */
+export function roundHalfAwayFromZero(value: unknown, digits?: unknown): number {
+  const parsed = parseDecimalParts(value);
+  if (!parsed) {
+    return 0;
+  }
+
+  let n = 0;
+  if (digits !== undefined && digits !== null && digits !== '') {
+    const numDigits = Number(digits);
+    if (Number.isFinite(numDigits)) {
+      n = Math.max(0, Math.min(20, Math.trunc(numDigits)));
+    }
+  }
+
+  const { sign, digits: rawDigits, scale } = parsed;
+  if (scale <= n) {
+    const val = BigInt(rawDigits);
+    if (val === 0n) {
+      return 0;
+    }
+    return Number(`${sign < 0 ? '-' : ''}${formatBigIntDecimal(val, scale)}`);
+  }
+
+  const dropCount = scale - n;
+  const padded = rawDigits.padStart(dropCount + 1, '0');
+  const splitIdx = padded.length - dropCount;
+  let kept = BigInt(padded.slice(0, splitIdx));
+  const roundDigit = Number(padded[splitIdx]);
+
+  if (roundDigit >= 5) {
+    kept += 1n;
+  }
+
+  if (kept === 0n) {
+    return 0;
+  }
+
+  return Number(`${sign < 0 ? '-' : ''}${formatBigIntDecimal(kept, n)}`);
+}
+
+/**
+ * 使用 BigInt 定点缩放进行十进制求和，消除 IEEE-754 浮点误差（如 0.1 + 0.2 === 0.3）
+ */
+function sumDecimalValues(values: unknown[]): number {
+  const parsedList: DecimalParts[] = [];
+  let maxScale = 0;
+
+  for (const val of values) {
+    const parsed = parseDecimalParts(val);
+    if (parsed) {
+      parsedList.push(parsed);
+      if (parsed.scale > maxScale) {
+        maxScale = parsed.scale;
+      }
+    }
+  }
+
+  if (parsedList.length === 0) {
+    return 0;
+  }
+
+  let total = 0n;
+  for (const { sign, digits, scale } of parsedList) {
+    const scaled = BigInt(digits) * 10n ** BigInt(maxScale - scale);
+    total += sign < 0 ? -scaled : scaled;
+  }
+
+  if (total === 0n) {
+    return 0;
+  }
+
+  const isNeg = total < 0n;
+  const absTotal = isNeg ? -total : total;
+  return Number(`${isNeg ? '-' : ''}${formatBigIntDecimal(absTotal, maxScale)}`);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function resolveDetailRows(data: unknown, rawDetailCode: string): unknown[] {
+  if (!isPlainRecord(data) || rawDetailCode.length === 0) {
+    return [];
+  }
+  const detailsContainer = data.details;
+  if (isPlainRecord(detailsContainer) && Array.isArray(detailsContainer[rawDetailCode])) {
+    return detailsContainer[rawDetailCode] as unknown[];
+  }
+  if (Array.isArray(data[rawDetailCode])) {
+    return data[rawDetailCode] as unknown[];
+  }
+  return [];
+}
+
+function registerCustomOperations(): void {
+  jsonLogic.add_operation('round', (value: unknown, digits?: unknown) =>
+    roundHalfAwayFromZero(value, digits),
+  );
+
+  jsonLogic.add_operation('sum', function (this: unknown, ...args: unknown[]) {
+    if (args.length === 0) {
+      return 0;
+    }
+    if (args.length === 1) {
+      const first = args[0];
+      if (typeof first === 'string') {
+        const normalized = first.startsWith('details.')
+          ? first.slice('details.'.length)
+          : first;
+        const dotIdx = normalized.indexOf('.');
+        if (dotIdx <= 0 || dotIdx === normalized.length - 1) {
+          return 0;
+        }
+        const detailCode = normalized.slice(0, dotIdx);
+        const fieldCode = normalized.slice(dotIdx + 1);
+        if (fieldCode.includes('.')) {
+          return 0;
+        }
+        const rows = resolveDetailRows(this, detailCode);
+        const values = rows.map((row) => (isPlainRecord(row) ? row[fieldCode] : undefined));
+        return sumDecimalValues(values);
+      }
+      if (Array.isArray(first)) {
+        return sumDecimalValues(first);
+      }
+      const single = parseDecimalParts(first);
+      if (!single) {
+        return 0;
+      }
+      return sumDecimalValues([first]);
+    }
+    return sumDecimalValues(args);
+  });
+
+  jsonLogic.add_operation('count', function (this: unknown, arg: unknown) {
+    if (Array.isArray(arg)) {
+      return arg.length;
+    }
+    if (typeof arg !== 'string' || arg.length === 0) {
+      return 0;
+    }
+    const detailCode = arg.startsWith('details.') ? arg.slice('details.'.length) : arg;
+    if (detailCode.length === 0 || detailCode.includes('.')) {
+      return 0;
+    }
+    return resolveDetailRows(this, detailCode).length;
+  });
+
+  jsonLogic.add_operation('today', () => currentTodayProvider());
+}
+
+// 模块加载时注册自定义运算符
+registerCustomOperations();
+
+/**
+ * 构造 JSON Logic 求值上下文数据：
+ * 同时支持扁平访问（{ ...header, ...details }）与作用域访问（row 优先，header.X / details.D 始终可解析）
+ */
+export function buildEvalData(
+  header: RuleDataRecord = {},
+  details: RuleDetailsMap = {},
+  row?: RuleDataRecord,
+): RuleDataRecord {
+  if (row) {
+    return {
+      ...details,
+      ...header,
+      ...row,
+      header,
+      details,
+    };
+  }
+  return {
+    ...details,
+    ...header,
+    header,
+    details,
+  };
+}
+
+function unwrapVarStringPath(node: unknown): string | null {
+  if (!isPlainRecord(node) || !Object.prototype.hasOwnProperty.call(node, 'var')) {
+    return null;
+  }
+  const varArg = node.var;
+  if (typeof varArg === 'string' && varArg.length > 0) {
+    return varArg;
+  }
+  if (Array.isArray(varArg) && typeof varArg[0] === 'string' && varArg[0].length > 0) {
+    return varArg[0];
+  }
+  return null;
+}
+
+/**
+ * 规范化表达式：将 { sum: [{ var: 'details.items.amount' }] } 转为 { sum: ['details.items.amount'] }，
+ * 使路径引用写法与 { sum: 'items.amount' } 在求值时保持完全一致
+ */
+function normalizeLogicForEval(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map(normalizeLogicForEval);
+  }
+  if (!isPlainRecord(node)) {
+    return node;
+  }
+
+  const keys = Object.keys(node);
+  if (keys.length === 1) {
+    const op = keys[0];
+    const rawVal = node[op];
+    if (op === 'sum' || op === 'count') {
+      const arg = Array.isArray(rawVal) ? (rawVal.length === 1 ? rawVal[0] : undefined) : rawVal;
+      const varPath = unwrapVarStringPath(arg);
+      if (varPath !== null && (op === 'count' || varPath.includes('.'))) {
+        return { [op]: [varPath] };
+      }
+    }
+  }
+
+  const next: Record<string, unknown> = {};
+  for (const key of keys) {
+    next[key] = normalizeLogicForEval(node[key]);
+  }
+  return next;
+}
+
+/**
+ * 执行 JSON Logic 表达式求值
+ */
+export function evaluateJsonLogic(
+  logic: JsonLogic | undefined | null,
+  data: RuleDataRecord = {},
+): unknown {
+  if (logic === undefined || logic === null) {
+    return null;
+  }
+  const normalized = normalizeLogicForEval(logic);
+  return jsonLogic.apply(normalized as jsonLogic.RulesLogic<jsonLogic.AdditionalOperation>, data);
+}
+
+/**
+ * 对条件表达式求布尔值（用于 readonlyWhen、hiddenWhen、visibleWhen）
+ * 空表达式、null、undefined、空对象 {} 统一返回 false
+ */
+export function evaluateCondition(
+  logic: JsonLogic | undefined | null,
+  data: RuleDataRecord = {},
+): boolean {
+  if (logic === undefined || logic === null || logic === '') {
+    return false;
+  }
+  if (isPlainRecord(logic) && Object.keys(logic).length === 0) {
+    return false;
+  }
+  return jsonLogic.truthy(evaluateJsonLogic(logic, data));
+}
+
+function collectTypedRefs(node: unknown, out: LogicVarRef[]): void {
+  if (node === null || node === undefined || typeof node !== 'object') {
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectTypedRefs(item, out);
+    }
+    return;
+  }
+
+  const record = node as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(record, 'var')) {
+    const varVal = record.var;
+    if (typeof varVal === 'string') {
+      if (varVal.length > 0) {
+        out.push({ ref: varVal, kind: 'var' });
+      }
+    } else if (Array.isArray(varVal)) {
+      if (typeof varVal[0] === 'string' && varVal[0].length > 0) {
+        out.push({ ref: varVal[0], kind: 'var' });
+      }
+      for (let i = 1; i < varVal.length; i++) {
+        collectTypedRefs(varVal[i], out);
+      }
+    }
+    return;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(record, 'sum')) {
+    const sumArg = record.sum;
+    const args = Array.isArray(sumArg) ? sumArg : [sumArg];
+    for (const item of args) {
+      if (typeof item === 'string' && item.length > 0) {
+        out.push({ ref: item, kind: 'sum' });
+      } else {
+        const innerVar = unwrapVarStringPath(item);
+        if (innerVar !== null) {
+          out.push({ ref: innerVar, kind: 'sum' });
+        } else {
+          collectTypedRefs(item, out);
+        }
+      }
+    }
+    return;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(record, 'count')) {
+    const countArg = record.count;
+    const args = Array.isArray(countArg) ? countArg : [countArg];
+    for (const item of args) {
+      if (typeof item === 'string' && item.length > 0) {
+        out.push({ ref: item, kind: 'count' });
+      } else {
+        const innerVar = unwrapVarStringPath(item);
+        if (innerVar !== null) {
+          out.push({ ref: innerVar, kind: 'count' });
+        } else {
+          collectTypedRefs(item, out);
+        }
+      }
+    }
+    return;
+  }
+
+  for (const value of Object.values(record)) {
+    collectTypedRefs(value, out);
+  }
+}
+
+/**
+ * 提取表达式中所有变量引用及其来源运算符（供配置校验器使用）
+ */
+export function extractTypedVarRefsFromLogic(logic: unknown): LogicVarRef[] {
+  const refs: LogicVarRef[] = [];
+  collectTypedRefs(logic, refs);
+  return refs;
+}
+
+/**
+ * 提取 JSON Logic 表达式中的全部变量路径引用（覆盖 var、sum、count），按首次出现顺序去重
+ */
+export function extractVarRefsFromLogic(logic: unknown): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of extractTypedVarRefsFromLogic(logic)) {
+    if (!seen.has(item.ref)) {
+      seen.add(item.ref);
+      result.push(item.ref);
+    }
+  }
+  return result;
+}
+
+function getComputeTargetKey(rule: Rule): string | null {
+  if (rule.type !== 'compute' || typeof rule.target !== 'string' || rule.target.length === 0) {
+    return null;
+  }
+  if (rule.scope === 'header') {
+    return `header.${rule.target}`;
+  }
+  if (rule.scope && typeof rule.scope === 'object' && typeof rule.scope.detail === 'string') {
+    return `details.${rule.scope.detail}.${rule.target}`;
+  }
+  return null;
+}
+
+function resolveDependencyNodeKey(
+  item: LogicVarRef,
+  ruleScope: RuleScope,
+): string | null {
+  const { ref, kind } = item;
+  if (ref.startsWith('header.')) {
+    return ref;
+  }
+  if (ref.startsWith('details.')) {
+    const parts = ref.split('.');
+    return parts.length === 3 ? ref : null;
+  }
+  if (ref.includes('.')) {
+    const parts = ref.split('.');
+    if (parts.length === 2) {
+      return `details.${parts[0]}.${parts[1]}`;
+    }
+    return null;
+  }
+  if (kind === 'count') {
+    return null;
+  }
+  if (ruleScope === 'header') {
+    return `header.${ref}`;
+  }
+  if (ruleScope && typeof ruleScope === 'object' && typeof ruleScope.detail === 'string') {
+    return `details.${ruleScope.detail}.${ref}`;
+  }
+  return null;
+}
+
+/**
+ * 检测计算规则之间的循环依赖（支持主表内部、明细表内部以及跨表汇总循环）
+ * 返回所有检出的依赖环节点路径数组；无环时返回空数组 []
+ */
+export function detectRuleCycles(rules: Rule[]): string[][] {
+  const adjacency = new Map<string, Set<string>>();
+  const targetNodes = new Set<string>();
+
+  for (const rule of rules) {
+    const targetKey = getComputeTargetKey(rule);
+    if (!targetKey) {
+      continue;
+    }
+    targetNodes.add(targetKey);
+    if (!adjacency.has(targetKey)) {
+      adjacency.set(targetKey, new Set());
+    }
+    const deps = adjacency.get(targetKey)!;
+    for (const refItem of extractTypedVarRefsFromLogic(rule.logic)) {
+      const depKey = resolveDependencyNodeKey(refItem, rule.scope);
+      if (depKey) {
+        deps.add(depKey);
+      }
+    }
+  }
+
+  // 只保留指向计算规则目标节点的边，聚焦计算规则之间的依赖环
+  for (const [, deps] of adjacency) {
+    for (const dep of Array.from(deps)) {
+      if (!targetNodes.has(dep)) {
+        deps.delete(dep);
+      }
+    }
+  }
+
+  const state = new Map<string, 0 | 1 | 2>();
+  const stack: string[] = [];
+  const cycles: string[][] = [];
+  const seenSignatures = new Set<string>();
+
+  function dfs(node: string): void {
+    state.set(node, 1);
+    stack.push(node);
+
+    const deps = adjacency.get(node);
+    if (deps) {
+      for (const dep of deps) {
+        const depState = state.get(dep) ?? 0;
+        if (depState === 1) {
+          const startIdx = stack.indexOf(dep);
+          const cycle = [...stack.slice(startIdx), dep];
+          const signature = cycle.slice(0, -1).sort().join('|');
+          if (!seenSignatures.has(signature)) {
+            seenSignatures.add(signature);
+            cycles.push(cycle);
+          }
+        } else if (depState === 0) {
+          dfs(dep);
+        }
+      }
+    }
+
+    stack.pop();
+    state.set(node, 2);
+  }
+
+  for (const node of targetNodes) {
+    if ((state.get(node) ?? 0) === 0) {
+      dfs(node);
+    }
+  }
+
+  return cycles;
+}
+
+function sortComputeRulesTopologically(computeRules: Rule[]): Rule[] {
+  const count = computeRules.length;
+  const targetToIndices = new Map<string, number[]>();
+
+  computeRules.forEach((rule, idx) => {
+    const key = getComputeTargetKey(rule);
+    if (!key) {
+      return;
+    }
+    const list = targetToIndices.get(key) ?? [];
+    list.push(idx);
+    targetToIndices.set(key, list);
+  });
+
+  // 边方向：前置计算规则 idx -> 依赖它的后续计算规则 nextIdx
+  const dependents = Array.from({ length: count }, () => new Set<number>());
+  const inDegree = new Array<number>(count).fill(0);
+
+  computeRules.forEach((rule, idx) => {
+    for (const refItem of extractTypedVarRefsFromLogic(rule.logic)) {
+      const depKey = resolveDependencyNodeKey(refItem, rule.scope);
+      if (!depKey) {
+        continue;
+      }
+      const producerIndices = targetToIndices.get(depKey);
+      if (!producerIndices) {
+        continue;
+      }
+      for (const pIdx of producerIndices) {
+        if (pIdx !== idx && !dependents[pIdx].has(idx)) {
+          dependents[pIdx].add(idx);
+          inDegree[idx] += 1;
+        }
+      }
+    }
+  });
+
+  const queue: number[] = [];
+  for (let i = 0; i < count; i++) {
+    if (inDegree[i] === 0) {
+      queue.push(i);
+    }
+  }
+
+  const ordered: Rule[] = [];
+  while (queue.length > 0) {
+    // 保持原有规则下标较小的优先执行，确保确定性
+    queue.sort((a, b) => a - b);
+    const current = queue.shift()!;
+    ordered.push(computeRules[current]);
+
+    for (const nextIdx of dependents[current]) {
+      inDegree[nextIdx] -= 1;
+      if (inDegree[nextIdx] === 0) {
+        queue.push(nextIdx);
+      }
+    }
+  }
+
+  return ordered;
+}
+
+function findTargetField(config: PageConfig, rule: Rule): Field | undefined {
+  if (!rule.target) {
+    return undefined;
+  }
+  if (rule.scope === 'header') {
+    return config.header?.fields?.find((f) => f.code === rule.target);
+  }
+  if (rule.scope && typeof rule.scope === 'object' && typeof rule.scope.detail === 'string') {
+    const detailCode = rule.scope.detail;
+    const detail = config.details?.find((d) => d.code === detailCode);
+    return detail?.fields?.find((f) => f.code === rule.target);
+  }
+  return undefined;
+}
+
+function roundByTargetField(value: unknown, targetField: Field | undefined): unknown {
+  if (typeof value !== 'number') {
+    return value;
+  }
+  if (targetField?.dataType === 'int') {
+    return roundHalfAwayFromZero(value, 0);
+  }
+  if (targetField?.dataType === 'decimal') {
+    return roundHalfAwayFromZero(value, targetField.scale ?? 2);
+  }
+  return Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * 按依赖拓扑顺序执行计算规则（纯函数、不可变更新）
+ * 数值结果按目标字段 scale 自动四舍五入（decimal 默认 2 位，int 默认 0 位）
+ */
+export function applyComputeRules(
+  config: PageConfig,
+  header: RuleDataRecord,
+  details: RuleDetailsMap = {},
+): { header: RuleDataRecord; details: RuleDetailsMap } {
+  const computeRules = (config.rules ?? []).filter(
+    (rule) => rule.type === 'compute' && getComputeTargetKey(rule) !== null,
+  );
+
+  const cycles = detectRuleCycles(computeRules);
+  if (cycles.length > 0) {
+    const cycleDesc = cycles.map((c) => c.join(' -> ')).join('；');
+    throw new Error(`计算规则存在循环依赖，无法执行计算：${cycleDesc}`);
+  }
+
+  const nextHeader: RuleDataRecord = { ...header };
+  const nextDetails: RuleDetailsMap = {};
+
+  for (const [detailCode, rows] of Object.entries(details)) {
+    nextDetails[detailCode] = Array.isArray(rows) ? rows.map((row) => ({ ...row })) : [];
+  }
+  for (const detail of config.details ?? []) {
+    if (!Object.prototype.hasOwnProperty.call(nextDetails, detail.code)) {
+      nextDetails[detail.code] = [];
+    }
+  }
+
+  const orderedRules = sortComputeRulesTopologically(computeRules);
+  for (const rule of orderedRules) {
+    const target = rule.target!;
+    const targetField = findTargetField(config, rule);
+
+    if (rule.scope === 'header') {
+      const evalData = buildEvalData(nextHeader, nextDetails);
+      const raw = evaluateJsonLogic(rule.logic, evalData);
+      nextHeader[target] = roundByTargetField(raw, targetField);
+    } else if (
+      rule.scope &&
+      typeof rule.scope === 'object' &&
+      typeof rule.scope.detail === 'string'
+    ) {
+      const detailCode = rule.scope.detail;
+      const rows = nextDetails[detailCode] ?? [];
+      for (const row of rows) {
+        const evalData = buildEvalData(nextHeader, nextDetails, row);
+        const raw = evaluateJsonLogic(rule.logic, evalData);
+        row[target] = roundByTargetField(raw, targetField);
+      }
+    }
+  }
+
+  return {
+    header: nextHeader,
+    details: nextDetails,
+  };
+}
+
+/**
+ * 执行校验规则（JSON Logic 返回真值视为通过，假值触发违规提示）
+ * 传入 trigger 时仅执行匹配触发时机（默认为 'save'）的校验规则；不传时执行全部校验规则
+ */
+export function evaluateValidateRules(
+  config: PageConfig,
+  header: RuleDataRecord,
+  details: RuleDetailsMap = {},
+  trigger?: RuleTrigger,
+): ValidateRuleViolation[] {
+  const violations: ValidateRuleViolation[] = [];
+  const rules = config.rules ?? [];
+
+  for (const rule of rules) {
+    if (rule.type !== 'validate') {
+      continue;
+    }
+    const effectiveTrigger: RuleTrigger = rule.trigger ?? 'save';
+    if (trigger !== undefined && effectiveTrigger !== trigger) {
+      continue;
+    }
+
+    const message =
+      typeof rule.message === 'string' && rule.message.trim().length > 0
+        ? rule.message
+        : '规则校验未通过';
+
+    if (rule.scope === 'header') {
+      const evalData = buildEvalData(header, details);
+      if (!jsonLogic.truthy(evaluateJsonLogic(rule.logic, evalData))) {
+        violations.push({
+          ruleId: rule.id,
+          scope: rule.scope,
+          message,
+          trigger: effectiveTrigger,
+        });
+      }
+    } else if (
+      rule.scope &&
+      typeof rule.scope === 'object' &&
+      typeof rule.scope.detail === 'string'
+    ) {
+      const rows = Array.isArray(details[rule.scope.detail]) ? details[rule.scope.detail] : [];
+      rows.forEach((row, rowIndex) => {
+        const evalData = buildEvalData(header, details, row);
+        if (!jsonLogic.truthy(evaluateJsonLogic(rule.logic, evalData))) {
+          violations.push({
+            ruleId: rule.id,
+            scope: rule.scope,
+            rowIndex,
+            message,
+            trigger: effectiveTrigger,
+          });
+        }
+      });
+    }
+  }
+
+  return violations;
+}
