@@ -39,7 +39,8 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { Textarea } from '@/components/ui/textarea';
-import { lowcodeFormsApi, type LowCodeFormDto } from '@/features/lowcode/forms/api';
+import { lowcodePagesApi } from '@/features/lowcode/api';
+import type { PageDto } from '@/shared/lowcode';
 import { printTemplatesApi } from '../api';
 import {
   PrintDesigner,
@@ -171,13 +172,13 @@ export default function PrintTemplatesPage() {
   });
 
   const formsQuery = useQuery({
-    queryKey: ['lowcode-forms', 'all'],
-    queryFn: () => lowcodeFormsApi.all(),
+    queryKey: ['lowcode-pages', 'all'],
+    queryFn: () => lowcodePagesApi.all(),
     staleTime: 60 * 1000,
   });
 
   const publishedForms = (formsQuery.data ?? []).filter(
-    (item: LowCodeFormDto) => item.status === 1,
+    (item: PageDto) => item.status === 1,
   );
   const selectableForms =
     publishedForms.length > 0 ? publishedForms : (formsQuery.data ?? []);

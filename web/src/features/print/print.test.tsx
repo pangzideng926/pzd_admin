@@ -54,8 +54,8 @@ vi.mock('./api', () => ({
   },
 }));
 
-vi.mock('@/features/lowcode/forms/api', () => ({
-  lowcodeFormsApi: {
+vi.mock('@/features/lowcode/api', () => ({
+  lowcodePagesApi: {
     all: apiMocks.lowcodeFormsAll,
   },
 }));
@@ -673,8 +673,8 @@ describe('PrintTemplatesPage', () => {
         code: 'purchase_order',
         name: '采购订单',
         status: 1,
-        version: 1,
-        designJson: '{}',
+        publishedVersion: 1,
+        draftJson: '{}',
       },
     ]);
 

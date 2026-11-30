@@ -88,6 +88,8 @@ function AppRoutes() {
     () => buildDynamicRoutes(filterMenusByClient(menus, 'web')),
     [menus],
   );
+  const LowCodeConfig = ROUTE_COMPONENTS['lowcode/config'];
+  const LowCodeDataSources = ROUTE_COMPONENTS['lowcode/datasources'];
   const LowCodeRuntime = ROUTE_COMPONENTS['lowcode/runtime'];
 
   return (
@@ -104,7 +106,43 @@ function AppRoutes() {
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={<DashboardPage />} />
         <Route
-          path="lowcode/runtime/:code"
+          path="lc/pages"
+          element={
+            <PermissionGuard permissionCode="lowcode:page:view">
+              <Suspense fallback={<PageLoading />}>
+                <LowCodeConfig />
+              </Suspense>
+            </PermissionGuard>
+          }
+        />
+        <Route
+          path="lc/datasources"
+          element={
+            <PermissionGuard permissionCode="lowcode:datasource:view">
+              <Suspense fallback={<PageLoading />}>
+                <LowCodeDataSources />
+              </Suspense>
+            </PermissionGuard>
+          }
+        />
+        <Route
+          path="lc/:code"
+          element={
+            <Suspense fallback={<PageLoading />}>
+              <LowCodeRuntime />
+            </Suspense>
+          }
+        />
+        <Route
+          path="lc/:code/new"
+          element={
+            <Suspense fallback={<PageLoading />}>
+              <LowCodeRuntime />
+            </Suspense>
+          }
+        />
+        <Route
+          path="lc/:code/:id"
           element={
             <Suspense fallback={<PageLoading />}>
               <LowCodeRuntime />

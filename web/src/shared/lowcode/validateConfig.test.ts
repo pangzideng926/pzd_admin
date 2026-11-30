@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import validateCasesFixture from '../../../../docs/test-fixtures/lowcode-validate-cases.json';
 import {
   CONTROL_DATATYPE_COMPATIBILITY,
   RESERVED_PAGE_COLUMN_NAMES,
@@ -568,5 +569,23 @@ describe('validateConfig', () => {
       ]),
     );
     expect(errors.some((e) => e.path.startsWith('rules[6]'))).toBe(false);
+  });
+
+  describe('docs/test-fixtures/lowcode-validate-cases.json 对齐校验', () => {
+    it.each(validateCasesFixture.cases)(
+      'fixture case: $name',
+      ({ config, expectedValid, expectedErrorCodes }) => {
+        const errors = validateConfig(config as unknown as PageConfig);
+        if (expectedValid) {
+          expect(errors).toEqual([]);
+        } else {
+          expect(errors.length).toBeGreaterThan(0);
+          const actualCodes = new Set(errors.map((e) => e.code));
+          for (const expectedCode of expectedErrorCodes) {
+            expect(actualCodes.has(expectedCode as never)).toBe(true);
+          }
+        }
+      },
+    );
   });
 });

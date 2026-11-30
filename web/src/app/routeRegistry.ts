@@ -12,7 +12,8 @@ export const ROUTE_COMPONENTS: Record<string, LazyPageComponent> = {
   'system/menus': lazy(() => import('@/features/system/menus')),
   'system/dicts': lazy(() => import('@/features/system/dicts')),
   'system/logs': lazy(() => import('@/features/system/logs')),
-  'lowcode/forms': lazy(() => import('@/features/lowcode/forms')),
+  'lowcode/config': lazy(() => import('@/features/lowcode/config')),
+  'lowcode/datasources': lazy(() => import('@/features/lowcode/datasources')),
   'lowcode/runtime': lazy(() => import('@/features/lowcode/runtime')),
   'print/templates': lazy(() => import('@/features/print/templates')),
 };
@@ -53,14 +54,20 @@ export function normalizeRoutePath(path?: string | null): string | null {
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
 }
 
+/** 解析菜单对应的前端路由路径（低代码页面统一指向 /lc/:code） */
 export function resolveMenuRoutePath(menu: MenuTreeNode): string | null {
   if (menu.lowCodeFormId) {
     const normalized = normalizeRoutePath(menu.path);
-    if (normalized && normalized.startsWith('/lowcode/runtime/')) {
+    if (
+      normalized &&
+      normalized.startsWith('/lc/') &&
+      normalized !== '/lc/pages' &&
+      normalized !== '/lc/datasources'
+    ) {
       return normalized;
     }
     const code = menu.lowCodeFormCode || menu.lowCodeFormId;
-    return `/lowcode/runtime/${code}`;
+    return `/lc/${code}`;
   }
   return normalizeRoutePath(menu.path);
 }

@@ -1,0 +1,990 @@
+import { useState } from 'react';
+import { Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { SimpleSelect } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Textarea } from '@/components/ui/textarea';
+import {
+  SELECTION_CONTROLS,
+  suggestFieldCode,
+  type DataSourceRef,
+  type Field,
+  type FieldControlType,
+  type FieldDataType,
+  type FieldDefaultType,
+  type FieldListSummary,
+  type FillMap,
+  type HeaderGroup,
+  type JsonLogic,
+} from '@/shared/lowcode';
+import {
+  FIELD_CONTROL_OPTIONS,
+  FIELD_DATATYPE_OPTIONS,
+  FIELD_DEFAULT_TYPE_OPTIONS,
+  isControlCompatible,
+} from './defaults';
+
+export interface FieldEditorProps {
+  field: Field;
+  scope: 'header' | 'detail';
+  groups?: readonly HeaderGroup[];
+  onChange: (nextField: Field) => void;
+}
+
+type SourceType = DataSourceRef['type'];
+
+function createDefaultSource(type: SourceType): DataSourceRef {
+  switch (type) {
+    case 'dict':
+      return { type: 'dict', dictCode: '' };
+    case 'options':
+      return { type: 'options', options: [{ value: '1', label: '选项1' }] };
+    case 'page':
+      return {
+        type: 'page',
+        pageCode: '',
+        valueField: 'id',
+        labelField: 'name',
+      };
+    case 'entity':
+      return { type: 'entity', entity: 'user' };
+    case 'sql':
+      return { type: 'sql', datasourceCode: '' };
+  }
+}
+
+function KeyValueMapEditor({
+  title,
+  keyPlaceholder,
+  valuePlaceholder,
+  value,
+  onChange,
+}: {
+  title: string;
+  keyPlaceholder: string;
+  valuePlaceholder: string;
+  value?: Record<string, string>;
+  onChange: (next: Record<string, string> | undefined) => void;
+}) {
+  const entries = Object.entries(value ?? {});
+
+  const updateEntries = (nextPairs: Array<[string, string]>) => {
+    if (nextPairs.length === 0) {
+      onChange(undefined);
+      return;
+    }
+    const nextObj: Record<string, string> = {};
+    for (const [k, v] of nextPairs) {
+      nextObj[k] = v;
+    }
+    onChange(nextObj);
+  };
+
+  return (
+    <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-2.5">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium text-foreground">{title}</span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-6 px-2 text-xs"
+          onClick={() => updateEntries([...entries, ['', '']])}
+        >
+          <Plus className="h-3 w-3" />
+          添加映射
+        </Button>
+      </div>
+      {entries.length === 0 ? (
+        <p className="text-xs text-muted-foreground">暂无映射</p>
+      ) : (
+        <div className="space-y-1.5">
+          {entries.map(([k, v], idx) => (
+            <div key={idx} className="flex items-center gap-1.5">
+              <Input
+                value={k}
+                placeholder={keyPlaceholder}
+                className="h-7 text-xs"
+                onChange={(e) => {
+                  const next = [...entries];
+                  next[idx] = [e.target.value, v];
+                  updateEntries(next);
+                }}
+              />
+              <Input
+                value={v}
+                placeholder={valuePlaceholder}
+                className="h-7 text-xs"
+                onChange={(e) => {
+                  const next = [...entries];
+                  next[idx] = [k, e.target.value];
+                  updateEntries(next);
+                }}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="h-7 w-7 shrink-0 text-destructive"
+                aria-label="删除映射"
+                onClick={() => {
+                  const next = entries.filter((_, i) => i !== idx);
+                  updateEntries(next);
+                }}
+              >
+                <Trash2 className="h-3 w-3" />
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function JsonLogicInput({
+  id,
+  label,
+  value,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value?: JsonLogic;
+  onChange: (next: JsonLogic | undefined) => void;
+}) {
+  const [text, setText] = useState(() =>
+    value !== undefined ? JSON.stringify(value, null, 2) : '',
+  );
+  const [parseError, setParseError] = useState<string | null>(null);
+
+  const handleBlur = () => {
+    const trimmed = text.trim();
+    if (!trimmed) {
+      setParseError(null);
+      onChange(undefined);
+      return;
+    }
+    try {
+      const parsed = JSON.parse(trimmed) as JsonLogic;
+      setParseError(null);
+      onChange(parsed);
+    } catch {
+      setParseError('JSON 格式无效，请检查语法');
+    }
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id} className="text-xs">
+        {label}
+      </Label>
+      <Textarea
+        id={id}
+        rows={3}
+        value={text}
+        placeholder='例如：{"==": [{"var": "doc_status"}, 1]}'
+        className="font-mono text-xs"
+        onChange={(e) => setText(e.target.value)}
+        onBlur={handleBlur}
+      />
+      {parseError ? (
+        <p className="text-xs text-destructive">{parseError}</p>
+      ) : null}
+    </div>
+  );
+}
+
+/** 字段属性编辑器（分为数据 / 表单 / 列表三组） */
+export function FieldEditor({
+  field,
+  scope,
+  groups = [],
+  onChange,
+}: FieldEditorProps) {
+  const compatible = isControlCompatible(field.dataType, field.control);
+  const needsSource = SELECTION_CONTROLS.has(field.control);
+
+  const handleLabelChange = (nextLabel: string) => {
+    const prevSuggested = suggestFieldCode(field.label);
+    const shouldAutoUpdateCode =
+      !field.code || field.code === prevSuggested || field.code === 'field';
+    const nextCode = shouldAutoUpdateCode
+      ? suggestFieldCode(nextLabel)
+      : field.code;
+
+    onChange({
+      ...field,
+      label: nextLabel,
+      code: nextCode,
+    });
+  };
+
+  const handleControlChange = (nextControl: FieldControlType) => {
+    const controlMeta = FIELD_CONTROL_OPTIONS.find((o) => o.value === nextControl);
+    const nextDataType = isControlCompatible(field.dataType, nextControl)
+      ? field.dataType
+      : (controlMeta?.defaultDataType ?? field.dataType);
+
+    let nextSource = field.source;
+    if (SELECTION_CONTROLS.has(nextControl) && !nextSource) {
+      nextSource = createDefaultSource('options');
+    }
+
+    onChange({
+      ...field,
+      control: nextControl,
+      dataType: nextDataType,
+      ...(nextDataType === 'string' && !field.length ? { length: 100 } : {}),
+      ...(nextDataType === 'decimal' && field.precision === undefined
+        ? { precision: 18, scale: 2 }
+        : {}),
+      ...(nextSource ? { source: nextSource } : {}),
+    });
+  };
+
+  const updateSource = (nextSource: DataSourceRef | undefined) => {
+    onChange({
+      ...field,
+      source: nextSource,
+    });
+  };
+
+  return (
+    <Tabs defaultValue="data" className="w-full">
+      <TabsList className="grid w-full grid-cols-3">
+        <TabsTrigger value="data">数据</TabsTrigger>
+        <TabsTrigger value="form">表单</TabsTrigger>
+        <TabsTrigger value="list">列表</TabsTrigger>
+      </TabsList>
+
+      {/* 数据属性 */}
+      <TabsContent value="data" className="space-y-3 pt-1">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="field-prop-label" className="text-xs">
+              字段名称 <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="field-prop-label"
+              aria-label="字段名称"
+              value={field.label}
+              placeholder="例如：采购单号"
+              onChange={(e) => handleLabelChange(e.target.value)}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="field-prop-code" className="text-xs">
+                字段编码 <span className="text-destructive">*</span>
+              </Label>
+              <button
+                type="button"
+                onClick={() =>
+                  onChange({
+                    ...field,
+                    code: suggestFieldCode(field.label),
+                  })
+                }
+                className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-primary hover:underline"
+              >
+                <Sparkles className="h-3 w-3" />
+                生成编码
+              </button>
+            </div>
+            <Input
+              id="field-prop-code"
+              aria-label="字段编码"
+              value={field.code}
+              placeholder="小写字母+数字+下划线"
+              onChange={(e) => onChange({ ...field, code: e.target.value })}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="field-prop-control" className="text-xs">
+              控件类型
+            </Label>
+            <SimpleSelect
+              id="field-prop-control"
+              aria-label="控件类型"
+              value={field.control}
+              onValueChange={(val) =>
+                handleControlChange(val as FieldControlType)
+              }
+              options={FIELD_CONTROL_OPTIONS.map((opt) => ({
+                label: opt.label,
+                value: opt.value,
+              }))}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="field-prop-datatype" className="text-xs">
+                数据类型
+              </Label>
+              {!compatible ? (
+                <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+                  类型与控件不匹配
+                </Badge>
+              ) : null}
+            </div>
+            <SimpleSelect
+              id="field-prop-datatype"
+              aria-label="数据类型"
+              value={field.dataType}
+              onValueChange={(val) =>
+                onChange({ ...field, dataType: val as FieldDataType })
+              }
+              options={FIELD_DATATYPE_OPTIONS.map((opt) => ({
+                label: opt.label,
+                value: opt.value,
+              }))}
+            />
+          </div>
+        </div>
+
+        {field.dataType === 'string' ? (
+          <div className="space-y-1.5">
+            <Label htmlFor="field-prop-length" className="text-xs">
+              最大长度 (1-4000)
+            </Label>
+            <Input
+              id="field-prop-length"
+              type="number"
+              min={1}
+              max={4000}
+              value={field.length ?? ''}
+              onChange={(e) =>
+                onChange({
+                  ...field,
+                  length: e.target.value ? Number(e.target.value) : undefined,
+                })
+              }
+            />
+          </div>
+        ) : null}
+
+        {field.dataType === 'decimal' ? (
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="field-prop-precision" className="text-xs">
+                总精度 (1-38)
+              </Label>
+              <Input
+                id="field-prop-precision"
+                type="number"
+                min={1}
+                max={38}
+                value={field.precision ?? 18}
+                onChange={(e) =>
+                  onChange({
+                    ...field,
+                    precision: e.target.value ? Number(e.target.value) : undefined,
+                  })
+                }
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="field-prop-scale" className="text-xs">
+                小数位数
+              </Label>
+              <Input
+                id="field-prop-scale"
+                type="number"
+                min={0}
+                max={38}
+                value={field.scale ?? 2}
+                onChange={(e) =>
+                  onChange({
+                    ...field,
+                    scale: e.target.value !== '' ? Number(e.target.value) : undefined,
+                  })
+                }
+              />
+            </div>
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-6 rounded-lg border border-border bg-muted/20 px-3 py-2">
+          <label className="flex items-center gap-2 text-xs font-medium">
+            <Switch
+              checked={Boolean(field.required)}
+              onCheckedChange={(checked) =>
+                onChange({ ...field, required: checked })
+              }
+            />
+            <span>必填</span>
+          </label>
+          <label className="flex items-center gap-2 text-xs font-medium">
+            <Switch
+              checked={Boolean(field.unique)}
+              onCheckedChange={(checked) =>
+                onChange({ ...field, unique: checked })
+              }
+            />
+            <span>租户内唯一</span>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="field-prop-default-type" className="text-xs">
+              默认值策略
+            </Label>
+            <SimpleSelect
+              id="field-prop-default-type"
+              aria-label="默认值策略"
+              value={field.default?.type ?? 'none'}
+              onValueChange={(val) => {
+                if (val === 'none') {
+                  onChange({ ...field, default: undefined });
+                  return;
+                }
+                onChange({
+                  ...field,
+                  default: {
+                    type: val as FieldDefaultType,
+                    value: field.default?.value,
+                  },
+                });
+              }}
+              options={FIELD_DEFAULT_TYPE_OPTIONS.map((o) => ({
+                label: o.label,
+                value: o.value,
+              }))}
+            />
+          </div>
+
+          {field.default?.type === 'const' || field.default?.type === 'serial' ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="field-prop-default-value" className="text-xs">
+                {field.default.type === 'serial' ? '流水号模板' : '常量默认值'}
+              </Label>
+              <Input
+                id="field-prop-default-value"
+                value={
+                  field.default.value !== undefined && field.default.value !== null
+                    ? String(field.default.value)
+                    : ''
+                }
+                placeholder={
+                  field.default.type === 'serial'
+                    ? '例如：PO{yyMMdd}{seq:4}'
+                    : '请输入默认值'
+                }
+                onChange={(e) =>
+                  onChange({
+                    ...field,
+                    default: {
+                      type: field.default!.type,
+                      value: e.target.value,
+                    },
+                  })
+                }
+              />
+            </div>
+          ) : null}
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="field-prop-help" className="text-xs">
+            填写说明 (help)
+          </Label>
+          <Input
+            id="field-prop-help"
+            value={field.help ?? ''}
+            placeholder="展示在表单控件下方的提示文字"
+            onChange={(e) =>
+              onChange({ ...field, help: e.target.value || undefined })
+            }
+          />
+        </div>
+
+        {/* 数据源配置（选择类控件必填，其余可选） */}
+        <div className="space-y-2.5 rounded-lg border border-border p-3">
+          <div className="flex items-center justify-between">
+            <Label htmlFor="field-prop-source-type" className="text-xs font-semibold">
+              数据源配置
+              {needsSource ? <span className="ml-1 text-destructive">*</span> : null}
+            </Label>
+            {field.source ? (
+              <Badge variant="outline" className="text-[10px]">
+                {field.source.type}
+              </Badge>
+            ) : null}
+          </div>
+
+          <SimpleSelect
+            id="field-prop-source-type"
+            aria-label="数据源类型"
+            value={field.source?.type ?? 'none'}
+            onValueChange={(val) => {
+              if (val === 'none') {
+                updateSource(undefined);
+                return;
+              }
+              updateSource(createDefaultSource(val as SourceType));
+            }}
+            options={[
+              ...(needsSource ? [] : [{ label: '不配置数据源', value: 'none' }]),
+              { label: '数据字典 (dict)', value: 'dict' },
+              { label: '静态选项 (options)', value: 'options' },
+              { label: '低代码页面 (page)', value: 'page' },
+              { label: '系统实体 (entity)', value: 'entity' },
+              { label: 'SQL 数据源 (sql)', value: 'sql' },
+            ]}
+          />
+
+          {field.source?.type === 'dict' ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="field-source-dict" className="text-xs">
+                字典编码 (dictCode)
+              </Label>
+              <Input
+                id="field-source-dict"
+                aria-label="字典编码"
+                value={field.source.dictCode}
+                placeholder="例如：po_status"
+                onChange={(e) =>
+                  updateSource({ type: 'dict', dictCode: e.target.value })
+                }
+              />
+            </div>
+          ) : null}
+
+          {field.source?.type === 'options' ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-muted-foreground">静态选项列表</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-6 px-2 text-xs"
+                  onClick={() => {
+                    const current = field.source?.type === 'options' ? field.source.options : [];
+                    updateSource({
+                      type: 'options',
+                      options: [
+                        ...current,
+                        {
+                          value: `opt_${current.length + 1}`,
+                          label: `选项${current.length + 1}`,
+                        },
+                      ],
+                    });
+                  }}
+                >
+                  <Plus className="h-3 w-3" />
+                  添加选项
+                </Button>
+              </div>
+              {field.source.options.map((opt, idx) => (
+                <div key={idx} className="flex items-center gap-1.5">
+                  <Input
+                    value={opt.value}
+                    placeholder="值 (value)"
+                    className="h-7 text-xs"
+                    onChange={(e) => {
+                      const opts =
+                        field.source?.type === 'options'
+                          ? [...field.source.options]
+                          : [];
+                      opts[idx] = { ...opts[idx], value: e.target.value };
+                      updateSource({ type: 'options', options: opts });
+                    }}
+                  />
+                  <Input
+                    value={opt.label}
+                    placeholder="标签 (label)"
+                    className="h-7 text-xs"
+                    onChange={(e) => {
+                      const opts =
+                        field.source?.type === 'options'
+                          ? [...field.source.options]
+                          : [];
+                      opts[idx] = { ...opts[idx], label: e.target.value };
+                      updateSource({ type: 'options', options: opts });
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="h-7 w-7 shrink-0 text-destructive"
+                    aria-label="删除选项"
+                    onClick={() => {
+                      const opts =
+                        field.source?.type === 'options'
+                          ? field.source.options.filter((_, i) => i !== idx)
+                          : [];
+                      updateSource({ type: 'options', options: opts });
+                    }}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          {field.source?.type === 'page' ? (
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <Label htmlFor="field-source-page-code" className="text-xs">
+                  目标页面编码 (pageCode)
+                </Label>
+                <Input
+                  id="field-source-page-code"
+                  value={field.source.pageCode}
+                  placeholder="例如：supplier"
+                  onChange={(e) => {
+                    if (field.source?.type !== 'page') return;
+                    updateSource({ ...field.source, pageCode: e.target.value });
+                  }}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <Label htmlFor="field-source-page-val" className="text-xs">
+                    值字段 (valueField)
+                  </Label>
+                  <Input
+                    id="field-source-page-val"
+                    value={field.source.valueField}
+                    onChange={(e) => {
+                      if (field.source?.type !== 'page') return;
+                      updateSource({ ...field.source, valueField: e.target.value });
+                    }}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="field-source-page-lbl" className="text-xs">
+                    显示字段 (labelField)
+                  </Label>
+                  <Input
+                    id="field-source-page-lbl"
+                    value={field.source.labelField}
+                    onChange={(e) => {
+                      if (field.source?.type !== 'page') return;
+                      updateSource({ ...field.source, labelField: e.target.value });
+                    }}
+                  />
+                </div>
+              </div>
+              <KeyValueMapEditor
+                title="自动带出映射 (fill)"
+                keyPlaceholder="本表字段编码"
+                valuePlaceholder="来源字段编码"
+                value={field.source.fill}
+                onChange={(fill: FillMap | undefined) => {
+                  if (field.source?.type !== 'page') return;
+                  updateSource({ ...field.source, fill });
+                }}
+              />
+            </div>
+          ) : null}
+
+          {field.source?.type === 'entity' ? (
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <Label htmlFor="field-source-entity" className="text-xs">
+                  系统实体 (entity)
+                </Label>
+                <SimpleSelect
+                  id="field-source-entity"
+                  aria-label="系统实体"
+                  value={field.source.entity}
+                  onValueChange={(val) => {
+                    if (field.source?.type !== 'entity') return;
+                    updateSource({
+                      ...field.source,
+                      entity: val as 'user' | 'org' | 'post',
+                    });
+                  }}
+                  options={[
+                    { label: '用户 (user)', value: 'user' },
+                    { label: '机构 (org)', value: 'org' },
+                    { label: '岗位 (post)', value: 'post' },
+                  ]}
+                />
+              </div>
+              <KeyValueMapEditor
+                title="自动带出映射 (fill)"
+                keyPlaceholder="本表字段编码"
+                valuePlaceholder="实体字段编码"
+                value={field.source.fill}
+                onChange={(fill) => {
+                  if (field.source?.type !== 'entity') return;
+                  updateSource({ ...field.source, fill });
+                }}
+              />
+            </div>
+          ) : null}
+
+          {field.source?.type === 'sql' ? (
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <Label htmlFor="field-source-sql-code" className="text-xs">
+                  数据源编码 (datasourceCode)
+                </Label>
+                <Input
+                  id="field-source-sql-code"
+                  value={field.source.datasourceCode}
+                  placeholder="例如：active_suppliers"
+                  onChange={(e) => {
+                    if (field.source?.type !== 'sql') return;
+                    updateSource({
+                      ...field.source,
+                      datasourceCode: e.target.value,
+                    });
+                  }}
+                />
+              </div>
+              <KeyValueMapEditor
+                title="查询参数绑定 (params)"
+                keyPlaceholder="SQL 参数名"
+                valuePlaceholder="页面字段路径"
+                value={field.source.params}
+                onChange={(params) => {
+                  if (field.source?.type !== 'sql') return;
+                  updateSource({ ...field.source, params });
+                }}
+              />
+              <KeyValueMapEditor
+                title="自动带出映射 (fill)"
+                keyPlaceholder="本表字段编码"
+                valuePlaceholder="SQL 返回列名"
+                value={field.source.fill}
+                onChange={(fill) => {
+                  if (field.source?.type !== 'sql') return;
+                  updateSource({ ...field.source, fill });
+                }}
+              />
+            </div>
+          ) : null}
+        </div>
+      </TabsContent>
+
+      {/* 表单属性 */}
+      <TabsContent value="form" className="space-y-3 pt-1">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="field-form-span" className="text-xs">
+              栅格列跨度 (span)
+            </Label>
+            <SimpleSelect
+              id="field-form-span"
+              aria-label="栅格列跨度"
+              value={String(field.form?.span ?? 1)}
+              onValueChange={(val) =>
+                onChange({
+                  ...field,
+                  form: { ...field.form, span: Number(val) },
+                })
+              }
+              options={[
+                { label: '1 栏', value: '1' },
+                { label: '2 栏', value: '2' },
+                { label: '3 栏', value: '3' },
+                { label: '4 栏', value: '4' },
+              ]}
+            />
+          </div>
+
+          {scope === 'header' ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="field-form-group" className="text-xs">
+                所属分组 (group)
+              </Label>
+              <SimpleSelect
+                id="field-form-group"
+                aria-label="所属分组"
+                allowClear
+                clearLabel="默认分组"
+                value={field.form?.group ?? ''}
+                onValueChange={(val) =>
+                  onChange({
+                    ...field,
+                    form: { ...field.form, group: val || undefined },
+                  })
+                }
+                options={groups.map((g) => ({
+                  label: `${g.title} (${g.code})`,
+                  value: g.code,
+                }))}
+              />
+            </div>
+          ) : null}
+        </div>
+
+        <JsonLogicInput
+          key={`${field.code}-readonly`}
+          id="field-form-readonly-when"
+          label="只读条件 (readonlyWhen JSON Logic)"
+          value={field.form?.readonlyWhen}
+          onChange={(readonlyWhen) =>
+            onChange({
+              ...field,
+              form: { ...field.form, readonlyWhen },
+            })
+          }
+        />
+
+        <JsonLogicInput
+          key={`${field.code}-hidden`}
+          id="field-form-hidden-when"
+          label="隐藏条件 (hiddenWhen JSON Logic)"
+          value={field.form?.hiddenWhen}
+          onChange={(hiddenWhen) =>
+            onChange({
+              ...field,
+              form: { ...field.form, hiddenWhen },
+            })
+          }
+        />
+      </TabsContent>
+
+      {/* 列表属性 */}
+      <TabsContent value="list" className="space-y-3 pt-1">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="field-list-width" className="text-xs">
+              列宽 (px)
+            </Label>
+            <Input
+              id="field-list-width"
+              type="number"
+              min={60}
+              max={600}
+              value={field.list?.width ?? ''}
+              placeholder="自适应"
+              onChange={(e) =>
+                onChange({
+                  ...field,
+                  list: {
+                    show: field.list?.show ?? true,
+                    ...field.list,
+                    width: e.target.value ? Number(e.target.value) : undefined,
+                  },
+                })
+              }
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="field-list-summary" className="text-xs">
+              汇总方式 (summary)
+            </Label>
+            <SimpleSelect
+              id="field-list-summary"
+              aria-label="汇总方式"
+              allowClear
+              clearLabel="不汇总"
+              value={field.list?.summary ?? ''}
+              onValueChange={(val) =>
+                onChange({
+                  ...field,
+                  list: {
+                    show: field.list?.show ?? true,
+                    ...field.list,
+                    summary: (val || undefined) as FieldListSummary | undefined,
+                  },
+                })
+              }
+              options={[
+                { label: '求和 (sum)', value: 'sum' },
+                { label: '均值 (avg)', value: 'avg' },
+                { label: '计数 (count)', value: 'count' },
+              ]}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5 rounded-lg border border-border bg-muted/20 p-3">
+          <label className="flex items-center gap-2 text-xs font-medium">
+            <Switch
+              checked={field.list?.show ?? false}
+              onCheckedChange={(show) =>
+                onChange({
+                  ...field,
+                  list: { ...field.list, show },
+                })
+              }
+            />
+            <span>列表展示</span>
+          </label>
+          <label className="flex items-center gap-2 text-xs font-medium">
+            <Switch
+              checked={Boolean(field.list?.sortable)}
+              onCheckedChange={(sortable) =>
+                onChange({
+                  ...field,
+                  list: { show: field.list?.show ?? true, ...field.list, sortable },
+                })
+              }
+            />
+            <span>允许排序</span>
+          </label>
+          <label className="flex items-center gap-2 text-xs font-medium">
+            <Switch
+              checked={Boolean(field.list?.quickFilter)}
+              onCheckedChange={(quickFilter) =>
+                onChange({
+                  ...field,
+                  list: {
+                    show: field.list?.show ?? true,
+                    ...field.list,
+                    quickFilter,
+                  },
+                })
+              }
+            />
+            <span>快捷筛选</span>
+          </label>
+          <label className="flex items-center gap-2 text-xs font-medium">
+            <Switch
+              checked={Boolean(field.list?.condition)}
+              onCheckedChange={(condition) =>
+                onChange({
+                  ...field,
+                  list: {
+                    show: field.list?.show ?? true,
+                    ...field.list,
+                    condition,
+                  },
+                })
+              }
+            />
+            <span>高级条件</span>
+          </label>
+          <label className="flex items-center gap-2 text-xs font-medium">
+            <Switch
+              checked={Boolean(field.list?.columnFilter)}
+              onCheckedChange={(columnFilter) =>
+                onChange({
+                  ...field,
+                  list: {
+                    show: field.list?.show ?? true,
+                    ...field.list,
+                    columnFilter,
+                  },
+                })
+              }
+            />
+            <span>表头过滤</span>
+          </label>
+        </div>
+      </TabsContent>
+    </Tabs>
+  );
+}

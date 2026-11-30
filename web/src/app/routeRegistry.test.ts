@@ -17,7 +17,8 @@ describe('routeRegistry', () => {
       'system/menus',
       'system/dicts',
       'system/logs',
-      'lowcode/forms',
+      'lowcode/config',
+      'lowcode/datasources',
       'lowcode/runtime',
       'print/templates',
     ];
@@ -79,21 +80,56 @@ describe('routeRegistry', () => {
         ],
       },
       {
+        id: '6',
+        type: MenuType.Directory,
+        title: '低代码平台',
+        path: '/lc',
+        sort: 2,
+        visible: true,
+        client: MenuClient.Web,
+        children: [
+          {
+            id: '7',
+            parentId: '6',
+            type: MenuType.Menu,
+            title: '页面配置',
+            path: '/lc/pages',
+            component: 'lowcode/config',
+            permissionCode: 'lowcode:page:view',
+            sort: 1,
+            visible: true,
+            client: MenuClient.Web,
+          },
+          {
+            id: '8',
+            parentId: '6',
+            type: MenuType.Menu,
+            title: 'SQL 数据源',
+            path: '/lc/datasources',
+            component: 'lowcode/datasources',
+            permissionCode: 'lowcode:datasource:view',
+            sort: 2,
+            visible: true,
+            client: MenuClient.Web,
+          },
+        ],
+      },
+      {
         id: '5',
         type: MenuType.Menu,
         title: '采购单',
-        path: '/purchase-order',
+        path: '/lc/purchase_order',
         lowCodeFormId: '1001',
         lowCodeFormCode: 'purchase_order',
         permissionCode: 'lc:purchase_order:view',
-        sort: 2,
+        sort: 3,
         visible: true,
         client: MenuClient.Web,
       },
     ];
 
     const routes = buildDynamicRoutes(menus);
-    expect(routes).toHaveLength(2);
+    expect(routes).toHaveLength(4);
     expect(routes[0]).toMatchObject({
       id: '2',
       path: '/system/users',
@@ -102,8 +138,22 @@ describe('routeRegistry', () => {
       Component: ROUTE_COMPONENTS['system/users'],
     });
     expect(routes[1]).toMatchObject({
+      id: '7',
+      path: '/lc/pages',
+      componentKey: 'lowcode/config',
+      permissionCode: 'lowcode:page:view',
+      Component: ROUTE_COMPONENTS['lowcode/config'],
+    });
+    expect(routes[2]).toMatchObject({
+      id: '8',
+      path: '/lc/datasources',
+      componentKey: 'lowcode/datasources',
+      permissionCode: 'lowcode:datasource:view',
+      Component: ROUTE_COMPONENTS['lowcode/datasources'],
+    });
+    expect(routes[3]).toMatchObject({
       id: '5',
-      path: '/lowcode/runtime/purchase_order',
+      path: '/lc/purchase_order',
       componentKey: 'lowcode/runtime',
       lowCodeFormId: '1001',
       lowCodeFormCode: 'purchase_order',

@@ -22,9 +22,9 @@ import {
 
 const QUICK_ACTIONS = [
   {
-    title: '低代码表单设计',
-    desc: '可视化编排字段、校验规则并发布为动态业务菜单。',
-    path: '/lowcode/forms',
+    title: '低代码页面配置',
+    desc: '可视化配置主从模型、字段校验规则并发布为动态业务菜单。',
+    path: '/lc/pages',
     icon: FilePenLine,
     tone: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400',
   },
