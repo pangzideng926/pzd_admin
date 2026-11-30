@@ -2,6 +2,7 @@ using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Ddl;
+using Admin.Server.Features.LowCode.Transitions;
 using Admin.Server.Features.Print;
 using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
@@ -25,6 +26,7 @@ public static class DatabaseSeeder
             await PermissionActionMigrator.MigrateAsync(db, cancellationToken);
             await PageActionMigrator.MigrateAsync(db, cancellationToken);
             await LowCodeSystemColumnsMigrator.MigrateAsync(db, cancellationToken);
+            await TransitionSchemaMigrator.MigrateAsync(db, cancellationToken);
             await SerialRuleMigrator.MigrateAsync(db, cancellationToken);
             await PrintTemplateMigrator.MigrateAsync(db, cancellationToken);
             await SeedActionsAsync(db, cancellationToken);
@@ -252,6 +254,13 @@ public static class DatabaseSeeder
             ("新增数据源", "lowcode:datasource:create", 1),
             ("编辑数据源", "lowcode:datasource:update", 2),
             ("删除数据源", "lowcode:datasource:delete", 3));
+
+        var lowCodeTransitionsMenu = await EnsureMenu(lowCodeDir.Id, MenuType.Menu, "单据流转", "/lc/transitions", "lowcode/transitions", "SwapOutlined", "lowcode:transition:select", 3);
+        await EnsureButtons(lowCodeTransitionsMenu.Id,
+            ("新增流转规则", "lowcode:transition:create", 1),
+            ("编辑流转规则", "lowcode:transition:update", 2),
+            ("删除流转规则", "lowcode:transition:delete", 3),
+            ("更多操作", "lowcode:transition:other", 4));
 
         // Print
         var printDir = await EnsureMenu(0, MenuType.Directory, "打印管理", "/print", null, "PrinterOutlined", null, 30);

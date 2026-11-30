@@ -49,4 +49,12 @@ public class LcDocLink : EntityBase
     /// <summary>关联是否有效（目标行删除、作废或撤销时置 false 释放余量）。</summary>
     [SugarColumn(ColumnName = "is_active")]
     public bool IsActive { get; set; } = true;
+
+    /// <summary>是否已被同来源行新生成的下游单据替代（<c>supersede: true</c>）。</summary>
+    [SugarColumn(ColumnName = "is_superseded")]
+    public bool IsSuperseded { get; set; }
+
+    /// <summary>替代本关联记录的新下游单据主表 ID。</summary>
+    [SugarColumn(ColumnName = "superseded_by_id", IsNullable = true)]
+    public long? SupersededById { get; set; }
 }

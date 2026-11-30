@@ -5,6 +5,7 @@ using Admin.Server.Features.LowCode.Publish;
 using Admin.Server.Features.LowCode.Rules;
 using Admin.Server.Features.LowCode.Runtime;
 using Admin.Server.Features.LowCode.SystemBinding;
+using Admin.Server.Features.LowCode.Transitions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using SqlSugar;
@@ -56,6 +57,10 @@ public static class LowCodeServiceExtensions
         services.TryAddScoped<ILowCodeChangeLogService>(sp => sp.GetRequiredService<LowCodeChangeLogService>());
         services.TryAddScoped<LowCodeCommandPipeline>();
         services.TryAddScoped<ILowCodeRuntimeService, LowCodeRuntimeService>();
+
+        services.TryAddScoped<ITransitionConfigService, TransitionConfigService>();
+        services.TryAddScoped<ITransitionQuantityEngine, TransitionQuantityEngine>();
+        services.TryAddScoped<ISceneDefaultResolver, DefaultSceneDefaultResolver>();
 
         return services;
     }
