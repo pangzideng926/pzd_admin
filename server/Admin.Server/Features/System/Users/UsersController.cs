@@ -10,23 +10,23 @@ namespace Admin.Server.Features.System.Users;
 public sealed class UsersController(IUserService userService) : ControllerBase
 {
     [HttpGet]
-    [Permission("system:user:view")]
+    [Permission("system:user:select")]
     public async Task<ApiResult<PagedResult<UserDto>>> GetPage([FromQuery] UserPageQuery query, CancellationToken ct)
         => ApiResult.Ok(await userService.GetPageAsync(query, ct));
 
     [HttpGet("{id:long}")]
-    [Permission("system:user:view")]
+    [Permission("system:user:select")]
     public async Task<ApiResult<UserDto>> GetById(long id, CancellationToken ct)
         => ApiResult.Ok(await userService.GetByIdAsync(id, ct));
 
     [HttpPost]
-    [Permission("system:user:add")]
+    [Permission("system:user:create")]
     [OpLog("新增用户", "用户管理")]
     public async Task<ApiResult<UserDto>> Create([FromBody] UserSaveRequest request, CancellationToken ct)
         => ApiResult.Ok(await userService.CreateAsync(request, ct));
 
     [HttpPut("{id:long}")]
-    [Permission("system:user:edit")]
+    [Permission("system:user:update")]
     [OpLog("修改用户", "用户管理")]
     public async Task<ApiResult<UserDto>> Update(long id, [FromBody] UserSaveRequest request, CancellationToken ct)
         => ApiResult.Ok(await userService.UpdateAsync(id, request, ct));
@@ -41,7 +41,7 @@ public sealed class UsersController(IUserService userService) : ControllerBase
     }
 
     [HttpPost("{id:long}/reset-password")]
-    [Permission("system:user:resetPwd")]
+    [Permission("system:user:other")]
     [OpLog("重置用户密码", "用户管理")]
     public async Task<ApiResult> ResetPassword(long id, [FromBody] ResetPasswordRequest request, CancellationToken ct)
     {
@@ -50,7 +50,7 @@ public sealed class UsersController(IUserService userService) : ControllerBase
     }
 
     [HttpPost("{id:long}/force-logout")]
-    [Permission("system:user:edit")]
+    [Permission("system:user:update")]
     [OpLog("强制下线用户", "用户管理")]
     public async Task<ApiResult> ForceLogout(long id, [FromBody] ForceLogoutRequest? request, CancellationToken ct)
     {

@@ -101,7 +101,7 @@ public sealed class LowCodeRuntimeService(
     public async Task<RuntimePageMetaDto> GetMetaAsync(string code, CancellationToken ct = default)
     {
         var (userId, tenantId) = RequireAuthenticatedContext();
-        await EnsurePermissionAsync(code, "view", userId, tenantId, ct);
+        await EnsurePermissionAsync(code, PermissionActions.Select, userId, tenantId, ct);
 
         var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
         var fieldPermissions = await fieldPermissionProvider.GetFieldPermissionsAsync(page.Id, userId, tenantId, ct);
@@ -132,7 +132,7 @@ public sealed class LowCodeRuntimeService(
     {
         ArgumentNullException.ThrowIfNull(request);
         var (userId, tenantId) = RequireAuthenticatedContext();
-        await EnsurePermissionAsync(code, "view", userId, tenantId, ct);
+        await EnsurePermissionAsync(code, PermissionActions.Select, userId, tenantId, ct);
 
         var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
         var fieldPermissions = await fieldPermissionProvider.GetFieldPermissionsAsync(page.Id, userId, tenantId, ct);
@@ -362,7 +362,7 @@ public sealed class LowCodeRuntimeService(
         CancellationToken ct = default)
     {
         var (userId, tenantId) = RequireAuthenticatedContext();
-        await EnsurePermissionAsync(code, "view", userId, tenantId, ct);
+        await EnsurePermissionAsync(code, PermissionActions.Select, userId, tenantId, ct);
 
         var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
         var fieldPermissions = await fieldPermissionProvider.GetFieldPermissionsAsync(page.Id, userId, tenantId, ct);
@@ -386,7 +386,7 @@ public sealed class LowCodeRuntimeService(
         var (userId, tenantId) = RequireAuthenticatedContext();
         if (!options.SkipPermissionCheck)
         {
-            await EnsurePermissionAsync(code, "add", userId, tenantId, ct);
+            await EnsurePermissionAsync(code, PermissionActions.Create, userId, tenantId, ct);
         }
 
         var (page, config) = await LoadPublishedSnapshotAsync(code, ct);
@@ -626,7 +626,7 @@ public sealed class LowCodeRuntimeService(
         CancellationToken ct = default)
     {
         var (userId, tenantId) = RequireAuthenticatedContext();
-        await EnsurePermissionAsync(code, "edit", userId, tenantId, ct);
+        await EnsurePermissionAsync(code, PermissionActions.Update, userId, tenantId, ct);
 
         if (body.ValueKind != JsonValueKind.Object)
             throw new BizException("请求体必须是 JSON 对象");
@@ -1256,7 +1256,7 @@ public sealed class LowCodeRuntimeService(
             throw new BizException("非法的单据状态流转", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest);
         }
 
-        // 校验每条记录的状态流转合法性与对应操作权限（0<->1 需 confirm，1<->2 需 audit）
+        // 校验每条记录的状态流转合法性与对应操作权限（正向 0->1 / 1->2 需 audit，反向 1->0 / 2->1 需 unaudit）
         var requiredPermissions = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in matchingHeaders)
         {
@@ -1266,10 +1266,10 @@ public sealed class LowCodeRuntimeService(
 
             var perm = (fromStatus, request.To) switch
             {
-                (0, 1) => "confirm",
-                (1, 0) => "confirm",
-                (1, 2) => "audit",
-                (2, 1) => "audit",
+                (0, 1) => PermissionActions.Audit,
+                (1, 2) => PermissionActions.Audit,
+                (1, 0) => PermissionActions.Unaudit,
+                (2, 1) => PermissionActions.Unaudit,
                 _ => throw new BizException("非法的单据状态流转", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest)
             };
             requiredPermissions.Add(perm);
@@ -1445,7 +1445,11 @@ public sealed class LowCodeRuntimeService(
             .FirstOrDefault(a => string.Equals(a.Code, action, StringComparison.OrdinalIgnoreCase))
             ?? throw new BizException($"自定义操作 '{action}' 不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
 
-        await EnsurePermissionAsync(code, $"action:{customAction.Code}", userId, tenantId, ct);
+        await EnsurePermissionAsync(code, PermissionActions.Other, userId, tenantId, ct);
+        if (customAction.Standalone)
+        {
+            await EnsurePermissionAsync(code, $"action:{customAction.Code}", userId, tenantId, ct);
+        }
 
         var distinctIds = (request.Ids ?? []).Where(id => id > 0).Distinct().ToList();
         if (customAction.Multiple == false && distinctIds.Count > 1)

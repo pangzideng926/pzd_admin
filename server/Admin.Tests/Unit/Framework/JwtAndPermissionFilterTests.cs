@@ -41,8 +41,13 @@ public sealed class TestProbeController(ICurrentTenant currentTenant) : Controll
     public ApiResult<long?> AuthOnly() => ApiResult.Ok(currentTenant.TenantId);
 
     [HttpGet("perm")]
-    [Permission("system:user:add")]
+    [Permission("system:user:create")]
     public ApiResult<string> WithPerm() => ApiResult.Ok("perm-ok");
+
+    [HttpGet("perm-standalone")]
+    [Permission("lc:demo_order:other")]
+    [Permission("lc:demo_order:action:close_order")]
+    public ApiResult<string> WithStandalonePerm() => ApiResult.Ok("standalone-ok");
 
     [HttpPost("validate")]
     [AllowAnonymous]
@@ -136,7 +141,11 @@ public sealed class JwtAndPermissionFilterTests
             {
                 services.AddControllers().AddApplicationPart(typeof(TestProbeController).Assembly);
                 services.Replace(ServiceDescriptor.Scoped<ITokenValidator, DefaultTokenValidator>());
-                services.AddScoped<IPermissionProvider>(_ => new StubPermissionProvider(new HashSet<string> { "system:user:list" }));
+                services.AddScoped<IPermissionProvider>(_ => new StubPermissionProvider(new HashSet<string>
+                {
+                    "system:user:select",
+                    "lc:demo_order:other"
+                }));
                 services.AddScoped<IValidator<SamplePayload>, SamplePayloadValidator>();
             });
         });
@@ -164,6 +173,10 @@ public sealed class JwtAndPermissionFilterTests
         var forbiddenJson = await forbiddenRes.Content.ReadFromJsonAsync<JsonElement>();
         forbiddenJson.GetProperty("code").GetInt32().Should().Be(403);
         forbiddenJson.GetProperty("data").ValueKind.Should().Be(JsonValueKind.Null);
+
+        // Standalone action requires BOTH other and action:{code}; having only other returns 403
+        var standaloneForbiddenRes = await client.GetAsync("/api/v1/test-probe/perm-standalone");
+        standaloneForbiddenRes.StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         // Non-super-admin sending mismatched X-Tenant-Id => 403
         using var mismatchReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/test-probe/auth-only");
@@ -236,5 +249,38 @@ public sealed class JwtAndPermissionFilterTests
         var json = await res.Content.ReadAsStringAsync();
         json.Should().Contain("\"Bearer\"");
         json.Should().Contain("\"X-Tenant-Id\"");
+    }
+
+    [Fact]
+    public void PermissionActions_ShouldExposeNineStandardActions_And_ParseStandardOrStandaloneCodes()
+    {
+        PermissionActions.All.Should().Equal(
+            PermissionActions.Select,
+            PermissionActions.Create,
+            PermissionActions.Update,
+            PermissionActions.Delete,
+            PermissionActions.Import,
+            PermissionActions.Export,
+            PermissionActions.Audit,
+            PermissionActions.Unaudit,
+            PermissionActions.Other);
+
+        PermissionActions.BuiltinDefinitions.Should().HaveCount(9);
+        PermissionActions.IsStandardAction("unaudit").Should().BeTrue();
+        PermissionActions.IsStandardAction("view").Should().BeFalse();
+
+        PermissionActions.TryParse("system:user:select", out var std).Should().BeTrue();
+        std.Scope.Should().Be("system:user");
+        std.Action.Should().Be("select");
+        std.IsStandalone.Should().BeFalse();
+        std.StandaloneCode.Should().BeNull();
+
+        PermissionActions.TryParse("lc:purchase_order:action:close_order", out var standalone).Should().BeTrue();
+        standalone.Scope.Should().Be("lc:purchase_order");
+        standalone.Action.Should().Be("action");
+        standalone.IsStandalone.Should().BeTrue();
+        standalone.StandaloneCode.Should().Be("close_order");
+
+        PermissionActions.TryParse("invalid", out _).Should().BeFalse();
     }
 }

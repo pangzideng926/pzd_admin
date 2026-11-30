@@ -395,7 +395,7 @@ public sealed class LowCodeRuntimeBasicTests
         var meJson = await (await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/auth/me", adminToken)))
             .Content.ReadFromJsonAsync<JsonElement>();
         var perms = meJson.GetProperty("data").GetProperty("permissions").EnumerateArray().Select(x => x.GetString()!).ToList();
-        perms.Should().Contain(["lc:purchase_order:view", "lc:purchase_order:add", "lc:purchase_order:edit", "lc:purchase_order:delete"]);
+        perms.Should().Contain(["lc:purchase_order:select", "lc:purchase_order:create", "lc:purchase_order:update", "lc:purchase_order:delete"]);
 
         using (var scope = app.Factory.Services.CreateScope())
         {
@@ -413,7 +413,7 @@ public sealed class LowCodeRuntimeBasicTests
         metaData.GetProperty("code").GetString().Should().Be("purchase_order");
         metaData.GetProperty("name").GetString().Should().Be("采购单");
         metaData.GetProperty("version").GetInt32().Should().Be(1);
-        metaData.GetProperty("permissions").EnumerateArray().Select(x => x.GetString()!).Should().Contain("lc:purchase_order:add");
+        metaData.GetProperty("permissions").EnumerateArray().Select(x => x.GetString()!).Should().Contain("lc:purchase_order:create");
 
         // 3. 修改草稿（不发布）不得影响运行时快照！
         var draftConfig = BuildPurchaseOrderConfig(name: "采购单_草稿未发布改名");
@@ -451,7 +451,7 @@ public sealed class LowCodeRuntimeBasicTests
                 var org = await db.Queryable<SysOrg>().FirstAsync(o => o.TenantId == tenantId && !o.IsDeleted);
                 rootOrgId = org.Id;
 
-                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:purchase_order:view" && !m.IsDeleted);
+                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:purchase_order:select" && !m.IsDeleted);
                 viewMenuId = viewMenu.Id;
 
                 var viewerRole = new SysRole

@@ -672,7 +672,7 @@ public sealed class LowCodeChangeLogTests
             {
                 var tenantId = (await db.Queryable<SysTenant>().FirstAsync(t => t.Code == "default" && !t.IsDeleted)).Id;
                 var rootOrg = await db.Queryable<SysOrg>().FirstAsync(o => o.TenantId == tenantId && o.ParentId == 0 && !o.IsDeleted);
-                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:cl_order:view" && !m.IsDeleted);
+                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:cl_order:select" && !m.IsDeleted);
 
                 auditorRoleId = SnowFlakeSingle.Instance.NextId();
                 var selfRoleId = SnowFlakeSingle.Instance.NextId();

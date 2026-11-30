@@ -1,4 +1,6 @@
+using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
+using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
 using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.Orgs.Entities;
@@ -16,6 +18,8 @@ public static class DatabaseSeeder
         using (db.WithoutTenantFilter())
         using (db.WithoutDataScopeFilter())
         {
+            await PermissionActionMigrator.MigrateAsync(db, cancellationToken);
+            await SeedActionsAsync(db, cancellationToken);
             var (menus, newlySeededMenuIds) = await SeedMenusAsync(db, cancellationToken);
 
             var defaultTenant = await EnsureTenantWithAdminAsync(
@@ -53,6 +57,36 @@ public static class DatabaseSeeder
 
             await SeedDefaultDictsAsync(db, defaultTenant.Tenant.Id, cancellationToken);
             await SeedDefaultDictsAsync(db, demoTenant.Tenant.Id, cancellationToken);
+        }
+    }
+
+    private static async Task SeedActionsAsync(ISqlSugarClient db, CancellationToken ct)
+    {
+        var existingCodes = (await db.Queryable<SysAction>()
+                .Where(a => !a.IsDeleted)
+                .Select(a => a.Code)
+                .ToListAsync(ct))
+            .ToHashSet(StringComparer.Ordinal);
+
+        var now = DateTime.UtcNow;
+        var toInsert = PermissionActions.BuiltinDefinitions
+            .Where(def => !existingCodes.Contains(def.Code))
+            .Select(def => new SysAction
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                Code = def.Code,
+                Name = def.Name,
+                Sort = def.Sort,
+                IsBuiltin = true,
+                Description = def.Description,
+                CreatedAt = now,
+                UpdatedAt = now
+            })
+            .ToList();
+
+        if (toInsert.Count > 0)
+        {
+            await db.Insertable(toInsert).ExecuteCommandAsync(ct);
         }
     }
 
@@ -126,76 +160,76 @@ public static class DatabaseSeeder
         // System Management Directory
         var systemDir = await EnsureMenu(0, MenuType.Directory, "系统管理", "/system", null, "SettingOutlined", null, 10);
 
-        var tenantsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "租户管理", "/system/tenants", "system/tenants", "ApartmentOutlined", "system:tenant:view", 1);
+        var tenantsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "租户管理", "/system/tenants", "system/tenants", "ApartmentOutlined", "system:tenant:select", 1);
         await EnsureButtons(tenantsMenu.Id,
-            ("新增租户", "system:tenant:add", 1),
-            ("编辑租户", "system:tenant:edit", 2),
+            ("新增租户", "system:tenant:create", 1),
+            ("编辑租户", "system:tenant:update", 2),
             ("删除租户", "system:tenant:delete", 3),
-            ("授权菜单", "system:tenant:menu", 4));
+            ("授权菜单", "system:tenant:other", 4));
 
-        var orgsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "机构管理", "/system/orgs", "system/orgs", "ClusterOutlined", "system:org:view", 2);
+        var orgsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "机构管理", "/system/orgs", "system/orgs", "ClusterOutlined", "system:org:select", 2);
         await EnsureButtons(orgsMenu.Id,
-            ("新增机构", "system:org:add", 1),
-            ("编辑机构", "system:org:edit", 2),
+            ("新增机构", "system:org:create", 1),
+            ("编辑机构", "system:org:update", 2),
             ("删除机构", "system:org:delete", 3));
 
-        var postsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "岗位管理", "/system/posts", "system/posts", "IdcardOutlined", "system:post:view", 3);
+        var postsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "岗位管理", "/system/posts", "system/posts", "IdcardOutlined", "system:post:select", 3);
         await EnsureButtons(postsMenu.Id,
-            ("新增岗位", "system:post:add", 1),
-            ("编辑岗位", "system:post:edit", 2),
+            ("新增岗位", "system:post:create", 1),
+            ("编辑岗位", "system:post:update", 2),
             ("删除岗位", "system:post:delete", 3));
 
-        var usersMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "用户管理", "/system/users", "system/users", "UserOutlined", "system:user:view", 4);
+        var usersMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "用户管理", "/system/users", "system/users", "UserOutlined", "system:user:select", 4);
         await EnsureButtons(usersMenu.Id,
-            ("新增用户", "system:user:add", 1),
-            ("编辑用户", "system:user:edit", 2),
+            ("新增用户", "system:user:create", 1),
+            ("编辑用户", "system:user:update", 2),
             ("删除用户", "system:user:delete", 3),
-            ("重置密码", "system:user:resetPwd", 4));
+            ("重置密码", "system:user:other", 4));
 
-        var rolesMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "角色管理", "/system/roles", "system/roles", "TeamOutlined", "system:role:view", 5);
+        var rolesMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "角色管理", "/system/roles", "system/roles", "TeamOutlined", "system:role:select", 5);
         await EnsureButtons(rolesMenu.Id,
-            ("新增角色", "system:role:add", 1),
-            ("编辑角色", "system:role:edit", 2),
+            ("新增角色", "system:role:create", 1),
+            ("编辑角色", "system:role:update", 2),
             ("删除角色", "system:role:delete", 3));
 
-        var menusMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "菜单管理", "/system/menus", "system/menus", "MenuOutlined", "system:menu:view", 6);
+        var menusMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "菜单管理", "/system/menus", "system/menus", "MenuOutlined", "system:menu:select", 6);
         await EnsureButtons(menusMenu.Id,
-            ("新增菜单", "system:menu:add", 1),
-            ("编辑菜单", "system:menu:edit", 2),
+            ("新增菜单", "system:menu:create", 1),
+            ("编辑菜单", "system:menu:update", 2),
             ("删除菜单", "system:menu:delete", 3));
 
-        var dictsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "字典管理", "/system/dicts", "system/dicts", "BookOutlined", "system:dict:view", 7);
+        var dictsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "字典管理", "/system/dicts", "system/dicts", "BookOutlined", "system:dict:select", 7);
         await EnsureButtons(dictsMenu.Id,
-            ("新增字典", "system:dict:add", 1),
-            ("编辑字典", "system:dict:edit", 2),
+            ("新增字典", "system:dict:create", 1),
+            ("编辑字典", "system:dict:update", 2),
             ("删除字典", "system:dict:delete", 3));
 
-        var logsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "日志管理", "/system/logs", "system/logs", "FileTextOutlined", "system:log:view", 8);
+        var logsMenu = await EnsureMenu(systemDir.Id, MenuType.Menu, "日志管理", "/system/logs", "system/logs", "FileTextOutlined", "system:log:select", 8);
         await EnsureButtons(logsMenu.Id,
             ("导出日志", "system:log:export", 1),
-            ("清理日志", "system:log:clean", 2));
+            ("清理日志", "system:log:other", 2));
 
         // 低代码平台
         var lowCodeDir = await EnsureMenu(0, MenuType.Directory, "低代码平台", "/lc", null, "AppstoreOutlined", null, 20);
-        var lowCodePagesMenu = await EnsureMenu(lowCodeDir.Id, MenuType.Menu, "页面配置", "/lc/pages", "lowcode/config", "FormOutlined", "lowcode:page:view", 1);
+        var lowCodePagesMenu = await EnsureMenu(lowCodeDir.Id, MenuType.Menu, "页面配置", "/lc/pages", "lowcode/config", "FormOutlined", "lowcode:page:select", 1);
         await EnsureButtons(lowCodePagesMenu.Id,
-            ("新增页面", "lowcode:page:add", 1),
-            ("编辑页面", "lowcode:page:edit", 2),
+            ("新增页面", "lowcode:page:create", 1),
+            ("编辑页面", "lowcode:page:update", 2),
             ("删除页面", "lowcode:page:delete", 3),
-            ("发布页面", "lowcode:page:publish", 4));
+            ("发布页面", "lowcode:page:other", 4));
 
-        var lowCodeDataSourcesMenu = await EnsureMenu(lowCodeDir.Id, MenuType.Menu, "SQL 数据源", "/lc/datasources", "lowcode/datasources", "DatabaseOutlined", "lowcode:datasource:view", 2);
+        var lowCodeDataSourcesMenu = await EnsureMenu(lowCodeDir.Id, MenuType.Menu, "SQL 数据源", "/lc/datasources", "lowcode/datasources", "DatabaseOutlined", "lowcode:datasource:select", 2);
         await EnsureButtons(lowCodeDataSourcesMenu.Id,
-            ("新增数据源", "lowcode:datasource:add", 1),
-            ("编辑数据源", "lowcode:datasource:edit", 2),
+            ("新增数据源", "lowcode:datasource:create", 1),
+            ("编辑数据源", "lowcode:datasource:update", 2),
             ("删除数据源", "lowcode:datasource:delete", 3));
 
         // Print
         var printDir = await EnsureMenu(0, MenuType.Directory, "打印管理", "/print", null, "PrinterOutlined", null, 30);
-        var printTemplatesMenu = await EnsureMenu(printDir.Id, MenuType.Menu, "打印模板", "/print/templates", "print/templates", "FileDoneOutlined", "print:template:view", 1);
+        var printTemplatesMenu = await EnsureMenu(printDir.Id, MenuType.Menu, "打印模板", "/print/templates", "print/templates", "FileDoneOutlined", "print:template:select", 1);
         await EnsureButtons(printTemplatesMenu.Id,
-            ("新增模板", "print:template:add", 1),
-            ("编辑模板", "print:template:edit", 2),
+            ("新增模板", "print:template:create", 1),
+            ("编辑模板", "print:template:update", 2),
             ("删除模板", "print:template:delete", 3));
 
         return (allMenus, newlySeededIds);

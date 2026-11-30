@@ -234,7 +234,7 @@ public sealed class LowCodeUserPrefsService(
         if (!currentUser.IsSuperAdmin && !currentUser.IsTenantAdmin)
         {
             var perms = await permissionProvider.GetPermissionsAsync(userId, tenantId, ct);
-            if (!perms.Contains($"lc:{code}:view"))
+            if (!perms.Contains($"lc:{code}:{PermissionActions.Select}"))
                 throw new BizException("没有操作权限", StatusCodes.Status403Forbidden, StatusCodes.Status403Forbidden);
         }
 

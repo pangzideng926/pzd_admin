@@ -34,7 +34,7 @@ public sealed class LowCodeDatasourcesController(ISqlDatasourceService datasourc
     /// <summary>新建平台级 SQL 数据源。</summary>
     [HttpPost]
     [SuperAdminOnly]
-    [Permission("lowcode:datasource:add")]
+    [Permission("lowcode:datasource:create")]
     [OpLog("新增SQL数据源", "低代码数据源")]
     public async Task<ApiResult<SqlDatasourceDto>> Create(
         [FromBody] SaveSqlDatasourceRequest request,
@@ -44,7 +44,7 @@ public sealed class LowCodeDatasourcesController(ISqlDatasourceService datasourc
     /// <summary>更新平台级 SQL 数据源。</summary>
     [HttpPut("{id:long}")]
     [SuperAdminOnly]
-    [Permission("lowcode:datasource:edit")]
+    [Permission("lowcode:datasource:update")]
     [OpLog("编辑SQL数据源", "低代码数据源")]
     public async Task<ApiResult<SqlDatasourceDto>> Update(
         long id,
@@ -66,7 +66,7 @@ public sealed class LowCodeDatasourcesController(ISqlDatasourceService datasourc
     /// <summary>试运行未保存的 SQL 数据源。</summary>
     [HttpPost("test")]
     [SuperAdminOnly]
-    [Permission("lowcode:datasource:edit")]
+    [Permission("lowcode:datasource:update")]
     [OpLog("试运行SQL数据源", "低代码数据源")]
     public async Task<ApiResult<SqlDatasourceTestResult>> TestAdhoc(
         [FromBody] TestSqlDatasourceRequest request,
@@ -76,7 +76,7 @@ public sealed class LowCodeDatasourcesController(ISqlDatasourceService datasourc
     /// <summary>试运行已保存的 SQL 数据源。</summary>
     [HttpPost("{id:long}/test")]
     [SuperAdminOnly]
-    [Permission("lowcode:datasource:edit")]
+    [Permission("lowcode:datasource:update")]
     [OpLog("测试已保存SQL数据源", "低代码数据源")]
     public async Task<ApiResult<SqlDatasourceTestResult>> TestById(
         long id,

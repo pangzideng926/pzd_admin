@@ -185,9 +185,9 @@ public sealed class PrintTemplateTests
             .GetProperty("data").GetProperty("permissions").EnumerateArray().Select(x => x.GetString()!).ToList();
         perms.Should().Contain(
         [
-            "print:template:view",
-            "print:template:add",
-            "print:template:edit",
+            "print:template:select",
+            "print:template:create",
+            "print:template:update",
             "print:template:delete"
         ]);
 
@@ -203,9 +203,9 @@ public sealed class PrintTemplateTests
                     .ToListAsync();
                 printMenuCodes.Select(x => x.PermissionCode).Should().BeEquivalentTo(
                 [
-                    "print:template:view",
-                    "print:template:add",
-                    "print:template:edit",
+                    "print:template:select",
+                    "print:template:create",
+                    "print:template:update",
                     "print:template:delete"
                 ]);
 
@@ -430,7 +430,7 @@ public sealed class PrintTemplateTests
             {
                 var defaultTenant = await db.Queryable<SysTenant>().Where(t => t.Code == "default").FirstAsync();
                 var rootOrg = await db.Queryable<SysOrg>().Where(o => o.TenantId == defaultTenant.Id && o.ParentId == 0).FirstAsync();
-                var viewMenu = await db.Queryable<SysMenu>().Where(m => m.PermissionCode == "print:template:view").FirstAsync();
+                var viewMenu = await db.Queryable<SysMenu>().Where(m => m.PermissionCode == "print:template:select").FirstAsync();
 
                 var roleViewOnly = new SysRole
                 {

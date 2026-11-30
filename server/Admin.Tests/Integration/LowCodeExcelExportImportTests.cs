@@ -390,7 +390,7 @@ public sealed class LowCodeExcelExportImportTests
             {
                 var tenantId = (await db.Queryable<SysTenant>().FirstAsync(t => t.Code == "default" && !t.IsDeleted)).Id;
                 var rootOrg = await db.Queryable<SysOrg>().FirstAsync(o => o.TenantId == tenantId && o.ParentId == 0 && !o.IsDeleted);
-                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:po_xlsx_exp:view" && !m.IsDeleted);
+                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:po_xlsx_exp:select" && !m.IsDeleted);
                 var exportMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:po_xlsx_exp:export" && !m.IsDeleted);
 
                 exporterRoleId = SnowFlakeSingle.Instance.NextId();
@@ -538,7 +538,7 @@ public sealed class LowCodeExcelExportImportTests
             {
                 var tenantId = (await db.Queryable<SysTenant>().FirstAsync(t => t.Code == "default" && !t.IsDeleted)).Id;
                 var rootOrg = await db.Queryable<SysOrg>().FirstAsync(o => o.TenantId == tenantId && o.ParentId == 0 && !o.IsDeleted);
-                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:po_tpl_map:view" && !m.IsDeleted);
+                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:po_tpl_map:select" && !m.IsDeleted);
                 var importMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:po_tpl_map:import" && !m.IsDeleted);
                 importMenu.Should().NotBeNull("PagePublishService 应根据 BuiltinActionsConfig.Import 生成 lc:{code}:import 按钮权限");
 
@@ -729,8 +729,8 @@ public sealed class LowCodeExcelExportImportTests
                 var tenantId = (await db.Queryable<SysTenant>().FirstAsync(t => t.Code == "default" && !t.IsDeleted)).Id;
                 var rootOrg = await db.Queryable<SysOrg>().FirstAsync(o => o.TenantId == tenantId && o.ParentId == 0 && !o.IsDeleted);
 
-                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:po_imp_exec:view" && !m.IsDeleted);
-                var addMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:po_imp_exec:add" && !m.IsDeleted);
+                var viewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:po_imp_exec:select" && !m.IsDeleted);
+                var addMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:po_imp_exec:create" && !m.IsDeleted);
                 var importMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "lc:po_imp_exec:import" && !m.IsDeleted);
 
                 var viewRole = new SysRole { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, Name = "仅查看", Code = "po_view_only", DataScope = DataScopeType.All, Status = 1 };

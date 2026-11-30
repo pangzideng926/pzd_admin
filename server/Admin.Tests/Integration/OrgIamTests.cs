@@ -440,8 +440,8 @@ public sealed class OrgIamTests
             var tenantCtx = scope.ServiceProvider.GetRequiredService<ICurrentTenant>();
             await db.Insertable(new List<SysMenu>
             {
-                new() { Id = menuUserViewId, ParentId = 0, Type = MenuType.Button, Title = "查看用户", PermissionCode = "system:user:view" },
-                new() { Id = menuUserAddId, ParentId = 0, Type = MenuType.Button, Title = "新增用户", PermissionCode = "system:user:add" }
+                new() { Id = menuUserViewId, ParentId = 0, Type = MenuType.Button, Title = "查看用户", PermissionCode = "system:user:select" },
+                new() { Id = menuUserAddId, ParentId = 0, Type = MenuType.Button, Title = "新增用户", PermissionCode = "system:user:create" }
             }).ExecuteCommandAsync();
 
             using (tenantCtx.Change(tenant.TenantId))

@@ -11,24 +11,24 @@ namespace Admin.Server.Features.System.Tenants;
 public sealed class TenantsController(ITenantService tenantService) : ControllerBase
 {
     [HttpGet]
-    [Permission("system:tenant:view")]
+    [Permission("system:tenant:select")]
     public async Task<ApiResult<PagedResult<TenantDto>>> GetPaged(
         [FromQuery] TenantQuery query,
         CancellationToken cancellationToken)
         => ApiResult.Ok(await tenantService.GetPagedAsync(query, cancellationToken));
 
     [HttpGet("all")]
-    [Permission("system:tenant:view")]
+    [Permission("system:tenant:select")]
     public async Task<ApiResult<IReadOnlyList<TenantDto>>> GetAll(CancellationToken cancellationToken)
         => ApiResult.Ok(await tenantService.GetAllAsync(cancellationToken));
 
     [HttpGet("{id:long}")]
-    [Permission("system:tenant:view")]
+    [Permission("system:tenant:select")]
     public async Task<ApiResult<TenantDto>> GetById(long id, CancellationToken cancellationToken)
         => ApiResult.Ok(await tenantService.GetByIdAsync(id, cancellationToken));
 
     [HttpPost]
-    [Permission("system:tenant:add")]
+    [Permission("system:tenant:create")]
     [OpLog("新增租户", "租户管理")]
     public async Task<ApiResult<TenantDto>> Create(
         [FromBody] TenantSaveRequest request,
@@ -36,7 +36,7 @@ public sealed class TenantsController(ITenantService tenantService) : Controller
         => ApiResult.Ok(await tenantService.CreateAsync(request, cancellationToken));
 
     [HttpPut("{id:long}")]
-    [Permission("system:tenant:edit")]
+    [Permission("system:tenant:update")]
     [OpLog("修改租户", "租户管理")]
     public async Task<ApiResult<TenantDto>> Update(
         long id,
@@ -54,12 +54,12 @@ public sealed class TenantsController(ITenantService tenantService) : Controller
     }
 
     [HttpGet("{id:long}/menus")]
-    [Permission("system:tenant:menu")]
+    [Permission("system:tenant:other")]
     public async Task<ApiResult<IReadOnlyList<long>>> GetMenuIds(long id, CancellationToken cancellationToken)
         => ApiResult.Ok(await tenantService.GetMenuIdsAsync(id, cancellationToken));
 
     [HttpPut("{id:long}/menus")]
-    [Permission("system:tenant:menu")]
+    [Permission("system:tenant:other")]
     [OpLog("授权租户菜单", "租户管理")]
     public async Task<ApiResult> SetMenus(
         long id,

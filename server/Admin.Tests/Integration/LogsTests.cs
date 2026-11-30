@@ -460,8 +460,8 @@ public sealed class LogsTests
                 var defaultTenant = await db.Queryable<SysTenant>().FirstAsync(t => t.Code == "default" && !t.IsDeleted);
                 defaultTenantId = defaultTenant.Id;
                 var rootOrg = await db.Queryable<SysOrg>().FirstAsync(o => o.TenantId == defaultTenantId && !o.IsDeleted);
-                var logViewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "system:log:view" && !m.IsDeleted);
-                var logCleanMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "system:log:clean" && !m.IsDeleted);
+                var logViewMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "system:log:select" && !m.IsDeleted);
+                var logCleanMenu = await db.Queryable<SysMenu>().FirstAsync(m => m.PermissionCode == "system:log:other" && !m.IsDeleted);
 
                 // Verify demo tenant has view & export, NOT clean
                 var demoMenuIds = (await db.Queryable<SysTenantMenu>()

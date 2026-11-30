@@ -237,7 +237,7 @@ public sealed class SqlDatasourceService(
 
         var tenantId = currentTenant.TenantId ?? currentUser.TenantId ?? 0;
         var perms = await permissionProvider.GetPermissionsAsync(currentUser.UserId.Value, tenantId, ct);
-        if (!perms.Contains("lowcode:datasource:view") && !perms.Contains("lowcode:page:view"))
+        if (!perms.Contains("lowcode:datasource:select") && !perms.Contains("lowcode:page:select"))
         {
             throw new BizException("没有操作权限", StatusCodes.Status403Forbidden, StatusCodes.Status403Forbidden);
         }
