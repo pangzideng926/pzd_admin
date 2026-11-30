@@ -163,7 +163,9 @@ internal sealed class LowCodeRuntimeValidator(
         IReadOnlyDictionary<string, Dictionary<long, Dictionary<string, object?>>>? existingDetailsByTable,
         IReadOnlyDictionary<string, string> fieldPermissions,
         List<ValidationFailure> failures,
-        out HashSet<string> headerConversionErrorFields)
+        out HashSet<string> headerConversionErrorFields,
+        IReadOnlySet<string>? writebackProtectedPaths = null,
+        bool allowIncompleteDraft = false)
     {
         if (body.ValueKind != JsonValueKind.Object)
         {
@@ -173,12 +175,13 @@ internal sealed class LowCodeRuntimeValidator(
         var payload = new ValidatedSavePayload();
         headerConversionErrorFields = new HashSet<string>(StringComparer.Ordinal);
 
-        // 1. 单头类型转换、默认值注入与权限/流水号裁剪
+        // 1. 单头类型转换、默认值注入与权限/流水号/回写槽位裁剪
         var headerFields = config.Header?.Fields ?? [];
         foreach (var field in headerFields)
         {
             var permPath = $"header.{field.Code}";
-            var isReadOnlyOrHidden = IsReadOnlyOrHidden(fieldPermissions, permPath);
+            var isWritebackProtected = writebackProtectedPaths is not null && writebackProtectedPaths.Contains(permPath);
+            var isReadOnlyOrHidden = IsReadOnlyOrHidden(fieldPermissions, permPath) || isWritebackProtected;
             var isSerial = IsSerialField(field);
 
             object? convertedValue = null;
@@ -216,14 +219,28 @@ internal sealed class LowCodeRuntimeValidator(
                 {
                     if (!TryConvertFieldValue(field, rawEl, out convertedValue, out var errMsg))
                     {
-                        failures.Add(new ValidationFailure($"head.{field.Code}", errMsg!));
+                        if (!allowIncompleteDraft)
+                        {
+                            failures.Add(new ValidationFailure($"head.{field.Code}", errMsg!));
+                        }
                         hasConversionError = true;
+                        convertedValue = null;
                     }
                 }
 
                 if (!hasConversionError && !isUpdate && IsNullOrEmptyValue(convertedValue))
                 {
                     convertedValue = ResolveNonSerialDefault(field);
+                }
+
+                if (!isUpdate && isWritebackProtected && convertedValue is null && field.DataType is "decimal" or "int")
+                {
+                    convertedValue = field.DataType == "int" ? 0 : 0m;
+                }
+
+                if (allowIncompleteDraft && convertedValue is null && field.Required)
+                {
+                    convertedValue = ResolveIncompleteDraftNotNullFallback(field);
                 }
             }
 
@@ -381,7 +398,8 @@ internal sealed class LowCodeRuntimeValidator(
                 foreach (var field in detail.Fields ?? [])
                 {
                     var permPath = $"details.{detail.Code}.{field.Code}";
-                    var isReadOnlyOrHidden = IsReadOnlyOrHidden(fieldPermissions, permPath);
+                    var isWritebackProtected = writebackProtectedPaths is not null && writebackProtectedPaths.Contains(permPath);
+                    var isReadOnlyOrHidden = IsReadOnlyOrHidden(fieldPermissions, permPath) || isWritebackProtected;
                     var isSerial = IsSerialField(field);
                     var fieldPath = $"{rowPrefix}.{field.Code}";
 
@@ -419,14 +437,28 @@ internal sealed class LowCodeRuntimeValidator(
                         {
                             if (!TryConvertFieldValue(field, rawEl, out convertedValue, out var errMsg))
                             {
-                                failures.Add(new ValidationFailure(fieldPath, errMsg!));
+                                if (!allowIncompleteDraft)
+                                {
+                                    failures.Add(new ValidationFailure(fieldPath, errMsg!));
+                                }
                                 hasConversionError = true;
+                                convertedValue = null;
                             }
                         }
 
                         if (!hasConversionError && isNewRow && IsNullOrEmptyValue(convertedValue))
                         {
                             convertedValue = ResolveNonSerialDefault(field);
+                        }
+
+                        if (isNewRow && isWritebackProtected && convertedValue is null && field.DataType is "decimal" or "int")
+                        {
+                            convertedValue = field.DataType == "int" ? 0 : 0m;
+                        }
+
+                        if (allowIncompleteDraft && convertedValue is null && field.Required)
+                        {
+                            convertedValue = ResolveIncompleteDraftNotNullFallback(field);
                         }
                     }
 
@@ -650,8 +682,14 @@ internal sealed class LowCodeRuntimeValidator(
         long? existingHeaderId,
         HashSet<string> headerConversionErrorFields,
         List<ValidationFailure> failures,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool allowIncompleteDraft = false)
     {
+        if (allowIncompleteDraft)
+        {
+            return;
+        }
+
         var dictCache = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var pageCache = new Dictionary<string, (LcPage? Page, PageConfig? Config)>(StringComparer.Ordinal);
 
@@ -1638,6 +1676,15 @@ internal sealed class LowCodeRuntimeValidator(
     internal static bool IsHidden(IReadOnlyDictionary<string, string> fieldPermissions, string path)
         => fieldPermissions.TryGetValue(path, out var mode)
            && mode == FieldPermissionMode.Hidden;
+
+    private static object ResolveIncompleteDraftNotNullFallback(FieldConfig field)
+        => field.DataType switch
+        {
+            "int" => 0,
+            "decimal" => 0m,
+            "bool" => false,
+            _ => string.Empty
+        };
 
     private static string? ResolveSourceType(DataSourceRef source)
     {

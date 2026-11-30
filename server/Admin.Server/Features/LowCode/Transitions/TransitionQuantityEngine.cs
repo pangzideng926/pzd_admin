@@ -111,6 +111,17 @@ public interface ITransitionQuantityEngine
         IReadOnlyList<FieldConfig>? sourceFields = null,
         CancellationToken ct = default);
 
+    Task<EffectiveRemainingResult> ComputeSourceLineRemainingExcludingTargetAsync(
+        TransitionRuleConfig rule,
+        string sourcePage,
+        long sourceId,
+        long? sourceLineId,
+        IReadOnlyDictionary<string, object?> sourceRow,
+        IReadOnlyList<FieldConfig>? sourceFields,
+        string? excludeTargetPage,
+        long? excludeTargetId,
+        CancellationToken ct = default);
+
     Task<string?> BuildOccupiedDetailMessageAsync(
         string sourcePage,
         long sourceId,
@@ -415,7 +426,7 @@ public sealed class TransitionQuantityEngine(
         return $"第 {rowNo} 行剩余可{safeVerb} {FormatQty(Math.Max(0m, remaining))}，已被 {safeOccupier} 于 {timeText} 的 {safeDocNo} 引用 {FormatQty(qty)}";
     }
 
-    public async Task<EffectiveRemainingResult> ComputeSourceLineRemainingAsync(
+    public Task<EffectiveRemainingResult> ComputeSourceLineRemainingAsync(
         TransitionRuleConfig rule,
         string sourcePage,
         long sourceId,
@@ -423,12 +434,40 @@ public sealed class TransitionQuantityEngine(
         IReadOnlyDictionary<string, object?> sourceRow,
         IReadOnlyList<FieldConfig>? sourceFields = null,
         CancellationToken ct = default)
+        => ComputeSourceLineRemainingExcludingTargetAsync(
+            rule, sourcePage, sourceId, sourceLineId, sourceRow, sourceFields,
+            excludeTargetPage: null, excludeTargetId: null, ct);
+
+    public async Task<EffectiveRemainingResult> ComputeSourceLineRemainingExcludingTargetAsync(
+        TransitionRuleConfig rule,
+        string sourcePage,
+        long sourceId,
+        long? sourceLineId,
+        IReadOnlyDictionary<string, object?> sourceRow,
+        IReadOnlyList<FieldConfig>? sourceFields,
+        string? excludeTargetPage,
+        long? excludeTargetId,
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(rule);
         ArgumentNullException.ThrowIfNull(sourceRow);
 
         var poolRuleCodes = await ResolvePoolRuleCodesAsync(rule, ct);
         var links = await QueryActiveLinksForSourceAsync(sourcePage, sourceId, sourceLineId, ct);
+        if (!string.IsNullOrWhiteSpace(excludeTargetPage) && excludeTargetId.HasValue)
+        {
+            links = links
+                .Where(l => !(string.Equals(l.ToPage, excludeTargetPage, StringComparison.OrdinalIgnoreCase)
+                              && l.ToId == excludeTargetId.Value))
+                .ToList();
+        }
+        if (rule.Supersede && !string.IsNullOrWhiteSpace(rule.Code))
+        {
+            links = links
+                .Where(l => !string.Equals(l.RuleCode, rule.Code, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
         var writebacks = await QueryWritebackLogsAsync(sourcePage, sourceId, sourceLineId, ct);
 
         var srcCalc = CalculateRemaining(
@@ -456,6 +495,8 @@ public sealed class TransitionQuantityEngine(
                     sourceFields,
                     links,
                     writebacks,
+                    excludeTargetPage,
+                    excludeTargetId,
                     ct);
                 if (limitValue.HasValue)
                 {
@@ -516,6 +557,8 @@ public sealed class TransitionQuantityEngine(
         IReadOnlyList<FieldConfig>? currentFields,
         IReadOnlyList<LcDocLink> currentLinks,
         IReadOnlyList<LcWritebackLog> currentWritebacks,
+        string? excludeTargetPage,
+        long? excludeTargetId,
         CancellationToken ct)
     {
         var limitFormula = new TransitionRemainingFormula
@@ -558,7 +601,20 @@ public sealed class TransitionQuantityEngine(
             }
 
             var originFields = GetEndpointFields(originConfig, limit.Detail);
-            var originRuleCodes = await LoadRuleCodesFromSourcePageAsync(originPage, ct);
+            var minusNames = ResolveTargetFieldNames(limitFormula.Minus, originFields);
+            HashSet<string> effectiveRuleSet;
+            if (!string.IsNullOrWhiteSpace(rule.Pool))
+            {
+                effectiveRuleSet = new HashSet<string>(poolRuleCodes, StringComparer.OrdinalIgnoreCase);
+            }
+            else
+            {
+                var matchingOriginRules = await LoadRuleCodesAffectingFieldsAsync(originPage, limit.Page, limit.Detail, minusNames, ct);
+                effectiveRuleSet = matchingOriginRules.Count > 0
+                    ? matchingOriginRules
+                    : new HashSet<string>(poolRuleCodes, StringComparer.OrdinalIgnoreCase);
+            }
+
             decimal totalOriginRemaining = 0m;
 
             foreach (var (originId, originLineId) in originRefs)
@@ -570,14 +626,29 @@ public sealed class TransitionQuantityEngine(
                 }
 
                 var originLinks = await QueryActiveLinksForSourceAsync(originPage, originId, originLineId, ct);
-                var originWritebacks = await QueryWritebackLogsAsync(originPage, originId, originLineId, ct);
+                if (!string.IsNullOrWhiteSpace(excludeTargetPage) && excludeTargetId.HasValue)
+                {
+                    originLinks = originLinks
+                        .Where(l => !(string.Equals(l.ToPage, excludeTargetPage, StringComparison.OrdinalIgnoreCase)
+                                      && l.ToId == excludeTargetId.Value))
+                        .ToList();
+                }
 
-                var effectiveRuleSet = originRuleCodes.Count > 0 ? originRuleCodes : poolRuleCodes;
-                var totalActive = originLinks
+                var countedLinks = originLinks
                     .Where(l => !l.IsDeleted && l.IsActive && !l.IsSuperseded && MatchesRuleSet(l.RuleCode, effectiveRuleSet))
-                    .Sum(l => l.Qty);
-                var minusNames = ResolveTargetFieldNames(limitFormula.Minus, originFields);
-                var netWrittenBack = ComputeNetWritebackSum(originWritebacks, effectiveRuleSet, minusNames);
+                    .ToList();
+                var totalActive = countedLinks.Sum(l => l.Qty);
+
+                var originWritebacks = await QueryWritebackLogsAsync(originPage, originId, originLineId, ct);
+                var countedTargets = countedLinks
+                    .Select(l => (Page: l.ToPage.ToLowerInvariant(), l.ToId))
+                    .ToHashSet();
+                var scopedWritebacks = countedTargets.Count == 0
+                    ? new List<LcWritebackLog>()
+                    : originWritebacks
+                        .Where(w => countedTargets.Contains((w.TargetPage.ToLowerInvariant(), w.TargetId)))
+                        .ToList();
+                var netWrittenBack = ComputeNetWritebackSum(scopedWritebacks, effectiveRuleSet, minusNames);
 
                 var calc = CalculateRemaining(limitFormula, originRow, originFields, totalActive, netWrittenBack);
                 totalOriginRemaining += calc.Remaining;
@@ -587,6 +658,53 @@ public sealed class TransitionQuantityEngine(
         }
 
         return null;
+    }
+
+    private async Task<HashSet<string>> LoadRuleCodesAffectingFieldsAsync(
+        string originPage,
+        string targetPage,
+        string targetDetail,
+        HashSet<string> minusFieldNames,
+        CancellationToken ct)
+    {
+        var enabledRules = await db.Queryable<LcTransition>()
+            .Where(t => t.Enabled)
+            .ToListAsync(ct);
+
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entity in enabledRules)
+        {
+            if (string.IsNullOrWhiteSpace(entity.ConfigJson))
+                continue;
+
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<TransitionRuleConfig>(entity.ConfigJson, JsonOptions);
+                if (parsed is null)
+                    continue;
+
+                var isFromOrigin = string.Equals(entity.SourcePage, originPage, StringComparison.OrdinalIgnoreCase)
+                    || (parsed.Sources?.Any(s => string.Equals(s.Page, originPage, StringComparison.OrdinalIgnoreCase)) ?? false);
+                if (!isFromOrigin)
+                    continue;
+
+                var writesToMinus = (parsed.Writebacks ?? []).Any(wb =>
+                    string.Equals(wb.Page, targetPage, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(wb.Detail, targetDetail, StringComparison.OrdinalIgnoreCase)
+                    && minusFieldNames.Contains(wb.Field));
+
+                if (writesToMinus)
+                {
+                    set.Add(entity.Code);
+                }
+            }
+            catch (JsonException)
+            {
+                // ignore
+            }
+        }
+
+        return set;
     }
 
     private async Task<List<(long RecordId, long? LineId)>> TraceToOriginAsync(

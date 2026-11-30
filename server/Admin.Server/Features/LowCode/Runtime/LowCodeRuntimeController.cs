@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Admin.Framework.Logging;
 using Admin.Framework.Web;
+using Admin.Server.Features.LowCode.Transitions;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Admin.Server.Features.LowCode.Runtime;
@@ -48,6 +49,8 @@ public sealed class LowCodeRuntimeController(
         {
             IdempotencyKey = ReadIdempotencyKeyHeader()
         };
+        string? overrideReason = null;
+        int depth = 1;
         if (body.ValueKind == JsonValueKind.Object)
         {
             if (body.TryGetProperty("bizDedupKey", out var dk) && dk.ValueKind == JsonValueKind.String)
@@ -56,7 +59,19 @@ public sealed class LowCodeRuntimeController(
                 options.AcknowledgedWarnings = JsonSerializer.Deserialize<List<string>>(aw.GetRawText(), AdminJsonOptions.Default);
             if (body.TryGetProperty("sourceLink", out var sl) && sl.ValueKind == JsonValueKind.Object)
                 options.SourceLink = JsonSerializer.Deserialize<Extensibility.SourceLinkInput>(sl.GetRawText(), AdminJsonOptions.Default);
+            if (body.TryGetProperty("overrideReason", out var orEl) && orEl.ValueKind == JsonValueKind.String)
+                overrideReason = orEl.GetString();
+            if (body.TryGetProperty("depth", out var dpEl) && dpEl.ValueKind == JsonValueKind.Number && dpEl.TryGetInt32(out var dVal))
+                depth = dVal;
         }
+
+        using var _scope = !string.IsNullOrWhiteSpace(overrideReason) || depth != 1
+            ? TransitionRuntimeExecutionScope.Push(new TransitionRuntimeExecutionState
+            {
+                OverrideReason = overrideReason,
+                Depth = depth > 0 ? depth : 1
+            })
+            : null;
 
         var result = await runtimeService.CreateWithPipelineAsync(code, body, options, ct);
         ApplyReplayHeader(result.Duplicated);
@@ -75,13 +90,23 @@ public sealed class LowCodeRuntimeController(
         var idempotencyKey = ReadIdempotencyKeyHeader();
         string? bizDedupKey = null;
         List<string>? acknowledgedWarnings = null;
+        string? overrideReason = null;
         if (body.ValueKind == JsonValueKind.Object)
         {
             if (body.TryGetProperty("bizDedupKey", out var dk) && dk.ValueKind == JsonValueKind.String)
                 bizDedupKey = dk.GetString();
             if (body.TryGetProperty("acknowledgedWarnings", out var aw) && aw.ValueKind == JsonValueKind.Array)
                 acknowledgedWarnings = JsonSerializer.Deserialize<List<string>>(aw.GetRawText(), AdminJsonOptions.Default);
+            if (body.TryGetProperty("overrideReason", out var orEl) && orEl.ValueKind == JsonValueKind.String)
+                overrideReason = orEl.GetString();
         }
+
+        using var _scope = !string.IsNullOrWhiteSpace(overrideReason)
+            ? TransitionRuntimeExecutionScope.Push(new TransitionRuntimeExecutionState
+            {
+                OverrideReason = overrideReason
+            })
+            : null;
 
         var result = await runtimeService.UpdateWithPipelineAsync(
             code, id, body, idempotencyKey, bizDedupKey, acknowledgedWarnings, ct);

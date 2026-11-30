@@ -10,6 +10,7 @@ using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.SystemBinding;
+using Admin.Server.Features.LowCode.Transitions;
 using Admin.Server.Features.System;
 using Admin.Server.Features.System.Users.Entities;
 using SqlSugar;
@@ -164,11 +165,44 @@ public sealed class LowCodeRuntimeService(
         var headerFields = config.Header?.Fields ?? [];
         var headerSchema = LowCodeTableSchemaHelper.ResolveHeaderSchema(page.Code, config, systemSourceRegistry);
         var hasDocStatus = LowCodeTableSchemaHelper.HasDocStatusColumn(config, headerSchema.SystemSource);
+        var hasNoSource = !headerSchema.IsSystemStorage && LowCodeTableSchemaHelper.IsAuditEnabled(config);
 
         var parameters = new List<SugarParameter>();
         var whereBuilder = new StringBuilder("\"is_deleted\" = 0 AND \"tenant_id\" = @sys_tenant_id");
         parameters.Add(new SugarParameter("@sys_tenant_id", tenantId));
         LowCodeTableSchemaHelper.AppendDataScopePredicate(whereBuilder, parameters, dataScopeContext, userId);
+
+        // 支持按 noSource 筛选（当单头启用审核且存在 no_source 列时）
+        var remainingConditions = request.Conditions;
+        if (hasNoSource && request.Conditions is { Count: > 0 })
+        {
+            remainingConditions = new List<RuntimeQueryCondition>(request.Conditions.Count);
+            var nsIdx = 0;
+            foreach (var cond in request.Conditions)
+            {
+                if (string.Equals(cond.Field, "noSource", StringComparison.OrdinalIgnoreCase) && cond.Value.HasValue)
+                {
+                    var isTrue = cond.Value.Value.ValueKind switch
+                    {
+                        JsonValueKind.True => true,
+                        JsonValueKind.False => false,
+                        JsonValueKind.Number => cond.Value.Value.TryGetInt32(out var iv) && iv != 0,
+                        JsonValueKind.String => string.Equals(cond.Value.Value.GetString()?.Trim(), "true", StringComparison.OrdinalIgnoreCase)
+                                                || cond.Value.Value.GetString()?.Trim() == "1",
+                        _ => false
+                    };
+                    var pName = $"@ns_{nsIdx++}";
+                    parameters.Add(new SugarParameter(pName, isTrue ? 1 : 0));
+                    whereBuilder.Append(string.Equals(cond.Op, "neq", StringComparison.OrdinalIgnoreCase)
+                        ? $" AND \"no_source\" <> {pName}"
+                        : $" AND \"no_source\" = {pName}");
+                }
+                else
+                {
+                    remainingConditions.Add(cond);
+                }
+            }
+        }
 
         // 1. 过滤条件与关键字搜索（支持 {detailCode}.{field} EXISTS、statusFields 与 filters[i] 精确错误键）
         LowCodeTableSchemaHelper.ApplyConditionsAndKeyword(
@@ -180,7 +214,7 @@ public sealed class LowCodeRuntimeService(
             whereBuilder,
             parameters,
             fieldPermissions,
-            request.Conditions,
+            remainingConditions,
             request.Keyword);
 
         // 2. 排序
@@ -251,6 +285,10 @@ public sealed class LowCodeRuntimeService(
         if (hasDocStatus)
         {
             selectCols.Add("\"doc_status\"");
+        }
+        if (hasNoSource)
+        {
+            selectCols.Add("\"no_source\"");
         }
 
         var addedCols = new HashSet<string>(selectCols, StringComparer.Ordinal);
@@ -338,6 +376,11 @@ public sealed class LowCodeRuntimeService(
                 dict["docStatus"] = row["doc_status"] is DBNull
                     ? 0
                     : Convert.ToInt32(row["doc_status"], CultureInfo.InvariantCulture);
+            }
+            if (hasNoSource && row.Table.Columns.Contains("no_source"))
+            {
+                dict["noSource"] = row["no_source"] is not null and not DBNull
+                    && Convert.ToInt64(row["no_source"], CultureInfo.InvariantCulture) != 0;
             }
 
             foreach (var f in visibleFields)
@@ -574,6 +617,11 @@ public sealed class LowCodeRuntimeService(
                     ? null
                     : Convert.ToInt64(rawHeader["closed_by"], CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
                 result["closedAt"] = ConvertToUtcDateTime(rawHeader.GetValueOrDefault("closed_at"));
+            }
+            if (rawHeader.ContainsKey("no_source"))
+            {
+                result["noSource"] = rawHeader["no_source"] is not null and not DBNull
+                    && Convert.ToInt64(rawHeader["no_source"], CultureInfo.InvariantCulture) != 0;
             }
         }
 
