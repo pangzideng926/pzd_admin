@@ -1,0 +1,1739 @@
+using Admin.Framework.Persistence;
+using Admin.Framework.Web;
+using Admin.Server.Features.Barcode.Entities;
+using Admin.Server.Features.Barcode.Services;
+using Admin.Server.Features.Documents.Abstractions;
+using Admin.Server.Features.Documents.Entities;
+using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.System.SerialRules;
+using Admin.Server.Features.Warehouse.Purchase.Entities;
+using Admin.Server.Features.Warehouse.Purchase.Gates;
+using SqlSugar;
+
+namespace Admin.Server.Features.Warehouse.Purchase.Extensions;
+
+internal static class PurchaseExtensionHelper
+{
+    public static int ComputeLineProgress(decimal qty, decimal executedQty)
+    {
+        if (qty <= 0m)
+        {
+            return executedQty > 0m ? DocProgresses.Completed : DocProgresses.NotStarted;
+        }
+        if (executedQty <= 0m)
+        {
+            return DocProgresses.NotStarted;
+        }
+        return executedQty < qty ? DocProgresses.Partial : DocProgresses.Completed;
+    }
+
+    public static int ComputeHeaderProgress(IEnumerable<WmsDocumentLineBase> lines)
+    {
+        var list = lines.ToList();
+        if (list.Count == 0)
+        {
+            return DocProgresses.NotStarted;
+        }
+
+        var allNotStarted = true;
+        var allCompleted = true;
+        foreach (var line in list)
+        {
+            var p = ComputeLineProgress(line.Qty, line.ExecutedQty);
+            if (p != DocProgresses.NotStarted) allNotStarted = false;
+            if (p != DocProgresses.Completed) allCompleted = false;
+        }
+
+        return allNotStarted
+            ? DocProgresses.NotStarted
+            : allCompleted
+                ? DocProgresses.Completed
+                : DocProgresses.Partial;
+    }
+
+    public static async Task<long?> TraceOrderLineIdAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        string? sourcePage,
+        long? sourceLineId,
+        CancellationToken ct)
+    {
+        if (sourceLineId is not > 0 || string.IsNullOrWhiteSpace(sourcePage))
+        {
+            return null;
+        }
+
+        var curPage = sourcePage.Trim().ToLowerInvariant();
+        var curLineId = sourceLineId.Value;
+
+        for (var hop = 0; hop < 5; hop++)
+        {
+            switch (curPage)
+            {
+                case PurchaseDocTypes.Order:
+                    return curLineId;
+
+                case PurchaseDocTypes.Receipt:
+                {
+                    var rec = await db.Queryable<WmsPurReceiptLine>()
+                        .Where(l => l.Id == curLineId && l.TenantId == tenantId && !l.IsDeleted)
+                        .FirstAsync(ct);
+                    if (rec?.SourceLineId is not > 0 || string.IsNullOrWhiteSpace(rec.SourcePage)) return null;
+                    curPage = rec.SourcePage.Trim().ToLowerInvariant();
+                    curLineId = rec.SourceLineId.Value;
+                    break;
+                }
+
+                case PurchaseDocTypes.TempReceipt:
+                {
+                    var tmp = await db.Queryable<WmsPurTempReceiptLine>()
+                        .Where(l => l.Id == curLineId && l.TenantId == tenantId && !l.IsDeleted)
+                        .FirstAsync(ct);
+                    if (tmp?.SourceLineId is not > 0 || string.IsNullOrWhiteSpace(tmp.SourcePage)) return null;
+                    curPage = tmp.SourcePage.Trim().ToLowerInvariant();
+                    curLineId = tmp.SourceLineId.Value;
+                    break;
+                }
+
+                case PurchaseDocTypes.Iqc:
+                {
+                    var iqc = await db.Queryable<WmsPurIqcLine>()
+                        .Where(l => l.Id == curLineId && l.TenantId == tenantId && !l.IsDeleted)
+                        .FirstAsync(ct);
+                    if (iqc is null) return null;
+                    if (iqc.ReceiveLineId is > 0)
+                    {
+                        curPage = PurchaseDocTypes.Receive;
+                        curLineId = iqc.ReceiveLineId.Value;
+                    }
+                    else if (iqc.SourceLineId is > 0 && !string.IsNullOrWhiteSpace(iqc.SourcePage))
+                    {
+                        curPage = iqc.SourcePage.Trim().ToLowerInvariant();
+                        curLineId = iqc.SourceLineId.Value;
+                    }
+                    else
+                    {
+                        return null;
+                    }
+                    break;
+                }
+
+                case PurchaseDocTypes.Receive:
+                {
+                    var rcv = await db.Queryable<WmsPurReceiveLine>()
+                        .Where(l => l.Id == curLineId && l.TenantId == tenantId && !l.IsDeleted)
+                        .FirstAsync(ct);
+                    if (rcv?.SourceLineId is not > 0 || string.IsNullOrWhiteSpace(rcv.SourcePage)) return null;
+                    curPage = rcv.SourcePage.Trim().ToLowerInvariant();
+                    curLineId = rcv.SourceLineId.Value;
+                    break;
+                }
+
+                case PurchaseDocTypes.Delivery:
+                {
+                    var dlv = await db.Queryable<WmsPurDeliveryLine>()
+                        .Where(l => l.Id == curLineId && l.TenantId == tenantId && !l.IsDeleted)
+                        .FirstAsync(ct);
+                    if (dlv?.SourceLineId is not > 0 || string.IsNullOrWhiteSpace(dlv.SourcePage)) return null;
+                    curPage = dlv.SourcePage.Trim().ToLowerInvariant();
+                    curLineId = dlv.SourceLineId.Value;
+                    break;
+                }
+
+                default:
+                    return null;
+            }
+        }
+
+        return null;
+    }
+}
+
+/// <summary>
+/// 扩展点 1：暂收单（<c>pur_receive</c>）审核后处理：
+/// 1) 保持暂收行 <c>ExecutedQty = 0</c>（<c>ReceivedQty = Qty</c>），使暂收池 <c>Qty - ExecutedQty</c> 供下游暂收入库/检验入库使用；
+/// 2) 筛选需检/严控且未生成检验单的行，同事务自动创建来料检验单（草稿）并带出 <c>wms_pur_iqc_item</c>、回标 <c>HasIqc</c>/<c>IqcId</c>、写 <c>lc_doc_link</c>；
+/// 3) 反审核时若关联检验单仍为草稿且未被下游入库引用，则软删草稿检验单并清空质量标志，否则 422 拦截。
+/// </summary>
+public sealed class ReceiveAutoIqcExtension(
+    ISerialNumberGenerator serialGenerator,
+    TimeProvider? timeProvider = null) : IDocumentExtension
+{
+    private const string LinkedDraftIqcIdsKey = "PurReceive.LinkedDraftIqcIds";
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+    public string Code => PurchaseExtensionCodes.ReceiveAutoIqc;
+
+    public async Task BeforeActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        if (context.Action != DocAction.Unaudit)
+        {
+            return;
+        }
+
+        var db = context.Db;
+        var doc = context.Document;
+        var receiveLines = await db.Queryable<WmsPurReceiveLine>()
+            .Where(l => l.HeaderId == doc.Id && l.TenantId == context.TenantId && !l.IsDeleted)
+            .ToListAsync(ct);
+
+        if (receiveLines.Any(l => l.ExecutedQty > 0m))
+        {
+            throw new BizException("暂收单已有后续入库数量，禁止反审核", 422, 422);
+        }
+
+        var lineIds = receiveLines.Select(l => l.Id).ToList();
+        if (lineIds.Count == 0)
+        {
+            return;
+        }
+
+        var hasDownstreamTemp = await db.Queryable<WmsPurTempReceiptLine>()
+            .Where(l => l.TenantId == context.TenantId
+                     && !l.IsDeleted
+                     && ((l.ReceiveLineId != null && lineIds.Contains(l.ReceiveLineId.Value))
+                         || (l.SourcePage == PurchaseDocTypes.Receive && l.SourceLineId != null && lineIds.Contains(l.SourceLineId.Value))))
+            .AnyAsync(ct);
+
+        if (hasDownstreamTemp)
+        {
+            throw new BizException("暂收单已被下游暂收入库单引用，禁止反审核", 422, 422);
+        }
+
+        var hasDownstreamReceipt = await db.Queryable<WmsPurReceiptLine>()
+            .Where(l => l.TenantId == context.TenantId
+                     && !l.IsDeleted
+                     && ((l.ReceiveLineId != null && lineIds.Contains(l.ReceiveLineId.Value))
+                         || (l.SourcePage == PurchaseDocTypes.Receive && l.SourceLineId != null && lineIds.Contains(l.SourceLineId.Value))))
+            .AnyAsync(ct);
+
+        if (hasDownstreamReceipt)
+        {
+            throw new BizException("暂收单已被下游采购入库单引用，禁止反审核", 422, 422);
+        }
+
+        var linkedIqcLines = await db.Queryable<WmsPurIqcLine>()
+            .Where(q => q.TenantId == context.TenantId
+                     && !q.IsDeleted
+                     && ((q.ReceiveLineId != null && lineIds.Contains(q.ReceiveLineId.Value))
+                         || (q.SourcePage == PurchaseDocTypes.Receive && q.SourceLineId != null && lineIds.Contains(q.SourceLineId.Value))))
+            .ToListAsync(ct);
+
+        if (linkedIqcLines.Count > 0)
+        {
+            var iqcHeaderIds = linkedIqcLines.Select(q => q.HeaderId).Distinct().ToList();
+            var iqcHeaders = await db.Queryable<WmsPurIqcHeader>()
+                .Where(h => iqcHeaderIds.Contains(h.Id) && h.TenantId == context.TenantId && !h.IsDeleted)
+                .ToListAsync(ct);
+
+            if (iqcHeaders.Any(h => h.DocStatus != DocStatuses.Draft))
+            {
+                throw new BizException("关联的来料检验单已确认或审核，禁止反审核暂收单", 422, 422);
+            }
+
+            context.Items[LinkedDraftIqcIdsKey] = iqcHeaders.Select(h => h.Id).ToList();
+        }
+    }
+
+    public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        if (context.Action == DocAction.Audit)
+        {
+            await HandleAfterAuditAsync(context, ct);
+        }
+        else if (context.Action == DocAction.Unaudit)
+        {
+            await HandleAfterUnauditAsync(context, ct);
+        }
+    }
+
+    private async Task HandleAfterAuditAsync(DocumentExtensionContext context, CancellationToken ct)
+    {
+        var db = context.Db;
+        var doc = context.Document;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        // 暂收审核只完成暂收（ReceivedQty = Qty），ExecutedQty 保留 0 供下游入库单回写与共用池扣减
+        var needResetProgress = false;
+        foreach (var line in doc.Lines)
+        {
+            if (line.ReceivedQty < line.Qty)
+            {
+                line.ReceivedQty = line.Qty;
+            }
+            if (line.ExecutedQty != 0m || line.Progress != DocProgresses.NotStarted)
+            {
+                line.ExecutedQty = 0m;
+                line.Progress = DocProgresses.NotStarted;
+                needResetProgress = true;
+            }
+        }
+        if (needResetProgress)
+        {
+            doc.Progress = DocProgresses.NotStarted;
+            foreach (var line in doc.Lines)
+            {
+                await db.Updateable<WmsPurReceiveLine>()
+                    .SetColumns(l => new WmsPurReceiveLine
+                    {
+                        ExecutedQty = 0m,
+                        ReceivedQty = line.ReceivedQty,
+                        Progress = DocProgresses.NotStarted,
+                        UpdatedBy = context.UserId,
+                        UpdatedAt = now
+                    })
+                    .Where(l => l.Id == line.Id && l.TenantId == context.TenantId && !l.IsDeleted)
+                    .ExecuteCommandAsync(ct);
+            }
+            await db.Updateable<WmsPurReceiveHeader>()
+                .SetColumns(h => new WmsPurReceiveHeader
+                {
+                    Progress = DocProgresses.NotStarted,
+                    UpdatedBy = context.UserId,
+                    UpdatedAt = now
+                })
+                .Where(h => h.Id == doc.Id && h.TenantId == context.TenantId && !h.IsDeleted)
+                .ExecuteCommandAsync(ct);
+        }
+
+        if (doc.Lines.Count == 0)
+        {
+            return;
+        }
+
+        var matIds = doc.Lines.Select(l => l.MaterialId).Where(id => id > 0).Distinct().ToList();
+        var matMap = matIds.Count == 0
+            ? new Dictionary<long, MdMaterial>()
+            : (await db.Queryable<MdMaterial>().Where(m => matIds.Contains(m.Id)).ToListAsync(ct))
+                .ToDictionary(m => m.Id);
+
+        var dbLines = (await db.Queryable<WmsPurReceiveLine>()
+                .Where(l => l.HeaderId == doc.Id && l.TenantId == context.TenantId && !l.IsDeleted)
+                .ToListAsync(ct))
+            .ToDictionary(l => l.Id);
+
+        var lineIds = doc.Lines.Select(l => l.Id).ToList();
+        var existingIqcReceiveLineIds = (await db.Queryable<WmsPurIqcLine, WmsPurIqcHeader>((q, h) => q.HeaderId == h.Id)
+                .Where((q, h) => q.TenantId == context.TenantId
+                              && !q.IsDeleted
+                              && !h.IsDeleted
+                              && ((q.ReceiveLineId != null && lineIds.Contains(q.ReceiveLineId.Value))
+                                  || (q.SourcePage == PurchaseDocTypes.Receive && q.SourceLineId != null && lineIds.Contains(q.SourceLineId.Value))))
+                .Select((q, h) => q.ReceiveLineId ?? q.SourceLineId)
+                .ToListAsync(ct))
+            .Where(id => id is > 0)
+            .Select(id => id!.Value)
+            .ToHashSet();
+
+        var linesNeedingIqc = new List<DocumentLine>();
+        foreach (var line in doc.Lines)
+        {
+            if (!matMap.TryGetValue(line.MaterialId, out var mat))
+            {
+                continue;
+            }
+
+            var mode = MaterialInspectModes.Normalize(mat.InspectMode);
+            if (!string.Equals(mode, MaterialInspectModes.Required, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(mode, MaterialInspectModes.Strict, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var alreadyMarked = dbLines.TryGetValue(line.Id, out var dbLine) && dbLine.HasIqc;
+            if (alreadyMarked || existingIqcReceiveLineIds.Contains(line.Id))
+            {
+                continue;
+            }
+
+            linesNeedingIqc.Add(line);
+        }
+
+        if (linesNeedingIqc.Count == 0)
+        {
+            return;
+        }
+
+        var iqcHeaderId = SnowFlakeSingle.Instance.NextId();
+        var iqcDocNo = await serialGenerator.NextAsync(
+            context.TenantId,
+            PurchaseNumberRules.Iqc,
+            async (candidate, token) =>
+            {
+                var cnt = await db.Ado.GetIntAsync(
+                    $"SELECT COUNT(1) FROM \"{PurchaseTables.IqcHeader}\" WHERE \"tenant_id\" = @tenantId AND \"doc_no\" = @docNo AND \"is_deleted\" = 0",
+                    new[]
+                    {
+                        new SugarParameter("@tenantId", context.TenantId),
+                        new SugarParameter("@docNo", candidate)
+                    });
+                return cnt > 0;
+            },
+            PurchaseNumberRules.DefaultIqcPattern,
+            ct);
+
+        var iqcHeader = new WmsPurIqcHeader
+        {
+            Id = iqcHeaderId,
+            TenantId = context.TenantId,
+            OrgId = context.OrgId,
+            CreatedBy = context.UserId,
+            CreatedAt = now,
+            UpdatedBy = context.UserId,
+            UpdatedAt = now,
+            IsDeleted = false,
+            DocNo = iqcDocNo,
+            DocType = PurchaseDocTypes.Iqc,
+            DocStatus = DocStatuses.Draft,
+            Progress = DocProgresses.NotStarted,
+            NoSource = false,
+            Version = 1,
+            PartnerId = doc.PartnerId,
+            WarehouseId = doc.WarehouseId,
+            SourceDocNo = doc.DocNo,
+            ReceiveId = doc.Id,
+            InspectDate = now,
+            RecheckCount = 0,
+            Conclusion = PurchaseIqcConclusions.Pending,
+            Remark = $"暂收单 {doc.DocNo} 自动生成"
+        };
+        await db.Insertable(iqcHeader).ExecuteCommandAsync(ct);
+
+        var neededMatIds = linesNeedingIqc.Select(l => l.MaterialId).Distinct().ToList();
+        var inspectConfigs = await db.Queryable<MdMaterialInspect>()
+            .Where(mi => mi.TenantId == context.TenantId && !mi.IsDeleted && neededMatIds.Contains(mi.HeaderId))
+            .OrderBy(mi => mi.Sort)
+            .OrderBy(mi => mi.Id)
+            .ToListAsync(ct);
+
+        var inspectItemIds = inspectConfigs.Select(c => c.InspectItemId).Distinct().ToList();
+        var inspectItemsById = inspectItemIds.Count == 0
+            ? new Dictionary<long, QmInspectItem>()
+            : (await db.Queryable<QmInspectItem>()
+                    .Where(q => inspectItemIds.Contains(q.Id) && !q.IsDeleted)
+                    .ToListAsync(ct))
+                .ToDictionary(q => q.Id);
+
+        var iqcLinesToInsert = new List<WmsPurIqcLine>(linesNeedingIqc.Count);
+        var iqcItemsToInsert = new List<WmsPurIqcItem>();
+        var iqcBarcodesToInsert = new List<WmsPurIqcBarcode>();
+        var linksToInsert = new List<LcDocLink>(linesNeedingIqc.Count);
+
+        var lineSort = 1;
+        var bcSort = 1;
+        foreach (var rcvLine in linesNeedingIqc)
+        {
+            var iqcLineId = SnowFlakeSingle.Instance.NextId();
+            iqcLinesToInsert.Add(new WmsPurIqcLine
+            {
+                Id = iqcLineId,
+                TenantId = context.TenantId,
+                OrgId = context.OrgId,
+                CreatedBy = context.UserId,
+                CreatedAt = now,
+                UpdatedBy = context.UserId,
+                UpdatedAt = now,
+                IsDeleted = false,
+                HeaderId = iqcHeaderId,
+                Sort = lineSort++,
+                Version = 1,
+                Progress = DocProgresses.NotStarted,
+                MaterialId = rcvLine.MaterialId,
+                UomId = rcvLine.UomId,
+                Qty = rcvLine.Qty,
+                WarehouseId = rcvLine.WarehouseId ?? doc.WarehouseId,
+                LocationId = rcvLine.LocationId,
+                LotNo = rcvLine.LotNo,
+                SourcePage = PurchaseDocTypes.Receive,
+                SourceId = doc.Id,
+                SourceLineId = rcvLine.Id,
+                ReceiveId = doc.Id,
+                ReceiveLineId = rcvLine.Id,
+                InspectQty = rcvLine.Qty,
+                RecheckCount = 0,
+                Conclusion = PurchaseIqcConclusions.Pending,
+                Remark = rcvLine.Remark
+            });
+
+            var matConfigs = inspectConfigs.Where(c => c.HeaderId == rcvLine.MaterialId).ToList();
+            var itemSort = 1;
+            foreach (var cfg in matConfigs)
+            {
+                inspectItemsById.TryGetValue(cfg.InspectItemId, out var qItem);
+                var sampleQty = string.Equals(cfg.SamplingMode, MaterialSamplingModes.Percent, StringComparison.OrdinalIgnoreCase)
+                    ? Math.Round(rcvLine.Qty * cfg.SamplingValue / 100m, 4, MidpointRounding.AwayFromZero)
+                    : Math.Min(rcvLine.Qty, cfg.SamplingValue);
+
+                iqcItemsToInsert.Add(new WmsPurIqcItem
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = context.TenantId,
+                    OrgId = context.OrgId,
+                    CreatedBy = context.UserId,
+                    CreatedAt = now,
+                    UpdatedBy = context.UserId,
+                    UpdatedAt = now,
+                    IsDeleted = false,
+                    HeaderId = iqcHeaderId,
+                    LineId = iqcLineId,
+                    Sort = itemSort++,
+                    MaterialId = rcvLine.MaterialId,
+                    InspectItemId = cfg.InspectItemId,
+                    InspectItemCode = qItem?.Code ?? string.Empty,
+                    InspectItemName = qItem?.Name ?? string.Empty,
+                    Kind = qItem?.Kind ?? InspectItemKinds.Count,
+                    SamplingMode = cfg.SamplingMode,
+                    SamplingValue = cfg.SamplingValue,
+                    SampleQty = sampleQty,
+                    StdValue = qItem?.StdValue,
+                    Upper = qItem?.Upper,
+                    Lower = qItem?.Lower,
+                    Result = PurchaseIqcItemResults.Pending
+                });
+            }
+
+            foreach (var bc in doc.GetBarcodesForLine(rcvLine.Id))
+            {
+                iqcBarcodesToInsert.Add(new WmsPurIqcBarcode
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = context.TenantId,
+                    OrgId = context.OrgId,
+                    CreatedBy = context.UserId,
+                    CreatedAt = now,
+                    UpdatedBy = context.UserId,
+                    UpdatedAt = now,
+                    IsDeleted = false,
+                    HeaderId = iqcHeaderId,
+                    LineId = iqcLineId,
+                    Sort = bcSort++,
+                    Version = 1,
+                    Progress = DocProgresses.NotStarted,
+                    BarcodeId = bc.BarcodeId,
+                    BarcodeCode = bc.BarcodeCode,
+                    ContainerId = bc.ContainerId,
+                    ContainerCode = bc.ContainerCode,
+                    MaterialId = bc.MaterialId,
+                    LotNo = bc.LotNo,
+                    Qty = bc.Qty,
+                    WarehouseId = bc.WarehouseId,
+                    LocationId = bc.LocationId,
+                    Remark = bc.Remark
+                });
+            }
+
+            await db.Updateable<WmsPurReceiveLine>()
+                .SetColumns(l => new WmsPurReceiveLine
+                {
+                    HasIqc = true,
+                    IqcId = iqcHeaderId,
+                    IqcLineId = iqcLineId,
+                    UpdatedBy = context.UserId,
+                    UpdatedAt = now
+                })
+                .Where(l => l.Id == rcvLine.Id && l.TenantId == context.TenantId && !l.IsDeleted)
+                .ExecuteCommandAsync(ct);
+
+            rcvLine.ExtraFields["has_iqc"] = true;
+            rcvLine.ExtraFields["iqc_id"] = iqcHeaderId;
+            rcvLine.ExtraFields["iqc_line_id"] = iqcLineId;
+
+            linksToInsert.Add(new LcDocLink
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = context.TenantId,
+                CreatedBy = context.UserId,
+                CreatedAt = now,
+                UpdatedBy = context.UserId,
+                UpdatedAt = now,
+                IsDeleted = false,
+                FromPage = PurchaseDocTypes.Receive,
+                FromId = doc.Id,
+                FromLineId = rcvLine.Id,
+                ToPage = PurchaseDocTypes.Iqc,
+                ToId = iqcHeaderId,
+                ToLineId = iqcLineId,
+                Qty = rcvLine.Qty,
+                Action = "autoPush",
+                IsActive = true
+            });
+        }
+
+        await db.Insertable(iqcLinesToInsert).ExecuteCommandAsync(ct);
+        if (iqcItemsToInsert.Count > 0)
+        {
+            await db.Insertable(iqcItemsToInsert).ExecuteCommandAsync(ct);
+        }
+        if (iqcBarcodesToInsert.Count > 0)
+        {
+            await db.Insertable(iqcBarcodesToInsert).ExecuteCommandAsync(ct);
+        }
+        if (linksToInsert.Count > 0 && db.DbMaintenance.IsAnyTable("lc_doc_link", false))
+        {
+            await db.Insertable(linksToInsert).ExecuteCommandAsync(ct);
+        }
+
+        context.Items["GeneratedIqcId"] = iqcHeaderId;
+        context.Items["GeneratedIqcDocNo"] = iqcDocNo;
+    }
+
+    private async Task HandleAfterUnauditAsync(DocumentExtensionContext context, CancellationToken ct)
+    {
+        var db = context.Db;
+        var doc = context.Document;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        if (context.Items.TryGetValue(LinkedDraftIqcIdsKey, out var rawIds) && rawIds is List<long> draftIqcIds && draftIqcIds.Count > 0)
+        {
+            await db.Updateable<WmsPurIqcItem>()
+                .SetColumns(i => new WmsPurIqcItem { IsDeleted = true, UpdatedBy = context.UserId, UpdatedAt = now })
+                .Where(i => draftIqcIds.Contains(i.HeaderId) && i.TenantId == context.TenantId && !i.IsDeleted)
+                .ExecuteCommandAsync(ct);
+
+            await db.Updateable<WmsPurIqcBarcode>()
+                .SetColumns(b => new WmsPurIqcBarcode { IsDeleted = true, UpdatedBy = context.UserId, UpdatedAt = now })
+                .Where(b => draftIqcIds.Contains(b.HeaderId) && b.TenantId == context.TenantId && !b.IsDeleted)
+                .ExecuteCommandAsync(ct);
+
+            await db.Updateable<WmsPurIqcLine>()
+                .SetColumns(l => new WmsPurIqcLine { IsDeleted = true, UpdatedBy = context.UserId, UpdatedAt = now })
+                .Where(l => draftIqcIds.Contains(l.HeaderId) && l.TenantId == context.TenantId && !l.IsDeleted)
+                .ExecuteCommandAsync(ct);
+
+            await db.Updateable<WmsPurIqcHeader>()
+                .SetColumns(h => new WmsPurIqcHeader { IsDeleted = true, UpdatedBy = context.UserId, UpdatedAt = now })
+                .Where(h => draftIqcIds.Contains(h.Id) && h.TenantId == context.TenantId && !h.IsDeleted)
+                .ExecuteCommandAsync(ct);
+
+            if (db.DbMaintenance.IsAnyTable("lc_doc_link", false))
+            {
+                await db.Updateable<LcDocLink>()
+                    .SetColumns(l => new LcDocLink { IsActive = false, IsDeleted = true, UpdatedBy = context.UserId, UpdatedAt = now })
+                    .Where(l => l.TenantId == context.TenantId && l.FromPage == PurchaseDocTypes.Receive && l.FromId == doc.Id && l.ToPage == PurchaseDocTypes.Iqc && !l.IsDeleted)
+                    .ExecuteCommandAsync(ct);
+            }
+        }
+
+        foreach (var line in doc.Lines)
+        {
+            line.ReceivedQty = 0m;
+            line.ExecutedQty = 0m;
+            line.QualifiedQty = 0m;
+            line.UnqualifiedQty = 0m;
+            line.Progress = DocProgresses.NotStarted;
+            line.ExtraFields["has_iqc"] = false;
+            line.ExtraFields["iqc_id"] = null;
+            line.ExtraFields["iqc_line_id"] = null;
+            line.ExtraFields["iqc_conclusion"] = null;
+        }
+        doc.Progress = DocProgresses.NotStarted;
+
+        await db.Updateable<WmsPurReceiveLine>()
+            .SetColumns(l => new WmsPurReceiveLine
+            {
+                HasIqc = false,
+                IqcId = null,
+                IqcLineId = null,
+                IqcConclusion = null,
+                QualifiedQty = 0m,
+                UnqualifiedQty = 0m,
+                ReceivedQty = 0m,
+                ExecutedQty = 0m,
+                Progress = DocProgresses.NotStarted,
+                UpdatedBy = context.UserId,
+                UpdatedAt = now
+            })
+            .Where(l => l.HeaderId == doc.Id && l.TenantId == context.TenantId && !l.IsDeleted)
+            .ExecuteCommandAsync(ct);
+
+        await db.Updateable<WmsPurReceiveHeader>()
+            .SetColumns(h => new WmsPurReceiveHeader
+            {
+                Progress = DocProgresses.NotStarted,
+                UpdatedBy = context.UserId,
+                UpdatedAt = now
+            })
+            .Where(h => h.Id == doc.Id && h.TenantId == context.TenantId && !h.IsDeleted)
+            .ExecuteCommandAsync(ct);
+    }
+}
+
+/// <summary>
+/// 扩展点 2：来料检验单（<c>pur_iqc</c>）审核后回写暂收行合格/不合格数及条码质量状态；
+/// 反审核时若已被检验入库引用则 422 拦截，否则恢复暂收行质量统计与条码质量状态。
+/// </summary>
+public sealed class IqcSyncReceiveExtension(
+    IDbLockManager dbLockManager,
+    IBarcodePostingApplier barcodeApplier,
+    TimeProvider? timeProvider = null) : IDocumentExtension
+{
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+    public string Code => PurchaseExtensionCodes.IqcSyncReceive;
+
+    public async Task BeforeActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        if (context.Action != DocAction.Unaudit)
+        {
+            return;
+        }
+
+        var db = context.Db;
+        var doc = context.Document;
+        var iqcLines = await db.Queryable<WmsPurIqcLine>()
+            .Where(l => l.HeaderId == doc.Id && l.TenantId == context.TenantId && !l.IsDeleted)
+            .ToListAsync(ct);
+
+        if (iqcLines.Any(l => l.ExecutedQty > 0m || l.ReturnedQty > 0m))
+        {
+            throw new BizException("来料检验单已有后续检验入库或退货记录，禁止反审核", 422, 422);
+        }
+
+        var lineIds = iqcLines.Select(l => l.Id).ToList();
+        if (lineIds.Count == 0)
+        {
+            return;
+        }
+
+        var hasReceiptRef = await db.Queryable<WmsPurReceiptLine>()
+            .Where(r => r.TenantId == context.TenantId
+                     && !r.IsDeleted
+                     && ((r.IqcLineId != null && lineIds.Contains(r.IqcLineId.Value))
+                         || (r.SourcePage == PurchaseDocTypes.Iqc && r.SourceLineId != null && lineIds.Contains(r.SourceLineId.Value))))
+            .AnyAsync(ct);
+
+        if (hasReceiptRef)
+        {
+            throw new BizException("来料检验单已被检验入库单引用，禁止反审核", 422, 422);
+        }
+
+        var hasReturnRef = await db.Queryable<WmsPurReturnLine>()
+            .Where(r => r.TenantId == context.TenantId
+                     && !r.IsDeleted
+                     && r.SourcePage == PurchaseDocTypes.Iqc
+                     && r.SourceLineId != null
+                     && lineIds.Contains(r.SourceLineId.Value))
+            .AnyAsync(ct);
+
+        if (hasReturnRef)
+        {
+            throw new BizException("来料检验单已被采购退货单引用，禁止反审核", 422, 422);
+        }
+    }
+
+    public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        if (context.Action == DocAction.Audit)
+        {
+            await HandleAfterAuditAsync(context, ct);
+        }
+        else if (context.Action == DocAction.Unaudit)
+        {
+            await HandleAfterUnauditAsync(context, ct);
+        }
+    }
+
+    private async Task HandleAfterAuditAsync(DocumentExtensionContext context, CancellationToken ct)
+    {
+        var db = context.Db;
+        var doc = context.Document;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        var totalQual = doc.Lines.Sum(l => l.QualifiedQty);
+        var totalUnqual = doc.Lines.Sum(l => l.UnqualifiedQty);
+        var headerConclusion = ResolveConclusion(totalQual, totalUnqual);
+
+        foreach (var line in doc.Lines)
+        {
+            var lineConclusion = ResolveConclusion(line.QualifiedQty, line.UnqualifiedQty);
+            line.ExtraFields["conclusion"] = lineConclusion;
+            await db.Updateable<WmsPurIqcLine>()
+                .SetColumns(l => new WmsPurIqcLine
+                {
+                    Conclusion = lineConclusion,
+                    UpdatedBy = context.UserId,
+                    UpdatedAt = now
+                })
+                .Where(l => l.Id == line.Id && l.TenantId == context.TenantId && !l.IsDeleted)
+                .ExecuteCommandAsync(ct);
+        }
+
+        doc.ExtraFields["conclusion"] = headerConclusion;
+        await db.Updateable<WmsPurIqcHeader>()
+            .SetColumns(h => new WmsPurIqcHeader
+            {
+                Conclusion = headerConclusion,
+                UpdatedBy = context.UserId,
+                UpdatedAt = now
+            })
+            .Where(h => h.Id == doc.Id && h.TenantId == context.TenantId && !h.IsDeleted)
+            .ExecuteCommandAsync(ct);
+
+        await SyncLinkedReceiveLinesAsync(db, context.TenantId, context.UserId, doc.Id, doc.Lines, now, ct);
+        await ApplyBarcodeInspectionAsync(db, doc, context.Opinion, ct);
+    }
+
+    private async Task HandleAfterUnauditAsync(DocumentExtensionContext context, CancellationToken ct)
+    {
+        var db = context.Db;
+        var doc = context.Document;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        foreach (var line in doc.Lines)
+        {
+            line.ExtraFields["conclusion"] = PurchaseIqcConclusions.Pending;
+            await db.Updateable<WmsPurIqcLine>()
+                .SetColumns(l => new WmsPurIqcLine
+                {
+                    Conclusion = PurchaseIqcConclusions.Pending,
+                    UpdatedBy = context.UserId,
+                    UpdatedAt = now
+                })
+                .Where(l => l.Id == line.Id && l.TenantId == context.TenantId && !l.IsDeleted)
+                .ExecuteCommandAsync(ct);
+        }
+
+        doc.ExtraFields["conclusion"] = PurchaseIqcConclusions.Pending;
+        await db.Updateable<WmsPurIqcHeader>()
+            .SetColumns(h => new WmsPurIqcHeader
+            {
+                Conclusion = PurchaseIqcConclusions.Pending,
+                UpdatedBy = context.UserId,
+                UpdatedAt = now
+            })
+            .Where(h => h.Id == doc.Id && h.TenantId == context.TenantId && !h.IsDeleted)
+            .ExecuteCommandAsync(ct);
+
+        await SyncLinkedReceiveLinesAsync(db, context.TenantId, context.UserId, doc.Id, doc.Lines, now, ct);
+        await ReverseBarcodeInspectionAsync(db, doc, context.Opinion, ct);
+    }
+
+    private async Task SyncLinkedReceiveLinesAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        long userId,
+        long iqcHeaderId,
+        IReadOnlyList<DocumentLine> iqcDocLines,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var dbIqcLines = await db.Queryable<WmsPurIqcLine>()
+            .Where(l => l.HeaderId == iqcHeaderId && l.TenantId == tenantId && !l.IsDeleted)
+            .ToListAsync(ct);
+
+        var receiveLineIds = dbIqcLines
+            .Select(l => l.ReceiveLineId ?? (string.Equals(l.SourcePage, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase) ? l.SourceLineId : null))
+            .Where(id => id is > 0)
+            .Select(id => id!.Value)
+            .Distinct()
+            .OrderBy(id => id)
+            .ToList();
+
+        if (receiveLineIds.Count == 0)
+        {
+            return;
+        }
+
+        await dbLockManager.LockRowsAsync(db, PurchaseTables.ReceiveLine, receiveLineIds, ct);
+
+        foreach (var recLineId in receiveLineIds)
+        {
+            var auditedIqcLines = await db.Queryable<WmsPurIqcLine, WmsPurIqcHeader>((q, h) => q.HeaderId == h.Id)
+                .Where((q, h) => q.TenantId == tenantId
+                              && !q.IsDeleted
+                              && !h.IsDeleted
+                              && h.DocStatus == DocStatuses.Audited
+                              && (q.ReceiveLineId == recLineId
+                                  || (q.SourcePage == PurchaseDocTypes.Receive && q.SourceLineId == recLineId)))
+                .Select((q, h) => new { q.QualifiedQty, q.UnqualifiedQty })
+                .ToListAsync(ct);
+
+            var qualSum = auditedIqcLines.Sum(x => x.QualifiedQty);
+            var unqualSum = auditedIqcLines.Sum(x => x.UnqualifiedQty);
+            string? conclusion = auditedIqcLines.Count == 0
+                ? null
+                : ResolveConclusion(qualSum, unqualSum);
+
+            await db.Updateable<WmsPurReceiveLine>()
+                .SetColumns(r => new WmsPurReceiveLine
+                {
+                    QualifiedQty = qualSum,
+                    UnqualifiedQty = unqualSum,
+                    IqcConclusion = conclusion,
+                    UpdatedBy = userId,
+                    UpdatedAt = now
+                })
+                .Where(r => r.Id == recLineId && r.TenantId == tenantId && !r.IsDeleted)
+                .ExecuteCommandAsync(ct);
+        }
+    }
+
+    private async Task ApplyBarcodeInspectionAsync(
+        ISqlSugarClient db,
+        DocumentAggregate doc,
+        string? opinion,
+        CancellationToken ct)
+    {
+        var cmds = new List<BarcodePostingCommand>();
+
+        foreach (var line in doc.Lines)
+        {
+            var lineBarcodes = doc.GetBarcodesForLine(line.Id).ToList();
+            if (lineBarcodes.Count == 0)
+            {
+                var receiveLineId = PurchaseGateHelper.ReadLong(line.ExtraFields, "receive_line_id")
+                    ?? (string.Equals(line.SourcePage, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase) ? line.SourceLineId : null);
+                if (receiveLineId is > 0)
+                {
+                    var rcvBarcodes = await db.Queryable<WmsPurReceiveBarcode>()
+                        .Where(b => b.LineId == receiveLineId.Value && b.TenantId == doc.TenantId && !b.IsDeleted && !b.IsReversed)
+                        .OrderBy(b => b.Sort)
+                        .ToListAsync(ct);
+                    lineBarcodes = rcvBarcodes.Select(b => new DocumentBarcodeRecord
+                    {
+                        Id = b.Id,
+                        HeaderId = b.HeaderId,
+                        LineId = line.Id,
+                        BarcodeId = b.BarcodeId,
+                        BarcodeCode = b.BarcodeCode,
+                        Qty = b.Qty
+                    }).ToList();
+                }
+            }
+
+            if (lineBarcodes.Count == 0)
+            {
+                continue;
+            }
+
+            var remainingQual = line.QualifiedQty;
+            foreach (var bcRec in lineBarcodes)
+            {
+                var bcId = bcRec.BarcodeId;
+                if (bcId is not > 0 && !string.IsNullOrWhiteSpace(bcRec.BarcodeCode))
+                {
+                    var bc = await db.Queryable<BcBarcode>()
+                        .Where(b => b.Code == bcRec.BarcodeCode.Trim())
+                        .Select(b => new { b.Id, b.Qty })
+                        .FirstAsync(ct);
+                    bcId = bc?.Id;
+                }
+                if (bcId is not > 0)
+                {
+                    continue;
+                }
+
+                var explicitQuality = PurchaseGateHelper.ReadString(bcRec.ExtraFields, "quality_status");
+                string targetQuality;
+                if (!string.IsNullOrWhiteSpace(explicitQuality) && BarcodeQualityStatuses.IsValid(explicitQuality))
+                {
+                    targetQuality = BarcodeQualityStatuses.Normalize(explicitQuality);
+                }
+                else if (line.UnqualifiedQty <= 0m)
+                {
+                    targetQuality = BarcodeQualityStatuses.Qualified;
+                }
+                else if (line.QualifiedQty <= 0m)
+                {
+                    targetQuality = BarcodeQualityStatuses.Unqualified;
+                }
+                else if (remainingQual > 0m)
+                {
+                    targetQuality = BarcodeQualityStatuses.Qualified;
+                    remainingQual -= bcRec.Qty > 0m ? bcRec.Qty : 0m;
+                }
+                else
+                {
+                    targetQuality = BarcodeQualityStatuses.Unqualified;
+                }
+
+                cmds.Add(new BarcodePostingCommand(
+                    BarcodeId: bcId.Value,
+                    Action: BarcodePostingActions.Inspect,
+                    DocPage: PurchaseDocTypes.Iqc,
+                    DocId: doc.Id,
+                    DocNo: doc.DocNo,
+                    Qty: bcRec.Qty > 0m ? bcRec.Qty : null,
+                    QualityStatus: targetQuality,
+                    Remark: opinion ?? bcRec.Remark ?? doc.Remark));
+            }
+        }
+
+        if (cmds.Count > 0)
+        {
+            await barcodeApplier.ApplyBatchAsync(cmds, ct);
+        }
+    }
+
+    private async Task ReverseBarcodeInspectionAsync(
+        ISqlSugarClient db,
+        DocumentAggregate doc,
+        string? opinion,
+        CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable("bc_barcode_log", false))
+        {
+            return;
+        }
+
+        var logs = await db.Queryable<BcBarcodeLog>()
+            .Where(l => l.DocPage == PurchaseDocTypes.Iqc && l.DocId == doc.Id && l.Action == BarcodeActions.Inspect)
+            .OrderByDescending(l => l.OccurredAt)
+            .OrderByDescending(l => l.Id)
+            .ToListAsync(ct);
+
+        if (logs.Count == 0)
+        {
+            return;
+        }
+
+        var latestByBc = logs.GroupBy(l => l.BarcodeId).ToDictionary(g => g.Key, g => g.First());
+        var bcIds = latestByBc.Keys.OrderBy(id => id).ToList();
+        var currentBarcodes = (await db.Queryable<BcBarcode>()
+                .Where(b => bcIds.Contains(b.Id))
+                .ToListAsync(ct))
+            .ToDictionary(b => b.Id);
+
+        var cmds = new List<BarcodePostingCommand>(bcIds.Count);
+        foreach (var bcId in bcIds)
+        {
+            if (!currentBarcodes.TryGetValue(bcId, out var cur))
+            {
+                continue;
+            }
+            var log = latestByBc[bcId];
+            cmds.Add(new BarcodePostingCommand(
+                BarcodeId: bcId,
+                Action: BarcodePostingActions.Reverse,
+                DocPage: PurchaseDocTypes.Iqc,
+                DocId: doc.Id,
+                DocNo: doc.DocNo,
+                RestoreFlowStatus: cur.FlowStatus,
+                RestoreQualityStatus: log.FromQualityStatus ?? BarcodeQualityStatuses.Uninspected,
+                RestoreWarehouseId: cur.WarehouseId,
+                RestoreLocationId: cur.LocationId,
+                RestoreContainerId: cur.ContainerId,
+                Remark: opinion ?? $"反审核来料检验单 {doc.DocNo}"));
+        }
+
+        if (cmds.Count > 0)
+        {
+            await barcodeApplier.ApplyBatchAsync(cmds, ct);
+        }
+    }
+
+    private static string ResolveConclusion(decimal qualifiedQty, decimal unqualifiedQty)
+    {
+        if (qualifiedQty > 0m && unqualifiedQty <= 0m) return PurchaseIqcConclusions.Qualified;
+        if (unqualifiedQty > 0m && qualifiedQty <= 0m) return PurchaseIqcConclusions.Unqualified;
+        if (qualifiedQty > 0m && unqualifiedQty > 0m) return PurchaseIqcConclusions.PartialQualified;
+        return PurchaseIqcConclusions.Pending;
+    }
+}
+
+/// <summary>
+/// 扩展点 3：采购入库单 / 暂收入库单（<c>pur_receipt</c> / <c>pur_temp_receipt</c>）沿链路
+/// <c>pur_iqc -&gt; pur_receive -&gt; pur_delivery -&gt; pur_order</c> 双向回写与订单自动关闭/恢复（<c>ext.pur_receipt_chain_writeback</c>）。
+/// </summary>
+public sealed class ReceiptChainWritebackExtension(
+    IDbLockManager dbLockManager,
+    TimeProvider? timeProvider = null) : IDocumentExtension
+{
+    private const string ReversalMapKey = "PurReceipt.ChainReversalMap";
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+    private sealed record UpstreamChain(
+        long ReceiptLineId,
+        decimal DeltaQty,
+        long? IqcLineId,
+        long? ReceiveLineId,
+        long? DeliveryLineId,
+        long? OrderLineId);
+
+    public string Code => PurchaseExtensionCodes.ReceiptChainWriteback;
+
+    public async Task BeforeActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        if (context.Action is not (DocAction.Unaudit or DocAction.Unexecute or DocAction.RevokeLine))
+        {
+            return;
+        }
+
+        var db = context.Db;
+        var doc = context.Document;
+        var isTemp = string.Equals(doc.DocType, PurchaseDocTypes.TempReceipt, StringComparison.OrdinalIgnoreCase);
+        var targetLineIds = context.Action == DocAction.RevokeLine && context.LineId is > 0
+            ? new List<long> { context.LineId.Value }
+            : doc.Lines.Select(l => l.Id).ToList();
+
+        if (targetLineIds.Count == 0)
+        {
+            return;
+        }
+
+        // 检查是否已有退货记录
+        var hasReturnedInLines = doc.Lines
+            .Where(l => targetLineIds.Contains(l.Id))
+            .Any(l => l.ReturnedQty > 0m);
+
+        var sourcePage = isTemp ? PurchaseDocTypes.TempReceipt : PurchaseDocTypes.Receipt;
+        var hasReturnDoc = await db.Queryable<WmsPurReturnLine>()
+            .Where(r => r.TenantId == context.TenantId
+                     && !r.IsDeleted
+                     && r.SourcePage == sourcePage
+                     && r.SourceLineId != null
+                     && targetLineIds.Contains(r.SourceLineId.Value))
+            .AnyAsync(ct);
+
+        if (hasReturnedInLines || hasReturnDoc)
+        {
+            throw new BizException("入库单已有采购退货记录，禁止反审核或撤销", 422, 422);
+        }
+
+        // 在内核清零 ExecutedQty 之前记录需要冲回的数量
+        var reversalMap = new Dictionary<long, decimal>();
+        if (isTemp)
+        {
+            var dbLines = await db.Queryable<WmsPurTempReceiptLine>()
+                .Where(l => targetLineIds.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
+                .ToListAsync(ct);
+            foreach (var l in dbLines.Where(x => x.ChainWrittenBack))
+            {
+                reversalMap[l.Id] = l.ExecutedQty > 0m ? l.ExecutedQty : l.Qty;
+            }
+        }
+        else
+        {
+            var dbLines = await db.Queryable<WmsPurReceiptLine>()
+                .Where(l => targetLineIds.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
+                .ToListAsync(ct);
+            foreach (var l in dbLines.Where(x => x.ChainWrittenBack))
+            {
+                reversalMap[l.Id] = l.ExecutedQty > 0m ? l.ExecutedQty : l.Qty;
+            }
+        }
+
+        context.Items[ReversalMapKey] = reversalMap;
+    }
+
+    public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        if (context.Action == DocAction.Audit)
+        {
+            await HandleForwardWritebackAsync(context, ct);
+        }
+        else if (context.Action is DocAction.Unaudit or DocAction.Unexecute or DocAction.RevokeLine)
+        {
+            await HandleReverseWritebackAsync(context, ct);
+        }
+    }
+
+    private async Task HandleForwardWritebackAsync(DocumentExtensionContext context, CancellationToken ct)
+    {
+        var db = context.Db;
+        var doc = context.Document;
+        var isTemp = string.Equals(doc.DocType, PurchaseDocTypes.TempReceipt, StringComparison.OrdinalIgnoreCase);
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        var alreadyWritten = await LoadChainWrittenBackFlagsAsync(db, context.TenantId, doc.Id, isTemp, ct);
+        var chains = new List<UpstreamChain>();
+
+        foreach (var line in doc.Lines)
+        {
+            if (alreadyWritten.TryGetValue(line.Id, out var done) && done)
+            {
+                continue;
+            }
+
+            if (line.SourceLineId is not > 0 || string.IsNullOrWhiteSpace(line.SourcePage))
+            {
+                continue;
+            }
+
+            var delta = line.ExecutedQty > 0m ? line.ExecutedQty : line.Qty;
+            if (delta <= 0m)
+            {
+                continue;
+            }
+
+            var chain = await ResolveChainAsync(db, context.TenantId, line.Id, delta, line.SourcePage, line.SourceLineId.Value, ct);
+            chains.Add(chain);
+        }
+
+        if (chains.Count > 0)
+        {
+            await ApplyChainDeltasAsync(db, context.TenantId, context.UserId, chains, isReverse: false, now, ct);
+        }
+
+        // 标记已回写（同时同步内存 ExtraFields，以兼容 AutoAudit 随后的 UpdateExecutionStateAsync）
+        var lineIdsToMark = doc.Lines
+            .Where(l => !alreadyWritten.GetValueOrDefault(l.Id))
+            .Select(l => l.Id)
+            .ToList();
+
+        if (lineIdsToMark.Count > 0)
+        {
+            await SetChainWrittenBackFlagAsync(db, context.TenantId, context.UserId, lineIdsToMark, isTemp, true, now, ct);
+            foreach (var l in doc.Lines.Where(l => lineIdsToMark.Contains(l.Id)))
+            {
+                l.ExtraFields["chain_written_back"] = true;
+            }
+        }
+    }
+
+    private async Task HandleReverseWritebackAsync(DocumentExtensionContext context, CancellationToken ct)
+    {
+        if (!context.Items.TryGetValue(ReversalMapKey, out var raw)
+            || raw is not Dictionary<long, decimal> reversalMap
+            || reversalMap.Count == 0)
+        {
+            return;
+        }
+
+        var db = context.Db;
+        var doc = context.Document;
+        var isTemp = string.Equals(doc.DocType, PurchaseDocTypes.TempReceipt, StringComparison.OrdinalIgnoreCase);
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        var chains = new List<UpstreamChain>();
+        foreach (var line in doc.Lines)
+        {
+            if (!reversalMap.TryGetValue(line.Id, out var delta) || delta <= 0m)
+            {
+                continue;
+            }
+
+            if (line.SourceLineId is not > 0 || string.IsNullOrWhiteSpace(line.SourcePage))
+            {
+                continue;
+            }
+
+            var chain = await ResolveChainAsync(db, context.TenantId, line.Id, delta, line.SourcePage, line.SourceLineId.Value, ct);
+            chains.Add(chain);
+        }
+
+        if (chains.Count > 0)
+        {
+            await ApplyChainDeltasAsync(db, context.TenantId, context.UserId, chains, isReverse: true, now, ct);
+        }
+
+        var reversedIds = reversalMap.Keys.ToList();
+        await SetChainWrittenBackFlagAsync(db, context.TenantId, context.UserId, reversedIds, isTemp, false, now, ct);
+        foreach (var l in doc.Lines.Where(l => reversedIds.Contains(l.Id)))
+        {
+            l.ExtraFields["chain_written_back"] = false;
+        }
+    }
+
+    private async Task<UpstreamChain> ResolveChainAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        long receiptLineId,
+        decimal deltaQty,
+        string sourcePage,
+        long sourceLineId,
+        CancellationToken ct)
+    {
+        long? iqcLineId = null;
+        long? receiveLineId = null;
+        long? deliveryLineId = null;
+        long? orderLineId = null;
+
+        var curPage = sourcePage.Trim().ToLowerInvariant();
+        var curId = sourceLineId;
+
+        for (var hop = 0; hop < 4; hop++)
+        {
+            switch (curPage)
+            {
+                case PurchaseDocTypes.Iqc:
+                {
+                    iqcLineId ??= curId;
+                    var iqcLine = await db.Queryable<WmsPurIqcLine>()
+                        .Where(q => q.Id == curId && q.TenantId == tenantId && !q.IsDeleted)
+                        .FirstAsync(ct);
+                    if (iqcLine is null) return new(receiptLineId, deltaQty, iqcLineId, receiveLineId, deliveryLineId, orderLineId);
+                    var nextRec = iqcLine.ReceiveLineId ?? (string.Equals(iqcLine.SourcePage, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase) ? iqcLine.SourceLineId : null);
+                    if (nextRec is > 0)
+                    {
+                        curPage = PurchaseDocTypes.Receive;
+                        curId = nextRec.Value;
+                    }
+                    else if (iqcLine.SourceLineId is > 0 && !string.IsNullOrWhiteSpace(iqcLine.SourcePage))
+                    {
+                        curPage = iqcLine.SourcePage.Trim().ToLowerInvariant();
+                        curId = iqcLine.SourceLineId.Value;
+                    }
+                    else
+                    {
+                        return new(receiptLineId, deltaQty, iqcLineId, receiveLineId, deliveryLineId, orderLineId);
+                    }
+                    break;
+                }
+
+                case PurchaseDocTypes.Receive:
+                {
+                    receiveLineId ??= curId;
+                    var rcvLine = await db.Queryable<WmsPurReceiveLine>()
+                        .Where(r => r.Id == curId && r.TenantId == tenantId && !r.IsDeleted)
+                        .FirstAsync(ct);
+                    if (rcvLine?.SourceLineId is not > 0 || string.IsNullOrWhiteSpace(rcvLine.SourcePage))
+                    {
+                        return new(receiptLineId, deltaQty, iqcLineId, receiveLineId, deliveryLineId, orderLineId);
+                    }
+                    curPage = rcvLine.SourcePage.Trim().ToLowerInvariant();
+                    curId = rcvLine.SourceLineId.Value;
+                    break;
+                }
+
+                case PurchaseDocTypes.Delivery:
+                {
+                    deliveryLineId ??= curId;
+                    var dlvLine = await db.Queryable<WmsPurDeliveryLine>()
+                        .Where(d => d.Id == curId && d.TenantId == tenantId && !d.IsDeleted)
+                        .FirstAsync(ct);
+                    if (dlvLine?.SourceLineId is not > 0 || string.IsNullOrWhiteSpace(dlvLine.SourcePage))
+                    {
+                        return new(receiptLineId, deltaQty, iqcLineId, receiveLineId, deliveryLineId, orderLineId);
+                    }
+                    curPage = dlvLine.SourcePage.Trim().ToLowerInvariant();
+                    curId = dlvLine.SourceLineId.Value;
+                    break;
+                }
+
+                case PurchaseDocTypes.Order:
+                {
+                    orderLineId ??= curId;
+                    return new(receiptLineId, deltaQty, iqcLineId, receiveLineId, deliveryLineId, orderLineId);
+                }
+
+                default:
+                    return new(receiptLineId, deltaQty, iqcLineId, receiveLineId, deliveryLineId, orderLineId);
+            }
+        }
+
+        return new(receiptLineId, deltaQty, iqcLineId, receiveLineId, deliveryLineId, orderLineId);
+    }
+
+    private async Task ApplyChainDeltasAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        long userId,
+        List<UpstreamChain> chains,
+        bool isReverse,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var sign = isReverse ? -1m : 1m;
+
+        // 1. 回写 pur_iqc
+        var iqcDeltas = chains.Where(c => c.IqcLineId is > 0)
+            .GroupBy(c => c.IqcLineId!.Value)
+            .OrderBy(g => g.Key)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.DeltaQty) * sign);
+
+        if (iqcDeltas.Count > 0)
+        {
+            var ids = iqcDeltas.Keys.ToList();
+            await dbLockManager.LockRowsAsync(db, PurchaseTables.IqcLine, ids, ct);
+            var lines = await db.Queryable<WmsPurIqcLine>()
+                .Where(l => ids.Contains(l.Id) && l.TenantId == tenantId && !l.IsDeleted)
+                .ToListAsync(ct);
+
+            var touchedHeaderIds = new HashSet<long>();
+            foreach (var l in lines)
+            {
+                l.ExecutedQty = Math.Max(0m, l.ExecutedQty + iqcDeltas[l.Id]);
+                l.Progress = PurchaseExtensionHelper.ComputeLineProgress(l.Qty, l.ExecutedQty);
+                l.UpdatedBy = userId;
+                l.UpdatedAt = now;
+                await db.Updateable(l)
+                    .UpdateColumns(x => new { x.ExecutedQty, x.Progress, x.UpdatedBy, x.UpdatedAt })
+                    .ExecuteCommandAsync(ct);
+                touchedHeaderIds.Add(l.HeaderId);
+            }
+
+            foreach (var hid in touchedHeaderIds.OrderBy(x => x))
+            {
+                var allLines = await db.Queryable<WmsPurIqcLine>()
+                    .Where(l => l.HeaderId == hid && l.TenantId == tenantId && !l.IsDeleted)
+                    .ToListAsync(ct);
+                var progress = PurchaseExtensionHelper.ComputeHeaderProgress(allLines);
+                await db.Updateable<WmsPurIqcHeader>()
+                    .SetColumns(h => new WmsPurIqcHeader { Progress = progress, UpdatedBy = userId, UpdatedAt = now })
+                    .Where(h => h.Id == hid && h.TenantId == tenantId && !h.IsDeleted)
+                    .ExecuteCommandAsync(ct);
+            }
+        }
+
+        // 2. 回写 pur_receive
+        var recDeltas = chains.Where(c => c.ReceiveLineId is > 0)
+            .GroupBy(c => c.ReceiveLineId!.Value)
+            .OrderBy(g => g.Key)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.DeltaQty) * sign);
+
+        if (recDeltas.Count > 0)
+        {
+            var ids = recDeltas.Keys.ToList();
+            await dbLockManager.LockRowsAsync(db, PurchaseTables.ReceiveLine, ids, ct);
+            var lines = await db.Queryable<WmsPurReceiveLine>()
+                .Where(l => ids.Contains(l.Id) && l.TenantId == tenantId && !l.IsDeleted)
+                .ToListAsync(ct);
+
+            var touchedHeaderIds = new HashSet<long>();
+            foreach (var l in lines)
+            {
+                l.ExecutedQty = Math.Max(0m, l.ExecutedQty + recDeltas[l.Id]);
+                l.ReceivedQty = Math.Max(l.ReceivedQty, l.ExecutedQty);
+                l.Progress = PurchaseExtensionHelper.ComputeLineProgress(l.Qty, l.ExecutedQty);
+                l.UpdatedBy = userId;
+                l.UpdatedAt = now;
+                await db.Updateable(l)
+                    .UpdateColumns(x => new { x.ExecutedQty, x.ReceivedQty, x.Progress, x.UpdatedBy, x.UpdatedAt })
+                    .ExecuteCommandAsync(ct);
+                touchedHeaderIds.Add(l.HeaderId);
+            }
+
+            foreach (var hid in touchedHeaderIds.OrderBy(x => x))
+            {
+                var allLines = await db.Queryable<WmsPurReceiveLine>()
+                    .Where(l => l.HeaderId == hid && l.TenantId == tenantId && !l.IsDeleted)
+                    .ToListAsync(ct);
+                var progress = PurchaseExtensionHelper.ComputeHeaderProgress(allLines);
+                await db.Updateable<WmsPurReceiveHeader>()
+                    .SetColumns(h => new WmsPurReceiveHeader { Progress = progress, UpdatedBy = userId, UpdatedAt = now })
+                    .Where(h => h.Id == hid && h.TenantId == tenantId && !h.IsDeleted)
+                    .ExecuteCommandAsync(ct);
+            }
+        }
+
+        // 3. 回写 pur_delivery
+        var dlvDeltas = chains.Where(c => c.DeliveryLineId is > 0)
+            .GroupBy(c => c.DeliveryLineId!.Value)
+            .OrderBy(g => g.Key)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.DeltaQty) * sign);
+
+        if (dlvDeltas.Count > 0)
+        {
+            var ids = dlvDeltas.Keys.ToList();
+            await dbLockManager.LockRowsAsync(db, PurchaseTables.DeliveryLine, ids, ct);
+            var lines = await db.Queryable<WmsPurDeliveryLine>()
+                .Where(l => ids.Contains(l.Id) && l.TenantId == tenantId && !l.IsDeleted)
+                .ToListAsync(ct);
+
+            var touchedHeaderIds = new HashSet<long>();
+            foreach (var l in lines)
+            {
+                var d = dlvDeltas[l.Id];
+                l.ExecutedQty = Math.Max(0m, l.ExecutedQty + d);
+                l.ReceivedQty = Math.Max(0m, l.ReceivedQty + d);
+                l.Progress = PurchaseExtensionHelper.ComputeLineProgress(l.Qty, l.ExecutedQty);
+                l.UpdatedBy = userId;
+                l.UpdatedAt = now;
+                await db.Updateable(l)
+                    .UpdateColumns(x => new { x.ExecutedQty, x.ReceivedQty, x.Progress, x.UpdatedBy, x.UpdatedAt })
+                    .ExecuteCommandAsync(ct);
+                touchedHeaderIds.Add(l.HeaderId);
+            }
+
+            foreach (var hid in touchedHeaderIds.OrderBy(x => x))
+            {
+                var allLines = await db.Queryable<WmsPurDeliveryLine>()
+                    .Where(l => l.HeaderId == hid && l.TenantId == tenantId && !l.IsDeleted)
+                    .ToListAsync(ct);
+                var progress = PurchaseExtensionHelper.ComputeHeaderProgress(allLines);
+                await db.Updateable<WmsPurDeliveryHeader>()
+                    .SetColumns(h => new WmsPurDeliveryHeader { Progress = progress, UpdatedBy = userId, UpdatedAt = now })
+                    .Where(h => h.Id == hid && h.TenantId == tenantId && !h.IsDeleted)
+                    .ExecuteCommandAsync(ct);
+            }
+        }
+
+        // 4. 回写 pur_order 并处理自动关闭 / 反审核恢复
+        var ordDeltas = chains.Where(c => c.OrderLineId is > 0)
+            .GroupBy(c => c.OrderLineId!.Value)
+            .OrderBy(g => g.Key)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.DeltaQty) * sign);
+
+        if (ordDeltas.Count > 0)
+        {
+            var ids = ordDeltas.Keys.ToList();
+            await dbLockManager.LockRowsAsync(db, PurchaseTables.OrderLine, ids, ct);
+            var lines = await db.Queryable<WmsPurOrderLine>()
+                .Where(l => ids.Contains(l.Id) && l.TenantId == tenantId && !l.IsDeleted)
+                .ToListAsync(ct);
+
+            var touchedHeaderIds = new HashSet<long>();
+            foreach (var l in lines)
+            {
+                var d = ordDeltas[l.Id];
+                l.ExecutedQty = Math.Max(0m, l.ExecutedQty + d);
+                l.ReceivedQty = Math.Max(0m, l.ReceivedQty + d);
+                l.Progress = PurchaseExtensionHelper.ComputeLineProgress(l.Qty, l.ExecutedQty);
+                l.UpdatedBy = userId;
+                l.UpdatedAt = now;
+                await db.Updateable(l)
+                    .UpdateColumns(x => new { x.ExecutedQty, x.ReceivedQty, x.Progress, x.UpdatedBy, x.UpdatedAt })
+                    .ExecuteCommandAsync(ct);
+                touchedHeaderIds.Add(l.HeaderId);
+            }
+
+            var orderedHeaderIds = touchedHeaderIds.OrderBy(x => x).ToList();
+            await dbLockManager.LockRowsAsync(db, PurchaseTables.OrderHeader, orderedHeaderIds, ct);
+
+            foreach (var hid in orderedHeaderIds)
+            {
+                var orderHeader = await db.Queryable<WmsPurOrderHeader>()
+                    .Where(h => h.Id == hid && h.TenantId == tenantId && !h.IsDeleted)
+                    .FirstAsync(ct);
+                if (orderHeader is null)
+                {
+                    continue;
+                }
+
+                var allLines = await db.Queryable<WmsPurOrderLine>()
+                    .Where(l => l.HeaderId == hid && l.TenantId == tenantId && !l.IsDeleted)
+                    .ToListAsync(ct);
+
+                var progress = PurchaseExtensionHelper.ComputeHeaderProgress(allLines);
+                orderHeader.Progress = progress;
+                orderHeader.UpdatedBy = userId;
+                orderHeader.UpdatedAt = now;
+
+                if (!isReverse
+                    && progress == DocProgresses.Completed
+                    && orderHeader.DocStatus == DocStatuses.Audited)
+                {
+                    orderHeader.DocStatus = DocStatuses.Closed;
+                    orderHeader.ClosedBy = userId;
+                    orderHeader.ClosedAt = now;
+                    orderHeader.AutoClosed = true;
+                }
+                else if (isReverse
+                         && orderHeader.DocStatus == DocStatuses.Closed
+                         && orderHeader.AutoClosed
+                         && progress != DocProgresses.Completed)
+                {
+                    orderHeader.DocStatus = DocStatuses.Audited;
+                    orderHeader.ClosedBy = null;
+                    orderHeader.ClosedAt = null;
+                    orderHeader.AutoClosed = false;
+                }
+
+                await db.Updateable(orderHeader)
+                    .UpdateColumns(x => new
+                    {
+                        x.DocStatus,
+                        x.Progress,
+                        x.ClosedBy,
+                        x.ClosedAt,
+                        x.AutoClosed,
+                        x.UpdatedBy,
+                        x.UpdatedAt
+                    })
+                    .ExecuteCommandAsync(ct);
+            }
+        }
+    }
+
+    private static async Task<Dictionary<long, bool>> LoadChainWrittenBackFlagsAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        long headerId,
+        bool isTemp,
+        CancellationToken ct)
+    {
+        if (isTemp)
+        {
+            var rows = await db.Queryable<WmsPurTempReceiptLine>()
+                .Where(l => l.HeaderId == headerId && l.TenantId == tenantId && !l.IsDeleted)
+                .Select(l => new { l.Id, l.ChainWrittenBack })
+                .ToListAsync(ct);
+            return rows.ToDictionary(r => r.Id, r => r.ChainWrittenBack);
+        }
+        else
+        {
+            var rows = await db.Queryable<WmsPurReceiptLine>()
+                .Where(l => l.HeaderId == headerId && l.TenantId == tenantId && !l.IsDeleted)
+                .Select(l => new { l.Id, l.ChainWrittenBack })
+                .ToListAsync(ct);
+            return rows.ToDictionary(r => r.Id, r => r.ChainWrittenBack);
+        }
+    }
+
+    private static async Task SetChainWrittenBackFlagAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        long userId,
+        List<long> lineIds,
+        bool isTemp,
+        bool flag,
+        DateTime now,
+        CancellationToken ct)
+    {
+        if (isTemp)
+        {
+            await db.Updateable<WmsPurTempReceiptLine>()
+                .SetColumns(l => new WmsPurTempReceiptLine { ChainWrittenBack = flag, UpdatedBy = userId, UpdatedAt = now })
+                .Where(l => lineIds.Contains(l.Id) && l.TenantId == tenantId && !l.IsDeleted)
+                .ExecuteCommandAsync(ct);
+        }
+        else
+        {
+            await db.Updateable<WmsPurReceiptLine>()
+                .SetColumns(l => new WmsPurReceiptLine { ChainWrittenBack = flag, UpdatedBy = userId, UpdatedAt = now })
+                .Where(l => lineIds.Contains(l.Id) && l.TenantId == tenantId && !l.IsDeleted)
+                .ExecuteCommandAsync(ct);
+        }
+    }
+}
+
+/// <summary>
+/// 扩展点 4：采购退货单（<c>pur_return</c>）执行成功后回写关联入库行与采购订单行 <c>ReturnedQty</c>；
+/// 反执行或撤销明细时扣减回写（<c>ext.pur_return_writeback</c>）。
+/// </summary>
+public sealed class ReturnWritebackExtension(
+    IDbLockManager dbLockManager,
+    TimeProvider? timeProvider = null) : IDocumentExtension
+{
+    private const string BeforeQtyKey = "PurReturn.BeforeExecutedQty";
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+    public string Code => PurchaseExtensionCodes.ReturnWriteback;
+
+    public Task BeforeActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        if (context.Action is DocAction.Execute or DocAction.Unexecute or DocAction.RevokeLine)
+        {
+            context.Items[BeforeQtyKey] = context.Document.Lines.ToDictionary(l => l.Id, l => l.ExecutedQty);
+        }
+        return Task.CompletedTask;
+    }
+
+    public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        if (context.Action is not (DocAction.Execute or DocAction.Unexecute or DocAction.RevokeLine))
+        {
+            return;
+        }
+
+        var beforeMap = context.Items.TryGetValue(BeforeQtyKey, out var raw) && raw is Dictionary<long, decimal> map
+            ? map
+            : new Dictionary<long, decimal>();
+
+        var db = context.Db;
+        var doc = context.Document;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        var receiptDeltas = new Dictionary<long, decimal>();
+        var tempReceiptDeltas = new Dictionary<long, decimal>();
+        var iqcDeltas = new Dictionary<long, decimal>();
+        var orderDeltas = new Dictionary<long, decimal>();
+
+        foreach (var line in doc.Lines)
+        {
+            var before = beforeMap.GetValueOrDefault(line.Id);
+            var delta = line.ExecutedQty - before; // Execute 时为正，Unexecute/RevokeLine 时为负
+            if (delta == 0m || line.SourceLineId is not > 0 || string.IsNullOrWhiteSpace(line.SourcePage))
+            {
+                continue;
+            }
+
+            var srcPage = line.SourcePage.Trim().ToLowerInvariant();
+            var srcLineId = line.SourceLineId.Value;
+
+            switch (srcPage)
+            {
+                case PurchaseDocTypes.Receipt:
+                    receiptDeltas[srcLineId] = receiptDeltas.GetValueOrDefault(srcLineId) + delta;
+                    break;
+                case PurchaseDocTypes.TempReceipt:
+                    tempReceiptDeltas[srcLineId] = tempReceiptDeltas.GetValueOrDefault(srcLineId) + delta;
+                    break;
+                case PurchaseDocTypes.Iqc:
+                    iqcDeltas[srcLineId] = iqcDeltas.GetValueOrDefault(srcLineId) + delta;
+                    break;
+            }
+
+            var orderLineId = await PurchaseExtensionHelper.TraceOrderLineIdAsync(
+                db, context.TenantId, srcPage, srcLineId, ct);
+            if (orderLineId is > 0)
+            {
+                orderDeltas[orderLineId.Value] = orderDeltas.GetValueOrDefault(orderLineId.Value) + delta;
+            }
+        }
+
+        if (receiptDeltas.Count > 0)
+        {
+            var ids = receiptDeltas.Keys.OrderBy(id => id).ToList();
+            await dbLockManager.LockRowsAsync(db, PurchaseTables.ReceiptLine, ids, ct);
+            var rows = await db.Queryable<WmsPurReceiptLine>()
+                .Where(l => ids.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
+                .ToListAsync(ct);
+            foreach (var r in rows)
+            {
+                r.ReturnedQty = Math.Max(0m, r.ReturnedQty + receiptDeltas[r.Id]);
+                r.UpdatedBy = context.UserId;
+                r.UpdatedAt = now;
+                await db.Updateable(r)
+                    .UpdateColumns(x => new { x.ReturnedQty, x.UpdatedBy, x.UpdatedAt })
+                    .ExecuteCommandAsync(ct);
+            }
+        }
+
+        if (tempReceiptDeltas.Count > 0)
+        {
+            var ids = tempReceiptDeltas.Keys.OrderBy(id => id).ToList();
+            await dbLockManager.LockRowsAsync(db, PurchaseTables.TempReceiptLine, ids, ct);
+            var rows = await db.Queryable<WmsPurTempReceiptLine>()
+                .Where(l => ids.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
+                .ToListAsync(ct);
+            foreach (var r in rows)
+            {
+                r.ReturnedQty = Math.Max(0m, r.ReturnedQty + tempReceiptDeltas[r.Id]);
+                r.UpdatedBy = context.UserId;
+                r.UpdatedAt = now;
+                await db.Updateable(r)
+                    .UpdateColumns(x => new { x.ReturnedQty, x.UpdatedBy, x.UpdatedAt })
+                    .ExecuteCommandAsync(ct);
+            }
+        }
+
+        if (iqcDeltas.Count > 0)
+        {
+            var ids = iqcDeltas.Keys.OrderBy(id => id).ToList();
+            await dbLockManager.LockRowsAsync(db, PurchaseTables.IqcLine, ids, ct);
+            var rows = await db.Queryable<WmsPurIqcLine>()
+                .Where(l => ids.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
+                .ToListAsync(ct);
+            foreach (var r in rows)
+            {
+                r.ReturnedQty = Math.Max(0m, r.ReturnedQty + iqcDeltas[r.Id]);
+                r.UpdatedBy = context.UserId;
+                r.UpdatedAt = now;
+                await db.Updateable(r)
+                    .UpdateColumns(x => new { x.ReturnedQty, x.UpdatedBy, x.UpdatedAt })
+                    .ExecuteCommandAsync(ct);
+            }
+        }
+
+        if (orderDeltas.Count > 0)
+        {
+            var ids = orderDeltas.Keys.OrderBy(id => id).ToList();
+            await dbLockManager.LockRowsAsync(db, PurchaseTables.OrderLine, ids, ct);
+            var rows = await db.Queryable<WmsPurOrderLine>()
+                .Where(l => ids.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
+                .ToListAsync(ct);
+            foreach (var r in rows)
+            {
+                r.ReturnedQty = Math.Max(0m, r.ReturnedQty + orderDeltas[r.Id]);
+                r.UpdatedBy = context.UserId;
+                r.UpdatedAt = now;
+                await db.Updateable(r)
+                    .UpdateColumns(x => new { x.ReturnedQty, x.UpdatedBy, x.UpdatedAt })
+                    .ExecuteCommandAsync(ct);
+            }
+        }
+    }
+}
