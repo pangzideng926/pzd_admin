@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ControlOutlined,
   DeleteOutlined,
   EditOutlined,
   PlusOutlined,
@@ -35,6 +36,7 @@ import {
   type RoleDto,
   type RoleSaveRequest,
 } from '@/shared/api/types';
+import { FieldPermDrawer } from './FieldPermDrawer';
 
 interface RoleFormValues {
   name: string;
@@ -192,6 +194,8 @@ export default function RolesPage() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingRole, setEditingRole] = useState<RoleDto | null>(null);
+  const [fieldPermOpen, setFieldPermOpen] = useState(false);
+  const [fieldPermRole, setFieldPermRole] = useState<RoleDto | null>(null);
   const [userMenuSelection, setUserMenuSelection] = useState<{
     checked: string[];
     halfChecked: string[];
@@ -336,6 +340,16 @@ export default function RolesPage() {
     setEditingRole(null);
   };
 
+  const openFieldPermDrawer = (record: RoleDto) => {
+    setFieldPermRole(record);
+    setFieldPermOpen(true);
+  };
+
+  const closeFieldPermDrawer = () => {
+    setFieldPermOpen(false);
+    setFieldPermRole(null);
+  };
+
   const handleSubmit = async () => {
     let values: RoleFormValues;
     try {
@@ -417,7 +431,7 @@ export default function RolesPage() {
     {
       title: '操作',
       valueType: 'option',
-      width: 160,
+      width: 240,
       render: (_, record) => (
         <Space size={4}>
           <Auth code="system:role:edit">
@@ -428,6 +442,16 @@ export default function RolesPage() {
               onClick={() => openEditDrawer(record)}
             >
               编辑
+            </Button>
+          </Auth>
+          <Auth code="system:role:edit">
+            <Button
+              type="link"
+              size="small"
+              icon={<ControlOutlined />}
+              onClick={() => openFieldPermDrawer(record)}
+            >
+              字段权限
             </Button>
           </Auth>
           <Auth code="system:role:delete">
@@ -643,6 +667,12 @@ export default function RolesPage() {
           </Form>
         </Spin>
       </Drawer>
+
+      <FieldPermDrawer
+        open={fieldPermOpen}
+        role={fieldPermRole}
+        onClose={closeFieldPermDrawer}
+      />
     </>
   );
 }
