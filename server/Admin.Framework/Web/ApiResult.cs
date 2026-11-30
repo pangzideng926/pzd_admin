@@ -31,6 +31,9 @@ public class ApiResult : IApiResult
 
     public ApiResult WithTraceId(string? traceId)
         => new() { Code = Code, Message = Message, Data = Data, TraceId = traceId };
+
+    public ApiResult WithData(object? data)
+        => new() { Code = Code, Message = Message, Data = data, TraceId = TraceId };
 }
 
 public class ApiResult<T> : IApiResult
