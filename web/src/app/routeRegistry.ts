@@ -18,6 +18,7 @@ export const ROUTE_COMPONENTS: Record<string, LazyPageComponent> = {
   'system/tasks': lazy(() => import('@/features/system/tasks')),
   'lowcode/config': lazy(() => import('@/features/lowcode/config')),
   'lowcode/datasources': lazy(() => import('@/features/lowcode/datasources')),
+  'lowcode/transitions': lazy(() => import('@/features/lowcode/transitions')),
   'lowcode/runtime': lazy(() => import('@/features/lowcode/runtime')),
   'print/templates': lazy(() => import('@/features/print/templates')),
   'print/requests': lazy(() => import('@/features/print/requests')),
