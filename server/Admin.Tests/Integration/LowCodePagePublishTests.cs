@@ -6,6 +6,7 @@ using Admin.Framework.Persistence;
 using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.Roles.Entities;
 using Admin.Server.Features.System.Tenants.Entities;
@@ -290,9 +291,9 @@ public sealed class LowCodePagePublishTests
             }
         }
 
-        // 1. 服务端校验拒绝保留字段
+        // 1. 服务端校验拒绝保留字段（version / row_version / progress 等）
         var badConfig = BuildPurchaseOrderConfig(code: "bad_page");
-        badConfig.Header.Fields.Add(new FieldConfig { Code = "row_version", Label = "版本号", DataType = "int", Control = "int" });
+        badConfig.Header.Fields.Add(new FieldConfig { Code = "version", Label = "版本号", DataType = "int", Control = "int" });
 
         var badRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/pages", adminToken, new { config = badConfig }));
         badRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
@@ -347,7 +348,7 @@ public sealed class LowCodePagePublishTests
             "lc:purchase_order:action:close_order"
         ]);
 
-        // 验证物理表（lc_{code}, lc_{code}_{detail}, row_version, audit列, header_id）、版本快照与菜单
+        // 验证物理表（lc_{code}, lc_{code}_{detail}, version, progress, audit/流转列, header_id）、版本快照与菜单
         using (var scope = app.Factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
@@ -355,10 +356,10 @@ public sealed class LowCodePagePublishTests
             db.DbMaintenance.IsAnyTable("lc_purchase_order_items", false).Should().BeTrue();
 
             var headerCols = db.DbMaintenance.GetColumnInfosByTableName("lc_purchase_order", false).Select(c => c.DbColumnName).ToList();
-            headerCols.Should().Contain(["row_version", "doc_status", "confirmed_by", "confirmed_at", "audited_by", "audited_at"]);
+            headerCols.Should().Contain(["version", "progress", "doc_status", "confirmed_by", "confirmed_at", "audited_by", "audited_at", "closed_by", "closed_at", "no_source"]);
 
             var detailCols = db.DbMaintenance.GetColumnInfosByTableName("lc_purchase_order_items", false).Select(c => c.DbColumnName).ToList();
-            detailCols.Should().Contain(["header_id", "sort", "row_version"]);
+            detailCols.Should().Contain(["header_id", "sort", "version", "progress"]);
 
             var menu = await db.Queryable<SysMenu>().FirstAsync(m => m.Id == long.Parse(menuId) && !m.IsDeleted);
             menu.Path.Should().Be("/lc/purchase_order");
@@ -367,8 +368,8 @@ public sealed class LowCodePagePublishTests
 
             // 写入一条测试数据用于验证 DDL 变更及回滚保护
             await db.Ado.ExecuteCommandAsync(
-                "INSERT INTO lc_purchase_order (id, tenant_id, org_id, created_by, created_at, updated_by, updated_at, is_deleted, row_version, doc_status, order_no, amount, remark) " +
-                "VALUES (5001, 1, 1, 1, '2026-01-01', 1, '2026-01-01', 0, 1, 0, 'PO-2026-01', 199.5, 'keep-me')");
+                "INSERT INTO lc_purchase_order (id, tenant_id, org_id, created_by, created_at, updated_by, updated_at, is_deleted, version, progress, doc_status, no_source, order_no, amount, remark) " +
+                "VALUES (5001, 1, 1, 1, '2026-01-01', 1, '2026-01-01', 0, 1, 0, 0, 0, 'PO-2026-01', 199.5, 'keep-me')");
         }
 
         // 已发布页面不允许修改编码
@@ -397,6 +398,24 @@ public sealed class LowCodePagePublishTests
         perms2.Should().Contain("lc:purchase_order:action:reopen_order");
         perms2.Should().NotContain("lc:purchase_order:export");
         perms2.Should().NotContain("lc:purchase_order:action:close_order");
+
+        // Spec §7.6：已移除的独立权限码 lc:purchase_order:action:close_order 的 SysMenu 软删除，但保留角色授权追溯记录
+        using (var scope = app.Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            {
+                var deletedCloseMenu = await db.Queryable<SysMenu>()
+                    .ClearFilter()
+                    .FirstAsync(m => m.PermissionCode == "lc:purchase_order:action:close_order");
+                deletedCloseMenu.Should().NotBeNull();
+                deletedCloseMenu.IsDeleted.Should().BeTrue();
+
+                var retainedRoleGrant = await db.Queryable<SysRoleMenu>()
+                    .AnyAsync(rm => rm.MenuId == deletedCloseMenu.Id && !rm.IsDeleted);
+                retainedRoleGrant.Should().BeTrue();
+            }
+        }
 
         // 5. 有损更新（缩短长度 + 删除 remark）-> 40901 拦截 -> 二次确认发布
         var v3Config = BuildPurchaseOrderConfig(
@@ -448,8 +467,8 @@ public sealed class LowCodePagePublishTests
         {
             var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
             await db.Ado.ExecuteCommandAsync(
-                "INSERT INTO lc_purchase_order (id, tenant_id, org_id, created_by, created_at, updated_by, updated_at, is_deleted, row_version, doc_status, order_no, amount) " +
-                "VALUES (5002, 1, 1, 1, '2026-01-01', 1, '2026-01-01', 0, 1, 0, 'PO-2026-02', NULL)");
+                "INSERT INTO lc_purchase_order (id, tenant_id, org_id, created_by, created_at, updated_by, updated_at, is_deleted, version, progress, doc_status, no_source, order_no, amount) " +
+                "VALUES (5002, 1, 1, 1, '2026-01-01', 1, '2026-01-01', 0, 1, 0, 0, 0, 'PO-2026-02', NULL)");
         }
 
         // 将原本可空的 supplier 变更为必填（历史行 5001/5002 的 supplier 为 NULL，无默认值时 NOT NULL 约束会失败回滚）
@@ -535,5 +554,141 @@ public sealed class LowCodePagePublishTests
 
         (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/pages/{id1}", defaultToken)))
             .StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task SystemBindingPage_CreatePublishExtensionColumnsAndImmutability_ShouldWorkEndToEnd()
+    {
+        using var baseApp = new SeededLowCodeAppFactory();
+        using var sysFactory = baseApp.Factory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureServices(services =>
+            {
+                services.AddSingleton<ISystemPageSource, DemoOrderSystemPageSource>();
+                services.AddSingleton<ISystemPageWriter, DemoOrderSystemPageWriter>();
+                services.AddSingleton<ISystemPageSourceRegistry, SystemPageSourceRegistry>();
+            });
+        });
+
+        using (var scope = sysFactory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            db.CodeFirst.InitTables(typeof(SysDemoOrder), typeof(SysDemoOrderLine));
+        }
+
+        var client = sysFactory.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, "default", "admin", "Admin@123");
+
+        // 1. 尝试修改系统必填字段属性 -> 400 拒绝
+        var invalidSysCfg = new PageConfig
+        {
+            Basic = new PageBasicConfig
+            {
+                Code = "demo_order_ui",
+                Name = "系统销售订单",
+                Category = "business",
+                Storage = "system",
+                SystemSource = "demo_order",
+                Layout = "masterDetail",
+                Audit = "confirmAudit",
+                OpenMode = "drawer"
+            },
+            Header = new PageHeaderConfig
+            {
+                Columns = 2,
+                Fields =
+                [
+                    new FieldConfig { Code = "order_no", Label = "订单号", DataType = "string", Length = 64, Control = "serial", Required = false }
+                ]
+            },
+            Details =
+            [
+                new DetailTableConfig
+                {
+                    Code = "lines",
+                    Title = "订单明细",
+                    Fields =
+                    [
+                        new FieldConfig { Code = "item_name", Label = "品名", DataType = "string", Length = 120, Control = "input", Required = true }
+                    ]
+                }
+            ]
+        };
+        var invalidRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/pages", adminToken, new { config = invalidSysCfg }));
+        invalidRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        // 2. 合法系统表绑定配置（含 ext_ 扩展列 + 规范 PageAction[]）
+        var validSysCfg = new PageConfig
+        {
+            Basic = invalidSysCfg.Basic,
+            Header = new PageHeaderConfig
+            {
+                Columns = 2,
+                Fields =
+                [
+                    new FieldConfig { Code = "order_no", Label = "订单号", DataType = "string", Length = 64, Control = "serial", Required = true },
+                    new FieldConfig { Code = "customer_name", Label = "客户名称", DataType = "string", Length = 120, Control = "input", Required = true },
+                    new FieldConfig { Code = "project_code", Label = "项目编码", DataType = "string", Length = 64, Control = "input" }
+                ]
+            },
+            Details =
+            [
+                new DetailTableConfig
+                {
+                    Code = "lines",
+                    Title = "订单明细",
+                    Fields =
+                    [
+                        new FieldConfig { Code = "item_name", Label = "品名", DataType = "string", Length = 120, Control = "input", Required = true },
+                        new FieldConfig { Code = "qty", Label = "数量", DataType = "decimal", Precision = 18, Scale = 4, Control = "decimal", Required = true },
+                        new FieldConfig { Code = "line_note", Label = "行备注", DataType = "string", Length = 100, Control = "input" }
+                    ]
+                }
+            ],
+            Actions = new PageActionCollection
+            {
+                new PageActionConfig { Code = "new", Label = "新增", Sort = 1, Scope = "toolbar", Handler = "builtin.new", Permission = "create", Enabled = true },
+                new PageActionConfig { Code = "view", Label = "查看", Sort = 2, Scope = "row", Handler = "builtin.view", Permission = "select", Enabled = true },
+                new PageActionConfig { Code = "confirm", Label = "确认", Sort = 3, Scope = "batch", Handler = "builtin.flow.confirm", Permission = "audit", Enabled = true }
+            }
+        };
+
+        var createRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/pages", adminToken, new { config = validSysCfg }));
+        createRes.StatusCode.Should().Be(HttpStatusCode.OK, await createRes.Content.ReadAsStringAsync());
+        var createdData = (await createRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var pageId = createdData.GetProperty("id").GetString()!;
+        createdData.GetProperty("storage").GetString().Should().Be("system");
+        createdData.GetProperty("systemSource").GetString().Should().Be("demo_order");
+
+        // 3. 发布并在 sys_demo_order / sys_demo_order_line 上仅追加 ext_* 扩展列
+        var publishRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/pages/{pageId}/publish", adminToken, new { confirmDestructive = false }));
+        publishRes.StatusCode.Should().Be(HttpStatusCode.OK, await publishRes.Content.ReadAsStringAsync());
+
+        using (var scope = sysFactory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            db.DbMaintenance.IsAnyColumn("sys_demo_order", "ext_project_code", false).Should().BeTrue();
+            db.DbMaintenance.IsAnyColumn("sys_demo_order_line", "ext_line_note", false).Should().BeTrue();
+        }
+
+        // 4. 发布后不允许修改 storage 或 systemSource
+        var changeStorageCfg = new PageConfig
+        {
+            Basic = new PageBasicConfig
+            {
+                Code = "demo_order_ui",
+                Name = "系统销售订单",
+                Category = "business",
+                Storage = "auto",
+                Layout = "masterDetail",
+                Audit = "confirmAudit",
+                OpenMode = "drawer"
+            },
+            Header = validSysCfg.Header,
+            Details = validSysCfg.Details,
+            Actions = validSysCfg.Actions
+        };
+        var changeStorageRes = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/lc/pages/{pageId}", adminToken, new { config = changeStorageCfg }));
+        changeStorageRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 }

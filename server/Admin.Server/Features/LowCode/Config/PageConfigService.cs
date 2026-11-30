@@ -5,6 +5,7 @@ using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Ddl;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.System;
 using Admin.Server.Features.System.Auth;
 using Admin.Server.Features.System.Menus.Entities;
@@ -34,7 +35,8 @@ public sealed class PageConfigService(
     ISqlSugarClient db,
     ICurrentUser currentUser,
     ICurrentTenant currentTenant,
-    IMemoryCache cache) : IPageConfigService
+    IMemoryCache cache,
+    ISystemPageSourceRegistry? systemSourceRegistry = null) : IPageConfigService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
@@ -141,10 +143,32 @@ public sealed class PageConfigService(
         var newCode = config.Basic.Code.Trim();
         var newName = config.Basic.Name.Trim();
 
-        if (existing.Status == LcPageStatus.Published
-            && !string.Equals(existing.Code, newCode, StringComparison.Ordinal))
+        if (existing.Status == LcPageStatus.Published)
         {
-            throw new BizException("已发布页面不允许修改页面编码");
+            if (!string.Equals(existing.Code, newCode, StringComparison.Ordinal))
+            {
+                throw new BizException("已发布页面不允许修改页面编码");
+            }
+
+            var prevConfig = TryDeserializeConfig(existing.DraftJson);
+            if (prevConfig is not null)
+            {
+                var prevStorage = NormalizeStorage(prevConfig.Basic?.Storage);
+                var newStorage = NormalizeStorage(config.Basic.Storage);
+                if (!string.Equals(prevStorage, newStorage, StringComparison.Ordinal))
+                {
+                    throw new BizException("已发布页面不允许修改存储方式");
+                }
+
+                if (string.Equals(prevStorage, "system", StringComparison.Ordinal)
+                    && !string.Equals(
+                        prevConfig.Basic?.SystemSource?.Trim(),
+                        config.Basic.SystemSource?.Trim(),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new BizException("已发布页面不允许修改绑定的系统数据源");
+                }
+            }
         }
 
         if (!string.Equals(existing.Code, newCode, StringComparison.Ordinal))
@@ -226,45 +250,107 @@ public sealed class PageConfigService(
         }
     }
 
-    private static (PageConfig Config, string DraftJson) ParseAndValidateRequest(PageSaveRequest request)
+    private (PageConfig Config, string DraftJson) ParseAndValidateRequest(PageSaveRequest request)
     {
+        PageConfig config;
         if (request.Config is not null)
         {
-            PageConfigValidator.ValidateAndCompile(request.Config);
-            var serialized = JsonSerializer.Serialize(request.Config, AdminJsonOptions.Default);
-            return (request.Config, serialized);
+            config = request.Config;
+            NormalizeConfigDefaults(config);
+            PageConfigValidator.ValidateAndCompile(config);
         }
-
-        if (!string.IsNullOrWhiteSpace(request.DraftJson))
+        else if (!string.IsNullOrWhiteSpace(request.DraftJson))
         {
-            PageConfigValidator.ParseValidateAndCompile(request.DraftJson, out var parsed);
-            var normalized = JsonSerializer.Serialize(parsed, AdminJsonOptions.Default);
-            return (parsed, normalized);
+            var effectiveJson = PageActionMigrator.TryMigrateConfigJson(request.DraftJson, out var migratedJson)
+                ? migratedJson
+                : request.DraftJson;
+
+            PageConfigValidator.ParseValidateAndCompile(effectiveJson, out config);
+            NormalizeConfigDefaults(config);
+        }
+        else
+        {
+            throw new BizException("页面配置 config 或 draftJson 不能为空");
         }
 
-        throw new BizException("页面配置 config 或 draftJson 不能为空");
+        ValidateSystemBindingIfConfigured(config);
+
+        var serialized = JsonSerializer.Serialize(config, AdminJsonOptions.Default);
+        return (config, serialized);
+    }
+
+    private void ValidateSystemBindingIfConfigured(PageConfig config)
+    {
+        if (!string.Equals(NormalizeStorage(config.Basic?.Storage), "system", StringComparison.Ordinal)
+            || systemSourceRegistry is null)
+        {
+            return;
+        }
+
+        var sourceCode = config.Basic?.SystemSource?.Trim() ?? string.Empty;
+        var systemSource = systemSourceRegistry.GetSource(sourceCode)
+            ?? throw new BizException($"绑定的系统数据源 '{sourceCode}' 不存在");
+
+        var sysErrors = PageConfigValidator.ValidateAgainstSystemSource(config, systemSource);
+        if (sysErrors.Count > 0)
+        {
+            throw PageConfigValidator.ToValidationException(sysErrors);
+        }
+    }
+
+    private static void NormalizeConfigDefaults(PageConfig config)
+    {
+        config.Basic ??= new PageBasicConfig();
+        if (string.IsNullOrWhiteSpace(config.Basic.Category))
+        {
+            config.Basic.Category = "business";
+        }
+
+        config.Basic.Storage = NormalizeStorage(config.Basic.Storage);
+
+        foreach (var detail in config.Details ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(detail.Kind))
+            {
+                detail.Kind = "edit";
+            }
+
+            detail.BlankRow ??= true;
+        }
+    }
+
+    private static string NormalizeStorage(string? storage)
+        => string.IsNullOrWhiteSpace(storage) ? "auto" : storage.Trim();
+
+    private static PageConfig? TryDeserializeConfig(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<PageConfig>(json, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     internal static PageDto ToDto(LcPage page)
     {
-        PageConfig? config = null;
-        if (!string.IsNullOrWhiteSpace(page.DraftJson))
-        {
-            try
-            {
-                config = JsonSerializer.Deserialize<PageConfig>(page.DraftJson, JsonOptions);
-            }
-            catch (JsonException)
-            {
-                config = null;
-            }
-        }
+        var config = TryDeserializeConfig(page.DraftJson);
 
         return new PageDto
         {
             Id = page.Id,
             Code = page.Code,
             Name = page.Name,
+            Category = string.IsNullOrWhiteSpace(config?.Basic?.Category) ? "business" : config.Basic.Category,
+            Storage = NormalizeStorage(config?.Basic?.Storage),
+            SystemSource = config?.Basic?.SystemSource,
             Status = page.Status,
             PublishedVersion = page.PublishedVersion,
             DraftJson = page.DraftJson,

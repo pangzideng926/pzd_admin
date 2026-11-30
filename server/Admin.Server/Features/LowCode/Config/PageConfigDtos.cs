@@ -21,6 +21,9 @@ public sealed class PageDto
     public long Id { get; init; }
     public string Code { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
+    public string Category { get; init; } = "business";
+    public string Storage { get; init; } = "auto";
+    public string? SystemSource { get; init; }
     public int Status { get; init; }
     public int PublishedVersion { get; init; }
     public string DraftJson { get; init; } = string.Empty;

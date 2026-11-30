@@ -1,8 +1,11 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Admin.Framework.Auth;
 using Admin.Framework.Web;
+using Admin.Server.Features.LowCode.Ddl;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.Rules;
+using Admin.Server.Features.LowCode.SystemBinding;
 using FluentValidation;
 using FluentValidation.Results;
 
@@ -60,6 +63,8 @@ public sealed record CompiledPageMeta(
 public static partial class PageConfigValidator
 {
     public const string CodePattern = "^[a-z][a-z0-9_]{0,29}$";
+    public const string SlotPattern = "^[a-zA-Z0-9_]{1,30}$";
+    public const string CustomHandlerPattern = "^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$";
 
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
@@ -76,14 +81,94 @@ public static partial class PageConfigValidator
         "updated_by",
         "updated_at",
         "is_deleted",
+        "version",
         "row_version",
         "doc_status",
         "confirmed_by",
         "confirmed_at",
         "audited_by",
         "audited_at",
+        "closed_by",
+        "closed_at",
+        "progress",
+        "no_source",
         "header_id",
         "sort"
+    };
+
+    private static readonly HashSet<string> ValidCategories = new(StringComparer.Ordinal)
+    {
+        "master", "source", "business", "quality"
+    };
+
+    private static readonly HashSet<string> ValidStorageModes = new(StringComparer.Ordinal)
+    {
+        "auto", "system"
+    };
+
+    private static readonly HashSet<string> ValidDetailKinds = new(StringComparer.Ordinal)
+    {
+        "edit", "record"
+    };
+
+    private static readonly HashSet<string> ValidActionScopes = new(StringComparer.Ordinal)
+    {
+        "toolbar", "row", "batch", "detailToolbar"
+    };
+
+    private static readonly HashSet<string> KnownBuiltinHandlers = new(StringComparer.Ordinal)
+    {
+        "builtin.new",
+        "builtin.edit",
+        "builtin.view",
+        "builtin.delete",
+        "builtin.export",
+        "builtin.import",
+        "builtin.print",
+        "builtin.trace",
+        "builtin.flow.confirm",
+        "builtin.flow.unconfirm",
+        "builtin.flow.audit",
+        "builtin.flow.unaudit",
+        "builtin.flow.reject",
+        "builtin.flow.close",
+        "builtin.flow.reopen",
+        "builtin.revokeLine",
+        "builtin.hold",
+        "builtin.release"
+    };
+
+    private static readonly HashSet<string> SystemSourceGenericViewHandlers = new(StringComparer.Ordinal)
+    {
+        "builtin.view",
+        "builtin.export",
+        "builtin.print",
+        "builtin.trace"
+    };
+
+    private static readonly HashSet<string> ValidRuleTypes = new(StringComparer.Ordinal)
+    {
+        "compute", "validate", "requireLinked"
+    };
+
+    private static readonly HashSet<string> ValidRuleLevels = new(StringComparer.Ordinal)
+    {
+        "error", "warn"
+    };
+
+    private static readonly HashSet<string> ValidRuleStages = new(StringComparer.Ordinal)
+    {
+        "save", "confirm", "audit", "unaudit", "delete", "action"
+    };
+
+    private static readonly HashSet<string> ValidLinkedStatuses = new(StringComparer.Ordinal)
+    {
+        "confirmed", "audited"
+    };
+
+    private static readonly HashSet<string> ValidLinkedDirections = new(StringComparer.Ordinal)
+    {
+        "up", "down"
     };
 
     private static readonly Dictionary<string, HashSet<string>> AllowedControlsByDataType =
@@ -126,11 +211,52 @@ public static partial class PageConfigValidator
 
     private static readonly HashSet<string> SystemRuleAccessibleFields = new(StringComparer.Ordinal)
     {
-        "id", "doc_status"
+        "id",
+        "tenant_id",
+        "org_id",
+        "created_by",
+        "created_at",
+        "updated_by",
+        "updated_at",
+        "is_deleted",
+        "version",
+        "row_version",
+        "doc_status",
+        "confirmed_by",
+        "confirmed_at",
+        "audited_by",
+        "audited_at",
+        "closed_by",
+        "closed_at",
+        "progress",
+        "no_source"
+    };
+
+    private static readonly HashSet<string> DetailSystemRuleAccessibleFields = new(StringComparer.Ordinal)
+    {
+        "id",
+        "tenant_id",
+        "org_id",
+        "created_by",
+        "created_at",
+        "updated_by",
+        "updated_at",
+        "is_deleted",
+        "version",
+        "row_version",
+        "progress",
+        "header_id",
+        "sort"
     };
 
     [GeneratedRegex(CodePattern, RegexOptions.Compiled)]
     private static partial Regex CodeRegex();
+
+    [GeneratedRegex(SlotPattern, RegexOptions.Compiled)]
+    private static partial Regex SlotRegex();
+
+    [GeneratedRegex(CustomHandlerPattern, RegexOptions.Compiled)]
+    private static partial Regex CustomHandlerRegex();
 
     /// <summary>校验编码格式是否满足 <c>^[a-z][a-z0-9_]{0,29}$</c>。</summary>
     public static bool IsValidCode(string? code)
@@ -212,6 +338,33 @@ public static partial class PageConfigValidator
             errors.Add(new PageValidationError("REQUIRED_VALUE", "basic.name", "页面名称不能为空"));
         }
 
+        var category = string.IsNullOrWhiteSpace(basic.Category) ? "business" : basic.Category;
+        if (!ValidCategories.Contains(category))
+        {
+            errors.Add(new PageValidationError(
+                "INVALID_ENUM",
+                "basic.category",
+                "单据身份 category 必须为 master、source、business 或 quality"));
+        }
+
+        var storage = string.IsNullOrWhiteSpace(basic.Storage) ? "auto" : basic.Storage;
+        if (!ValidStorageModes.Contains(storage))
+        {
+            errors.Add(new PageValidationError(
+                "INVALID_ENUM",
+                "basic.storage",
+                "存储方式 storage 必须为 auto 或 system"));
+        }
+
+        if (string.Equals(storage, "system", StringComparison.Ordinal)
+            && string.IsNullOrWhiteSpace(basic.SystemSource))
+        {
+            errors.Add(new PageValidationError(
+                "MISSING_SYSTEM_SOURCE",
+                "basic.systemSource",
+                "存储方式为 system 时必须指定 systemSource"));
+        }
+
         if (basic.Layout is not ("single" or "masterDetail"))
         {
             errors.Add(new PageValidationError("INVALID_ENUM", "basic.layout", "页面布局必须为 single 或 masterDetail"));
@@ -261,7 +414,9 @@ public static partial class PageConfigValidator
             }
         }
 
-        var headerFieldCodes = ValidateFields("header.fields", header.Fields ?? [], errors);
+        var headerFields = header.Fields ?? [];
+        var headerFieldMap = ValidateFields("header.fields", headerFields, errors);
+        var headerFieldCodes = headerFieldMap.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         // 3. 单身明细表校验
         var details = config.Details ?? [];
@@ -271,7 +426,7 @@ public static partial class PageConfigValidator
         }
 
         var detailCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var detailFieldsByCode = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var detailFieldsByCode = new Dictionary<string, Dictionary<string, FieldConfig>>(StringComparer.OrdinalIgnoreCase);
 
         for (var i = 0; i < details.Count; i++)
         {
@@ -298,10 +453,19 @@ public static partial class PageConfigValidator
                 errors.Add(new PageValidationError("REQUIRED_VALUE", $"{prefix}.title", "明细表标题不能为空"));
             }
 
-            var detailFieldSet = ValidateFields($"{prefix}.fields", detail.Fields ?? [], errors);
+            var detailKind = string.IsNullOrWhiteSpace(detail.Kind) ? "edit" : detail.Kind;
+            if (!ValidDetailKinds.Contains(detailKind))
+            {
+                errors.Add(new PageValidationError(
+                    "INVALID_ENUM",
+                    $"{prefix}.kind",
+                    $"明细表类型 '{detail.Kind}' 必须为 edit 或 record"));
+            }
+
+            var detailFieldMap = ValidateFields($"{prefix}.fields", detail.Fields ?? [], errors);
             if (!string.IsNullOrWhiteSpace(detail.Code) && !detailFieldsByCode.ContainsKey(detail.Code))
             {
-                detailFieldsByCode[detail.Code] = detailFieldSet;
+                detailFieldsByCode[detail.Code] = detailFieldMap;
             }
 
             if (detail.UniqueBy is { Count: > 0 })
@@ -309,7 +473,7 @@ public static partial class PageConfigValidator
                 for (var uIdx = 0; uIdx < detail.UniqueBy.Count; uIdx++)
                 {
                     var uniqueCol = detail.UniqueBy[uIdx];
-                    if (string.IsNullOrWhiteSpace(uniqueCol) || !detailFieldSet.Contains(uniqueCol))
+                    if (string.IsNullOrWhiteSpace(uniqueCol) || !detailFieldMap.ContainsKey(uniqueCol))
                     {
                         errors.Add(new PageValidationError(
                             "INVALID_UNIQUE_BY",
@@ -320,37 +484,20 @@ public static partial class PageConfigValidator
             }
         }
 
-        // 4. 自定义操作编码校验
-        var customActions = config.Actions?.Custom ?? [];
-        var actionCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for (var i = 0; i < customActions.Count; i++)
-        {
-            var action = customActions[i];
-            var path = $"actions.custom[{i}]";
-            if (!IsValidCode(action.Code))
-            {
-                errors.Add(new PageValidationError(
-                    "INVALID_CODE",
-                    $"{path}.code",
-                    $"自定义操作编码 '{action.Code}' 必须以小写字母开头，仅含小写字母、数字或下划线，长度1-30"));
-            }
-            else if (!actionCodes.Add(action.Code))
-            {
-                errors.Add(new PageValidationError(
-                    "DUPLICATE_CODE",
-                    $"{path}.code",
-                    $"自定义操作编码 '{action.Code}' 重复"));
-            }
-        }
+        // 4. 自定义业务状态字段校验（Spec §7.16）
+        var statusFieldCodes = ValidateStatusFields(config.StatusFields, headerFieldCodes, errors);
 
-        // 5. 规则目标字段及表达式变量引用校验
+        // 5. 统一操作列表校验（Spec §7.7）
+        ValidateActions(config.Actions, errors);
+
+        // 6. 规则目标字段、关联约束及表达式变量引用校验（Spec §7.5）
         var rules = config.Rules ?? [];
         for (var i = 0; i < rules.Count; i++)
         {
-            ValidateRule($"rules[{i}]", rules[i], headerFieldCodes, detailFieldsByCode, errors);
+            ValidateRule($"rules[{i}]", rules[i], headerFieldMap, statusFieldCodes, detailFieldsByCode, errors);
         }
 
-        // 6. 计算规则循环依赖检测
+        // 7. 计算规则循环依赖检测
         var ruleCycles = LowCodeRuleEngine.DetectComputeCycles(rules);
         if (ruleCycles.Count > 0)
         {
@@ -363,11 +510,198 @@ public static partial class PageConfigValidator
         return errors;
     }
 
+    /// <summary>
+    /// 校验绑定系统表页面配置（<c>storage == "system"</c>）是否符合数据源 <see cref="ISystemPageSource"/> 约束（Spec §7.1）。
+    /// </summary>
+    public static IReadOnlyList<PageValidationError> ValidateAgainstSystemSource(
+        PageConfig config,
+        ISystemPageSource source)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(source);
+
+        var errors = new List<PageValidationError>();
+
+        var sysHeaderFields = source.HeaderFields.ToDictionary(f => f.Code, StringComparer.OrdinalIgnoreCase);
+        var headerPhysicalNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var headerFields = config.Header?.Fields ?? [];
+
+        for (var i = 0; i < headerFields.Count; i++)
+        {
+            var field = headerFields[i];
+            var path = $"header.fields[{i}]";
+
+            if (sysHeaderFields.TryGetValue(field.Code, out var sysField))
+            {
+                ValidateSystemFieldConstraint(path, field, sysField, errors);
+                headerPhysicalNames.Add(sysField.Code);
+            }
+            else if (!string.IsNullOrWhiteSpace(field.Code))
+            {
+                var physicalName = DynamicTypeBuilderHelper.ToPhysicalColumnName(field.Code, isExtension: true);
+                if (!headerPhysicalNames.Add(physicalName))
+                {
+                    errors.Add(new PageValidationError(
+                        "DUPLICATE_CODE",
+                        $"{path}.code",
+                        $"扩展字段 '{field.Code}' 对应的物理列名 '{physicalName}' 与其他字段重复"));
+                }
+            }
+        }
+
+        var sysDetailsByCode = source.DetailTables.ToDictionary(d => d.Code, StringComparer.OrdinalIgnoreCase);
+        var detailSysFieldsByCode = new Dictionary<string, Dictionary<string, SystemFieldDescriptor>>(StringComparer.OrdinalIgnoreCase);
+        var details = config.Details ?? [];
+
+        for (var dIdx = 0; dIdx < details.Count; dIdx++)
+        {
+            var detail = details[dIdx];
+            var detailPath = $"details[{dIdx}]";
+
+            if (!sysDetailsByCode.ContainsKey(detail.Code))
+            {
+                errors.Add(new PageValidationError(
+                    "SYSTEM_DETAIL_NOT_FOUND",
+                    $"{detailPath}.code",
+                    $"绑定系统数据源 '{source.Code}' 中不存在明细表 '{detail.Code}'"));
+                continue;
+            }
+
+            var sysDetailFields = source.DetailFieldsByTable.TryGetValue(detail.Code, out var list)
+                ? list.ToDictionary(f => f.Code, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, SystemFieldDescriptor>(StringComparer.OrdinalIgnoreCase);
+            detailSysFieldsByCode[detail.Code] = sysDetailFields;
+
+            var detailPhysicalNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var detailFields = detail.Fields ?? [];
+            for (var fIdx = 0; fIdx < detailFields.Count; fIdx++)
+            {
+                var field = detailFields[fIdx];
+                var fieldPath = $"{detailPath}.fields[{fIdx}]";
+
+                if (sysDetailFields.TryGetValue(field.Code, out var sysField))
+                {
+                    ValidateSystemFieldConstraint(fieldPath, field, sysField, errors);
+                    detailPhysicalNames.Add(sysField.Code);
+                }
+                else if (!string.IsNullOrWhiteSpace(field.Code))
+                {
+                    var physicalName = DynamicTypeBuilderHelper.ToPhysicalColumnName(field.Code, isExtension: true);
+                    if (!detailPhysicalNames.Add(physicalName))
+                    {
+                        errors.Add(new PageValidationError(
+                            "DUPLICATE_CODE",
+                            $"{fieldPath}.code",
+                            $"明细扩展字段 '{field.Code}' 对应的物理列名 '{physicalName}' 与其他字段重复"));
+                    }
+                }
+            }
+        }
+
+        // 计算规则只能写到扩展字段，禁止指向系统字段
+        var rules = config.Rules ?? [];
+        for (var i = 0; i < rules.Count; i++)
+        {
+            var rule = rules[i];
+            if (!string.Equals(rule.Type, "compute", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(rule.Target))
+                continue;
+
+            var isSystemTarget = false;
+            if (rule.Scope is null || rule.Scope.IsHeader)
+            {
+                isSystemTarget = sysHeaderFields.ContainsKey(rule.Target) || IsReservedColumnName(rule.Target);
+            }
+            else if (rule.Scope is { IsDetail: true } detailScope && !string.IsNullOrWhiteSpace(detailScope.Detail))
+            {
+                isSystemTarget = (detailSysFieldsByCode.TryGetValue(detailScope.Detail, out var dSys)
+                    && dSys.ContainsKey(rule.Target))
+                    || IsReservedColumnName(rule.Target);
+            }
+
+            if (isSystemTarget)
+            {
+                errors.Add(new PageValidationError(
+                    "SYSTEM_FIELD_COMPUTE_FORBIDDEN",
+                    $"rules[{i}].target",
+                    $"绑定系统表时计算规则 '{rule.Id}' 只能写入扩展字段，不允许指向系统字段 '{rule.Target}'"));
+            }
+        }
+
+        // 操作必须在 source.AllowedActions 或常规视图通用动作范围内
+        var allowedActions = new HashSet<string>(source.AllowedActions, StringComparer.OrdinalIgnoreCase);
+        var actions = config.Actions ?? [];
+        for (var i = 0; i < actions.Count; i++)
+        {
+            var action = actions[i];
+            if (!action.Enabled || string.IsNullOrWhiteSpace(action.Handler))
+                continue;
+
+            var handler = action.Handler.Trim();
+            if (!allowedActions.Contains(handler) && !SystemSourceGenericViewHandlers.Contains(handler))
+            {
+                errors.Add(new PageValidationError(
+                    "SYSTEM_ACTION_NOT_ALLOWED",
+                    $"actions[{i}].handler",
+                    $"绑定系统数据源 '{source.Code}' 不允许启用操作处理器 '{handler}'"));
+            }
+        }
+
+        // 自定义业务状态引用必须在 source.StatusFields 范围内
+        var allowedStatusFields = new HashSet<string>(source.StatusFields, StringComparer.OrdinalIgnoreCase);
+        var statusFields = config.StatusFields ?? [];
+        for (var i = 0; i < statusFields.Count; i++)
+        {
+            var sf = statusFields[i];
+            if (!string.IsNullOrWhiteSpace(sf.Code) && !allowedStatusFields.Contains(sf.Code))
+            {
+                errors.Add(new PageValidationError(
+                    "SYSTEM_STATUS_FIELD_NOT_ALLOWED",
+                    $"statusFields[{i}].code",
+                    $"绑定系统数据源 '{source.Code}' 未声明业务状态字段 '{sf.Code}'"));
+            }
+        }
+
+        return errors;
+    }
+
     /// <summary>将通过校验的 <see cref="PageConfig"/> 编译为物理表结构元数据。</summary>
     public static CompiledPageMeta CompileMeta(PageConfig config)
     {
         var pageCode = config.Basic.Code.Trim();
         var hasAuditColumns = string.Equals(config.Basic.Audit, "confirmAudit", StringComparison.Ordinal);
+
+        var headerColumns = CompileColumns(config.Header.Fields ?? []);
+        if (config.StatusFields is { Count: > 0 }
+            && !string.Equals(config.Basic.Storage, "system", StringComparison.Ordinal))
+        {
+            var existingCodes = headerColumns.Select(c => c.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var combined = new List<CompiledColumnMeta>(headerColumns);
+            var nextSort = combined.Count + 1;
+            foreach (var sf in config.StatusFields)
+            {
+                if (string.IsNullOrWhiteSpace(sf.Code))
+                    continue;
+
+                var trimmedCode = sf.Code.Trim();
+                if (!existingCodes.Add(trimmedCode))
+                    continue;
+
+                combined.Add(new CompiledColumnMeta(
+                    Code: trimmedCode,
+                    Name: string.IsNullOrWhiteSpace(sf.Label) ? trimmedCode : sf.Label.Trim(),
+                    DataType: "string",
+                    Length: 64,
+                    Precision: null,
+                    Scale: null,
+                    Required: false,
+                    Unique: false,
+                    DefaultValue: string.IsNullOrWhiteSpace(sf.Initial) ? null : sf.Initial.Trim(),
+                    DictCode: null,
+                    Sort: nextSort++));
+            }
+
+            headerColumns = combined;
+        }
 
         var headerTable = new CompiledTableMeta(
             Role: LcTableRole.Header,
@@ -376,7 +710,7 @@ public static partial class PageConfigValidator
             Name: string.IsNullOrWhiteSpace(config.Basic.Name) ? pageCode : config.Basic.Name.Trim(),
             Sort: 0,
             HasAuditColumns: hasAuditColumns,
-            Columns: CompileColumns(config.Header.Fields ?? []));
+            Columns: headerColumns);
 
         var detailTables = (config.Details ?? [])
             .Select((detail, idx) => new CompiledTableMeta(
@@ -399,12 +733,75 @@ public static partial class PageConfigValidator
         return new ValidationException(failures);
     }
 
-    private static HashSet<string> ValidateFields(
+    private static void ValidateSystemFieldConstraint(
+        string path,
+        FieldConfig field,
+        SystemFieldDescriptor sysField,
+        List<PageValidationError> errors)
+    {
+        if (!string.Equals(field.DataType, sysField.DataType, StringComparison.Ordinal))
+        {
+            errors.Add(new PageValidationError(
+                "SYSTEM_FIELD_IMMUTABLE",
+                $"{path}.dataType",
+                $"系统字段 '{field.Code}' 的数据类型必须保持为 '{sysField.DataType}'"));
+        }
+
+        if (string.Equals(sysField.DataType, "string", StringComparison.Ordinal))
+        {
+            var expectedLen = sysField.Length ?? 200;
+            if (field.Length.HasValue && field.Length.Value != expectedLen)
+            {
+                errors.Add(new PageValidationError(
+                    "SYSTEM_FIELD_IMMUTABLE",
+                    $"{path}.length",
+                    $"系统字段 '{field.Code}' 的长度必须保持为 {expectedLen}"));
+            }
+        }
+        else if (field.Length.HasValue && sysField.Length.HasValue && field.Length.Value != sysField.Length.Value)
+        {
+            errors.Add(new PageValidationError(
+                "SYSTEM_FIELD_IMMUTABLE",
+                $"{path}.length",
+                $"系统字段 '{field.Code}' 的长度必须保持为 {sysField.Length.Value}"));
+        }
+
+        if (string.Equals(sysField.DataType, "decimal", StringComparison.Ordinal))
+        {
+            var expectedPrecision = sysField.Precision ?? 18;
+            var expectedScale = sysField.Scale ?? 2;
+            if (field.Precision.HasValue && field.Precision.Value != expectedPrecision)
+            {
+                errors.Add(new PageValidationError(
+                    "SYSTEM_FIELD_IMMUTABLE",
+                    $"{path}.precision",
+                    $"系统字段 '{field.Code}' 的精度 precision 必须保持为 {expectedPrecision}"));
+            }
+
+            if (field.Scale.HasValue && field.Scale.Value != expectedScale)
+            {
+                errors.Add(new PageValidationError(
+                    "SYSTEM_FIELD_IMMUTABLE",
+                    $"{path}.scale",
+                    $"系统字段 '{field.Code}' 的小数位 scale 必须保持为 {expectedScale}"));
+            }
+        }
+
+        if (sysField.Required && !field.Required)
+        {
+            errors.Add(new PageValidationError(
+                "SYSTEM_FIELD_IMMUTABLE",
+                $"{path}.required",
+                $"系统必填字段 '{field.Code}' 不允许修改为非必填"));
+        }
+    }
+
+    private static Dictionary<string, FieldConfig> ValidateFields(
         string basePath,
         IReadOnlyList<FieldConfig> fields,
         List<PageValidationError> errors)
     {
-        var seenCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenFields = new Dictionary<string, FieldConfig>(StringComparer.OrdinalIgnoreCase);
 
         for (var i = 0; i < fields.Count; i++)
         {
@@ -428,7 +825,7 @@ public static partial class PageConfigValidator
                         $"字段编码 '{field.Code}' 为系统保留字段名，不允许使用"));
                 }
 
-                if (!seenCodes.Add(field.Code))
+                if (!seenFields.TryAdd(field.Code, field))
                 {
                     errors.Add(new PageValidationError(
                         "DUPLICATE_CODE",
@@ -440,6 +837,14 @@ public static partial class PageConfigValidator
             if (string.IsNullOrWhiteSpace(field.Label))
             {
                 errors.Add(new PageValidationError("REQUIRED_VALUE", $"{prefix}.label", "字段标签不能为空"));
+            }
+
+            if (!string.IsNullOrWhiteSpace(field.Slot) && !SlotRegex().IsMatch(field.Slot.Trim()))
+            {
+                errors.Add(new PageValidationError(
+                    "INVALID_SLOT",
+                    $"{prefix}.slot",
+                    $"字段数量槽 '{field.Slot}' 格式无效，仅允许字母、数字或下划线（1-30位）"));
             }
 
             if (string.IsNullOrWhiteSpace(field.DataType)
@@ -493,7 +898,203 @@ public static partial class PageConfigValidator
             }
         }
 
-        return seenCodes;
+        return seenFields;
+    }
+
+    private static HashSet<string> ValidateStatusFields(
+        IReadOnlyList<StatusFieldConfig>? statusFields,
+        HashSet<string> headerFieldCodes,
+        List<PageValidationError> errors)
+    {
+        var seenStatusCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (statusFields is null || statusFields.Count == 0)
+        {
+            return seenStatusCodes;
+        }
+
+        for (var i = 0; i < statusFields.Count; i++)
+        {
+            var sf = statusFields[i];
+            var prefix = $"statusFields[{i}]";
+
+            if (!IsValidCode(sf.Code))
+            {
+                errors.Add(new PageValidationError(
+                    "INVALID_CODE",
+                    $"{prefix}.code",
+                    $"业务状态编码 '{sf.Code}' 必须以小写字母开头，仅含小写字母、数字或下划线，长度1-30"));
+            }
+            else
+            {
+                if (IsReservedColumnName(sf.Code))
+                {
+                    errors.Add(new PageValidationError(
+                        "RESERVED_COLUMN",
+                        $"{prefix}.code",
+                        $"业务状态编码 '{sf.Code}' 为系统保留字段名，不允许使用"));
+                }
+
+                if (headerFieldCodes.Contains(sf.Code) || !seenStatusCodes.Add(sf.Code))
+                {
+                    errors.Add(new PageValidationError(
+                        "DUPLICATE_CODE",
+                        $"{prefix}.code",
+                        $"业务状态编码 '{sf.Code}' 与单头字段或已有状态重复"));
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(sf.Label))
+            {
+                errors.Add(new PageValidationError("REQUIRED_VALUE", $"{prefix}.label", "业务状态名称不能为空"));
+            }
+
+            var valueCodes = new HashSet<string>(StringComparer.Ordinal);
+            var values = sf.Values ?? [];
+            if (values.Count == 0)
+            {
+                errors.Add(new PageValidationError("REQUIRED_VALUE", $"{prefix}.values", "业务状态至少需要配置一个枚举值"));
+            }
+            else
+            {
+                for (var vIdx = 0; vIdx < values.Count; vIdx++)
+                {
+                    var val = values[vIdx];
+                    var valPath = $"{prefix}.values[{vIdx}]";
+                    if (string.IsNullOrWhiteSpace(val.Code))
+                    {
+                        errors.Add(new PageValidationError("REQUIRED_VALUE", $"{valPath}.code", "状态值编码不能为空"));
+                    }
+                    else if (!valueCodes.Add(val.Code))
+                    {
+                        errors.Add(new PageValidationError(
+                            "DUPLICATE_CODE",
+                            $"{valPath}.code",
+                            $"业务状态 '{sf.Code}' 的状态值 '{val.Code}' 重复"));
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(sf.Initial) || !valueCodes.Contains(sf.Initial))
+            {
+                errors.Add(new PageValidationError(
+                    "INVALID_STATUS_INITIAL",
+                    $"{prefix}.initial",
+                    $"业务状态 '{sf.Code}' 的初始值 '{sf.Initial}' 必须存在于 values 中"));
+            }
+
+            var transitions = sf.Transitions ?? [];
+            for (var tIdx = 0; tIdx < transitions.Count; tIdx++)
+            {
+                var tr = transitions[tIdx];
+                var trPath = $"{prefix}.transitions[{tIdx}]";
+
+                if (tr.From is null || tr.From.Count == 0 || tr.From.Any(f => string.IsNullOrWhiteSpace(f) || !valueCodes.Contains(f)))
+                {
+                    errors.Add(new PageValidationError(
+                        "INVALID_STATUS_TRANSITION",
+                        $"{trPath}.from",
+                        $"业务状态 '{sf.Code}' 的流转源状态必须存在于 values 中"));
+                }
+
+                if (string.IsNullOrWhiteSpace(tr.To) || !valueCodes.Contains(tr.To))
+                {
+                    errors.Add(new PageValidationError(
+                        "INVALID_STATUS_TRANSITION",
+                        $"{trPath}.to",
+                        $"业务状态 '{sf.Code}' 的流转目标状态 '{tr.To}' 必须存在于 values 中"));
+                }
+
+                var hasAction = !string.IsNullOrWhiteSpace(tr.By?.Action);
+                var hasWhen = tr.By?.When is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined };
+                if (!hasAction && !hasWhen)
+                {
+                    errors.Add(new PageValidationError(
+                        "INVALID_STATUS_TRANSITION",
+                        $"{trPath}.by",
+                        $"业务状态 '{sf.Code}' 的流转触发条件必须包含 action 或 when"));
+                }
+            }
+        }
+
+        return seenStatusCodes;
+    }
+
+    private static void ValidateActions(
+        IReadOnlyList<PageActionConfig>? actions,
+        List<PageValidationError> errors)
+    {
+        if (actions is null || actions.Count == 0)
+            return;
+
+        var actionCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < actions.Count; i++)
+        {
+            var action = actions[i];
+            var path = $"actions[{i}]";
+
+            if (!IsValidCode(action.Code))
+            {
+                errors.Add(new PageValidationError(
+                    "INVALID_CODE",
+                    $"{path}.code",
+                    $"操作编码 '{action.Code}' 必须以小写字母开头，仅含小写字母、数字或下划线，长度1-30"));
+            }
+            else if (!actionCodes.Add(action.Code))
+            {
+                errors.Add(new PageValidationError(
+                    "DUPLICATE_CODE",
+                    $"{path}.code",
+                    $"操作编码 '{action.Code}' 重复"));
+            }
+
+            if (string.IsNullOrWhiteSpace(action.Scope) || !ValidActionScopes.Contains(action.Scope))
+            {
+                errors.Add(new PageValidationError(
+                    "INVALID_ENUM",
+                    $"{path}.scope",
+                    $"操作作用范围 '{action.Scope}' 必须为 toolbar、row、batch 或 detailToolbar"));
+            }
+
+            if (!string.IsNullOrWhiteSpace(action.Permission) && !PermissionActions.IsStandardAction(action.Permission))
+            {
+                errors.Add(new PageValidationError(
+                    "INVALID_ENUM",
+                    $"{path}.permission",
+                    $"操作权限动作 '{action.Permission}' 必须是标准 9 权限动作之一"));
+            }
+
+            if (!IsValidActionHandler(action.Handler))
+            {
+                errors.Add(new PageValidationError(
+                    "INVALID_ACTION_HANDLER",
+                    $"{path}.handler",
+                    $"操作处理器 '{action.Handler}' 不合法"));
+            }
+        }
+    }
+
+    private static bool IsValidActionHandler(string? handler)
+    {
+        if (string.IsNullOrWhiteSpace(handler))
+            return false;
+
+        var trimmed = handler.Trim();
+        if (KnownBuiltinHandlers.Contains(trimmed))
+            return true;
+
+        if (trimmed is "openPage" or "convert")
+            return true;
+
+        if (trimmed.StartsWith("builtin.", StringComparison.Ordinal))
+            return false;
+
+        if (trimmed.StartsWith("plugin.", StringComparison.Ordinal))
+        {
+            var suffix = trimmed["plugin.".Length..];
+            return !string.IsNullOrWhiteSpace(suffix) && CustomHandlerRegex().IsMatch(suffix);
+        }
+
+        return CustomHandlerRegex().IsMatch(trimmed);
     }
 
     private static bool IsValidDataSource(DataSourceRef? source)
@@ -522,27 +1123,65 @@ public static partial class PageConfigValidator
     private static void ValidateRule(
         string prefix,
         PageRuleConfig rule,
-        HashSet<string> headerFieldCodes,
-        Dictionary<string, HashSet<string>> detailFieldsByCode,
+        Dictionary<string, FieldConfig> headerFieldMap,
+        HashSet<string> statusFieldCodes,
+        Dictionary<string, Dictionary<string, FieldConfig>> detailFieldsByCode,
         List<PageValidationError> errors)
     {
+        if (string.IsNullOrWhiteSpace(rule.Type) || !ValidRuleTypes.Contains(rule.Type))
+        {
+            errors.Add(new PageValidationError(
+                "INVALID_ENUM",
+                $"{prefix}.type",
+                $"规则 '{rule.Id}' 的类型 '{rule.Type}' 必须为 compute、validate 或 requireLinked"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(rule.Level) && !ValidRuleLevels.Contains(rule.Level))
+        {
+            errors.Add(new PageValidationError(
+                "INVALID_ENUM",
+                $"{prefix}.level",
+                $"规则 '{rule.Id}' 的校验级别 '{rule.Level}' 必须为 error 或 warn"));
+        }
+
+        if (rule.Stages is not null)
+        {
+            for (var sIdx = 0; sIdx < rule.Stages.Count; sIdx++)
+            {
+                var stage = rule.Stages[sIdx];
+                if (string.IsNullOrWhiteSpace(stage) || !ValidRuleStages.Contains(stage))
+                {
+                    errors.Add(new PageValidationError(
+                        "INVALID_ENUM",
+                        $"{prefix}.stages[{sIdx}]",
+                        $"规则 '{rule.Id}' 的生效阶段 '{stage}' 无效"));
+                }
+            }
+        }
+
         var isHeaderScope = rule.Scope is null || rule.Scope.IsHeader;
         var detailScopeCode = rule.Scope is { IsDetail: true } ? rule.Scope.Detail : null;
         var invalidScope = rule.Scope is not null && !rule.Scope.IsHeader && !rule.Scope.IsDetail;
 
-        HashSet<string>? scopedDetailFields = null;
+        Dictionary<string, FieldConfig>? scopedDetailFields = null;
         if (detailScopeCode is not null)
         {
             detailFieldsByCode.TryGetValue(detailScopeCode, out scopedDetailFields);
+            if (scopedDetailFields is null)
+            {
+                invalidScope = true;
+            }
         }
 
-        // Compute 规则必须有有效 target，Validate 规则若填写 target 也必须存在
+        bool ExistsInCurrentScope(string fieldCode)
+            => !invalidScope && (isHeaderScope
+                ? headerFieldMap.ContainsKey(fieldCode) || statusFieldCodes.Contains(fieldCode)
+                : scopedDetailFields is not null && scopedDetailFields.ContainsKey(fieldCode));
+
+        // Compute 规则必须有有效 target；validate / requireLinked 若填写 target 或 field 也必须存在
         if (string.Equals(rule.Type, "compute", StringComparison.Ordinal))
         {
-            if (invalidScope
-                || string.IsNullOrWhiteSpace(rule.Target)
-                || (isHeaderScope && !headerFieldCodes.Contains(rule.Target))
-                || (detailScopeCode is not null && (scopedDetailFields is null || !scopedDetailFields.Contains(rule.Target))))
+            if (string.IsNullOrWhiteSpace(rule.Target) || !ExistsInCurrentScope(rule.Target))
             {
                 errors.Add(new PageValidationError(
                     "INVALID_RULE_TARGET",
@@ -550,17 +1189,59 @@ public static partial class PageConfigValidator
                     $"计算规则 '{rule.Id}' 的目标字段 '{rule.Target}' 在当前作用域中不存在"));
             }
         }
-        else if (!string.IsNullOrWhiteSpace(rule.Target))
+        else
         {
-            var exists = isHeaderScope
-                ? headerFieldCodes.Contains(rule.Target)
-                : scopedDetailFields is not null && scopedDetailFields.Contains(rule.Target);
-            if (!exists)
+            if (!string.IsNullOrWhiteSpace(rule.Target) && !ExistsInCurrentScope(rule.Target))
             {
                 errors.Add(new PageValidationError(
                     "INVALID_RULE_TARGET",
                     $"{prefix}.target",
                     $"规则 '{rule.Id}' 的目标字段 '{rule.Target}' 在当前作用域中不存在"));
+            }
+
+            if (!string.IsNullOrWhiteSpace(rule.Field) && !ExistsInCurrentScope(rule.Field))
+            {
+                errors.Add(new PageValidationError(
+                    "INVALID_RULE_TARGET",
+                    $"{prefix}.field",
+                    $"规则 '{rule.Id}' 指定的字段 '{rule.Field}' 在当前作用域中不存在"));
+            }
+        }
+
+        if (string.Equals(rule.Type, "requireLinked", StringComparison.Ordinal))
+        {
+            if (rule.Linked is null || string.IsNullOrWhiteSpace(rule.Linked.Page))
+            {
+                errors.Add(new PageValidationError(
+                    "INVALID_REQUIRE_LINKED",
+                    $"{prefix}.linked.page",
+                    $"关联单据规则 '{rule.Id}' 必须配置有效的 linked.page"));
+            }
+            else if (!IsValidCode(rule.Linked.Page))
+            {
+                errors.Add(new PageValidationError(
+                    "INVALID_CODE",
+                    $"{prefix}.linked.page",
+                    $"关联单据规则 '{rule.Id}' 的 linked.page '{rule.Linked.Page}' 格式无效"));
+            }
+
+            if (rule.Linked is not null)
+            {
+                if (string.IsNullOrWhiteSpace(rule.Linked.Status) || !ValidLinkedStatuses.Contains(rule.Linked.Status))
+                {
+                    errors.Add(new PageValidationError(
+                        "INVALID_ENUM",
+                        $"{prefix}.linked.status",
+                        $"关联单据规则 '{rule.Id}' 的 linked.status 必须为 confirmed 或 audited"));
+                }
+
+                if (string.IsNullOrWhiteSpace(rule.Linked.Direction) || !ValidLinkedDirections.Contains(rule.Linked.Direction))
+                {
+                    errors.Add(new PageValidationError(
+                        "INVALID_ENUM",
+                        $"{prefix}.linked.direction",
+                        $"关联单据规则 '{rule.Id}' 的 linked.direction 必须为 up 或 down"));
+                }
             }
         }
 
@@ -571,12 +1252,19 @@ public static partial class PageConfigValidator
 
             foreach (var varRef in varRefs)
             {
-                if (!IsFieldRefValid(varRef, isHeaderScope, detailScopeCode, scopedDetailFields, headerFieldCodes, detailFieldsByCode))
+                if (!IsFieldRefValid(
+                    varRef,
+                    isHeaderScope,
+                    detailScopeCode,
+                    scopedDetailFields,
+                    headerFieldMap,
+                    statusFieldCodes,
+                    detailFieldsByCode))
                 {
                     errors.Add(new PageValidationError(
                         "UNKNOWN_FIELD_REF",
                         $"{prefix}.logic",
-                        $"规则 '{rule.Id}' 引用了不存在的字段 '{varRef}'"));
+                        $"规则 '{rule.Id}' 引用了不存在或未配置数据源的字段 '{varRef}'"));
                 }
             }
         }
@@ -589,49 +1277,103 @@ public static partial class PageConfigValidator
         string varRef,
         bool isHeaderScope,
         string? detailScopeCode,
-        HashSet<string>? scopedDetailFields,
-        HashSet<string> headerFieldCodes,
-        Dictionary<string, HashSet<string>> detailFieldsByCode)
+        Dictionary<string, FieldConfig>? scopedDetailFields,
+        Dictionary<string, FieldConfig> headerFieldMap,
+        HashSet<string> statusFieldCodes,
+        Dictionary<string, Dictionary<string, FieldConfig>> detailFieldsByCode)
     {
         var parts = varRef.Split('.', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0)
             return true;
 
-        if (parts[0] == "header")
+        var prefix = parts[0];
+
+        if (prefix is "header" or "head")
         {
             return parts.Length == 2
-                && (headerFieldCodes.Contains(parts[1]) || SystemRuleAccessibleFields.Contains(parts[1]));
+                && (headerFieldMap.ContainsKey(parts[1])
+                    || statusFieldCodes.Contains(parts[1])
+                    || SystemRuleAccessibleFields.Contains(parts[1]));
         }
 
-        if (parts[0] == "details")
+        if (prefix == "line")
+        {
+            return detailScopeCode is not null
+                && parts.Length == 2
+                && ((scopedDetailFields is not null && scopedDetailFields.ContainsKey(parts[1]))
+                    || DetailSystemRuleAccessibleFields.Contains(parts[1]));
+        }
+
+        if (prefix == "details")
         {
             if (parts.Length == 2)
                 return detailFieldsByCode.ContainsKey(parts[1]);
 
             if (parts.Length == 3)
-                return detailFieldsByCode.TryGetValue(parts[1], out var cols) && cols.Contains(parts[2]);
+            {
+                return detailFieldsByCode.TryGetValue(parts[1], out var cols)
+                    && (cols.ContainsKey(parts[2]) || DetailSystemRuleAccessibleFields.Contains(parts[2]));
+            }
 
             return false;
         }
 
-        if (parts.Length == 2 && detailFieldsByCode.TryGetValue(parts[0], out var targetDetailCols))
+        if (prefix == "ref")
         {
-            return targetDetailCols.Contains(parts[1]);
+            if (parts.Length < 3)
+                return false;
+
+            var refFieldCode = parts[1];
+            FieldConfig? refField = null;
+            if (isHeaderScope)
+            {
+                headerFieldMap.TryGetValue(refFieldCode, out refField);
+            }
+            else if (detailScopeCode is not null)
+            {
+                if (scopedDetailFields is null || !scopedDetailFields.TryGetValue(refFieldCode, out refField))
+                {
+                    headerFieldMap.TryGetValue(refFieldCode, out refField);
+                }
+            }
+
+            return refField is not null && IsValidDataSource(refField.Source);
+        }
+
+        if (prefix == "param")
+        {
+            return parts.Length >= 2;
+        }
+
+        if (prefix == "user")
+        {
+            return parts.Length >= 2;
+        }
+
+        if (prefix == "today")
+        {
+            return parts.Length == 1;
+        }
+
+        if (parts.Length == 2 && detailFieldsByCode.TryGetValue(prefix, out var targetDetailCols))
+        {
+            return targetDetailCols.ContainsKey(parts[1]) || DetailSystemRuleAccessibleFields.Contains(parts[1]);
         }
 
         if (parts.Length == 1)
         {
-            if (SystemRuleAccessibleFields.Contains(parts[0]))
-                return true;
-
             if (isHeaderScope)
             {
-                return headerFieldCodes.Contains(parts[0]) || detailFieldsByCode.ContainsKey(parts[0]);
+                return SystemRuleAccessibleFields.Contains(prefix)
+                    || headerFieldMap.ContainsKey(prefix)
+                    || statusFieldCodes.Contains(prefix)
+                    || detailFieldsByCode.ContainsKey(prefix);
             }
 
             if (detailScopeCode is not null)
             {
-                return scopedDetailFields is not null && scopedDetailFields.Contains(parts[0]);
+                return DetailSystemRuleAccessibleFields.Contains(prefix)
+                    || (scopedDetailFields is not null && scopedDetailFields.ContainsKey(prefix));
             }
         }
 

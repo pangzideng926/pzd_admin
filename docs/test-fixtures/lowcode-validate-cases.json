@@ -805,6 +805,342 @@
       },
       "expectedValid": false,
       "expectedErrorCodes": ["CONTROL_DATATYPE_MISMATCH"]
+    },
+    {
+      "name": "valid_wp3_rules_and_actions",
+      "config": {
+        "basic": {
+          "code": "wp3_purchase",
+          "name": "WP3采购入库单",
+          "category": "business",
+          "storage": "auto",
+          "layout": "masterDetail",
+          "audit": "confirmAudit",
+          "autoAudit": { "param": "po.auto_audit" },
+          "openMode": "drawer",
+          "drawer": { "placement": "right", "size": 70 },
+          "progress": { "done": { ">=": [{ "var": "progress" }, 2] } }
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            {
+              "code": "order_no",
+              "label": "单号",
+              "dataType": "string",
+              "length": 64,
+              "control": "serial",
+              "required": true,
+              "unique": true
+            },
+            {
+              "code": "supplier_id",
+              "label": "供应商",
+              "dataType": "string",
+              "length": 64,
+              "control": "lookup",
+              "required": true,
+              "source": {
+                "type": "page",
+                "pageCode": "supplier",
+                "valueField": "id",
+                "labelField": "name"
+              }
+            },
+            {
+              "code": "total_amount",
+              "label": "总金额",
+              "dataType": "decimal",
+              "precision": 18,
+              "scale": 2,
+              "control": "money"
+            }
+          ]
+        },
+        "details": [
+          {
+            "code": "items",
+            "title": "入库明细",
+            "kind": "edit",
+            "blankRow": true,
+            "allowAdd": true,
+            "allowDelete": true,
+            "fields": [
+              {
+                "code": "material_id",
+                "label": "物料",
+                "dataType": "string",
+                "length": 64,
+                "control": "lookup",
+                "required": true,
+                "source": {
+                  "type": "page",
+                  "pageCode": "material",
+                  "valueField": "id",
+                  "labelField": "name"
+                }
+              },
+              {
+                "code": "qty",
+                "label": "数量",
+                "dataType": "decimal",
+                "precision": 18,
+                "scale": 4,
+                "control": "decimal",
+                "required": true,
+                "slot": "plan"
+              },
+              {
+                "code": "price",
+                "label": "单价",
+                "dataType": "decimal",
+                "precision": 18,
+                "scale": 4,
+                "control": "decimal",
+                "required": true
+              },
+              {
+                "code": "amount",
+                "label": "金额",
+                "dataType": "decimal",
+                "precision": 18,
+                "scale": 2,
+                "control": "money"
+              },
+              {
+                "code": "lot_no",
+                "label": "批号",
+                "dataType": "string",
+                "length": 64,
+                "control": "input"
+              }
+            ]
+          }
+        ],
+        "actions": [
+          { "code": "new", "label": "新增", "sort": 1, "scope": "toolbar", "handler": "builtin.new", "permission": "create", "enabled": true },
+          { "code": "edit", "label": "编辑", "sort": 2, "scope": "row", "handler": "builtin.edit", "permission": "update", "enabled": true },
+          { "code": "view", "label": "查看", "sort": 3, "scope": "row", "handler": "builtin.view", "permission": "select", "enabled": true },
+          { "code": "confirm", "label": "确认", "sort": 4, "scope": "batch", "handler": "builtin.flow.confirm", "permission": "audit", "enabled": true, "blockedWhenHeld": true },
+          { "code": "push_qc", "label": "报检", "sort": 5, "scope": "detailToolbar", "handler": "openPage", "permission": "other", "targetPage": "iqc_order", "enabled": true },
+          { "code": "convert_bill", "label": "生成应付", "sort": 6, "scope": "detailToolbar", "handler": "convert", "permission": "other", "targetPage": "ap_bill", "transitionRule": "po_to_ap", "enabled": true },
+          { "code": "sync_erp", "label": "同步ERP", "sort": 7, "scope": "toolbar", "handler": "plugin.sync_erp", "permission": "other", "standalone": true, "enabled": true }
+        ],
+        "prints": [],
+        "rules": [
+          {
+            "id": "r_line_amount",
+            "type": "compute",
+            "scope": { "detail": "items" },
+            "target": "amount",
+            "logic": { "*": [{ "var": "line.qty" }, { "var": "line.price" }] },
+            "trigger": "change"
+          },
+          {
+            "id": "r_header_total",
+            "type": "compute",
+            "scope": "header",
+            "target": "total_amount",
+            "logic": { "sum": [{ "var": "details.items.amount" }] },
+            "trigger": "change"
+          },
+          {
+            "id": "r_lot_required_warn",
+            "type": "validate",
+            "scope": { "detail": "items" },
+            "field": "lot_no",
+            "level": "warn",
+            "stages": ["save", "audit"],
+            "logic": {
+              "if": [
+                {
+                  "and": [
+                    { "==": [{ "var": "ref.material_id.control_type" }, "lot"] },
+                    { "==": [{ "var": "param.po.require_lot" }, true] },
+                    { "!=": [{ "var": "head.order_no" }, ""] },
+                    { "!=": [{ "var": "user.id" }, null] },
+                    { "!=": [{ "var": "today" }, null] }
+                  ]
+                },
+                { "!=": [{ "var": "line.lot_no" }, ""] },
+                true
+              ]
+            },
+            "message": "批次管控物料建议填写批号",
+            "trigger": "save"
+          },
+          {
+            "id": "r_require_iqc",
+            "type": "requireLinked",
+            "scope": { "detail": "items" },
+            "field": "material_id",
+            "level": "error",
+            "stages": ["audit"],
+            "linked": { "page": "iqc_order", "status": "audited", "direction": "up" },
+            "logic": { "==": [{ "var": "ref.material_id.inspect_mode" }, "strict"] },
+            "message": "严控物料必须关联已审核检验单"
+          }
+        ],
+        "menu": { "parentId": "0", "sort": 1, "client": "All" }
+      },
+      "expectedValid": true,
+      "expectedErrorCodes": []
+    },
+    {
+      "name": "valid_wp3_record_detail_status",
+      "config": {
+        "basic": {
+          "code": "work_order",
+          "name": "生产工单",
+          "category": "quality",
+          "storage": "auto",
+          "layout": "masterDetail",
+          "audit": "confirmAudit",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "wo_no", "label": "工单号", "dataType": "string", "length": 64, "control": "serial", "required": true },
+            { "code": "plan_qty", "label": "计划数", "dataType": "decimal", "precision": 18, "scale": 2, "control": "decimal", "required": true },
+            { "code": "done_qty", "label": "完工数", "dataType": "decimal", "precision": 18, "scale": 2, "control": "decimal" }
+          ]
+        },
+        "details": [
+          {
+            "code": "report_logs",
+            "title": "报工记录",
+            "kind": "record",
+            "blankRow": false,
+            "allowAdd": false,
+            "allowDelete": false,
+            "fields": [
+              { "code": "report_qty", "label": "报工数量", "dataType": "decimal", "precision": 18, "scale": 2, "control": "decimal", "slot": "done" },
+              { "code": "ok_qty", "label": "合格数", "dataType": "decimal", "precision": 18, "scale": 2, "control": "decimal", "slot": "ok" },
+              { "code": "ng_qty", "label": "不良数", "dataType": "decimal", "precision": 18, "scale": 2, "control": "decimal", "slot": "ng" }
+            ]
+          }
+        ],
+        "statusFields": [
+          {
+            "code": "prod_status",
+            "label": "生产状态",
+            "initial": "pending",
+            "values": [
+              { "code": "pending", "label": "待生产", "color": "default" },
+              { "code": "running", "label": "生产中", "color": "processing" },
+              { "code": "done", "label": "已完工", "color": "success" }
+            ],
+            "transitions": [
+              { "from": ["pending"], "to": "running", "by": { "action": "start_prod" } },
+              { "from": ["running"], "to": "done", "by": { "when": { ">=": [{ "var": "head.done_qty" }, { "var": "head.plan_qty" }] } } }
+            ]
+          }
+        ],
+        "actions": [
+          { "code": "view", "label": "查看", "sort": 1, "scope": "row", "handler": "builtin.view", "permission": "select", "enabled": true },
+          { "code": "start_prod", "label": "开工", "sort": 2, "scope": "detailToolbar", "handler": "plugin.start_prod", "permission": "other", "enabled": true }
+        ],
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 2, "client": "Web" }
+      },
+      "expectedValid": true,
+      "expectedErrorCodes": []
+    },
+    {
+      "name": "invalid_wp3_reserved_version_progress",
+      "config": {
+        "basic": {
+          "code": "reserved_wp3",
+          "name": "WP3保留字段校验",
+          "category": "business",
+          "storage": "auto",
+          "layout": "single",
+          "audit": "confirmAudit",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "version", "label": "版本号", "dataType": "int", "control": "int" },
+            { "code": "progress", "label": "进度", "dataType": "int", "control": "int" },
+            { "code": "closed_by", "label": "关闭人", "dataType": "int", "control": "int" },
+            { "code": "closed_at", "label": "关闭时间", "dataType": "datetime", "control": "datetime" },
+            { "code": "no_source", "label": "无源标记", "dataType": "bool", "control": "switch" }
+          ]
+        },
+        "details": [],
+        "actions": [],
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["RESERVED_COLUMN"]
+    },
+    {
+      "name": "invalid_wp3_require_linked_missing",
+      "config": {
+        "basic": {
+          "code": "bad_require_linked",
+          "name": "缺少关联单据配置",
+          "category": "business",
+          "storage": "auto",
+          "layout": "single",
+          "audit": "confirmAudit",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "title", "label": "标题", "dataType": "string", "length": 100, "control": "input" }
+          ]
+        },
+        "details": [],
+        "actions": [],
+        "prints": [],
+        "rules": [
+          {
+            "id": "r_bad_link",
+            "type": "requireLinked",
+            "scope": "header",
+            "stages": ["audit"],
+            "logic": { "!=": [{ "var": "title" }, ""] },
+            "message": "必须关联上游单据"
+          }
+        ],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["INVALID_REQUIRE_LINKED"]
+    },
+    {
+      "name": "invalid_wp3_system_missing_source",
+      "config": {
+        "basic": {
+          "code": "sys_missing_src",
+          "name": "系统存储缺少数据源",
+          "category": "business",
+          "storage": "system",
+          "layout": "single",
+          "audit": "confirmAudit",
+          "openMode": "tab"
+        },
+        "header": {
+          "columns": 2,
+          "fields": [
+            { "code": "order_no", "label": "订单号", "dataType": "string", "length": 64, "control": "serial" }
+          ]
+        },
+        "details": [],
+        "actions": [],
+        "prints": [],
+        "rules": [],
+        "menu": { "parentId": "0", "sort": 1, "client": "Web" }
+      },
+      "expectedValid": false,
+      "expectedErrorCodes": ["MISSING_SYSTEM_SOURCE"]
     }
   ]
 }

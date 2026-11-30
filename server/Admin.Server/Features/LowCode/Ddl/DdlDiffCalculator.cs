@@ -1,5 +1,6 @@
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.SystemBinding;
 
 namespace Admin.Server.Features.LowCode.Ddl;
 
@@ -80,7 +81,8 @@ public sealed record TableDdlPlan(
     bool HasAuditColumns,
     bool AddAuditColumns,
     LcTable? ExistingTable,
-    IReadOnlyList<ColumnDdlPlan> Columns);
+    IReadOnlyList<ColumnDdlPlan> Columns,
+    bool IsSystemTable = false);
 
 /// <summary>
 /// 页面整体 DDL 差异计算结果。
@@ -183,6 +185,184 @@ public static class DdlDiffCalculator
             TablePlans: tablePlans);
     }
 
+    /// <summary>
+    /// 计算绑定系统表页面（<c>storage == "system"</c>）的扩展列（<c>ext_*</c>）DDL 差异；
+    /// 绝不创建、修改或删除系统表与系统列。
+    /// </summary>
+    public static DdlDiffResult CalculateSystemBindingDiff(
+        PageConfig config,
+        ISystemPageSource source,
+        IReadOnlyList<LcTable> existingTables,
+        IReadOnlyList<LcColumn> existingColumns)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(source);
+
+        var changes = new List<DdlChangeItem>();
+        var tablePlans = new List<TableDdlPlan>();
+
+        var columnsByTableId = existingColumns
+            .GroupBy(c => c.TableId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var existingHeader = existingTables.FirstOrDefault(t => t.Role == LcTableRole.Header);
+        var existingDetailsByCode = existingTables
+            .Where(t => t.Role == LcTableRole.Detail)
+            .ToDictionary(t => t.Code, StringComparer.OrdinalIgnoreCase);
+
+        // 1. 系统单头表的扩展列
+        var sysHeaderFieldCodes = source.HeaderFields
+            .Select(f => f.Code)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var targetHeaderExtColumns = CompileExtensionColumns(
+            config.Header?.Fields ?? [],
+            sysHeaderFieldCodes);
+
+        var targetHeaderMeta = new CompiledTableMeta(
+            Role: LcTableRole.Header,
+            Code: "header",
+            PhysicalName: source.HeaderTable,
+            Name: string.IsNullOrWhiteSpace(config.Basic?.Name) ? source.Name : config.Basic.Name.Trim(),
+            Sort: 0,
+            HasAuditColumns: false,
+            Columns: targetHeaderExtColumns);
+
+        var existingHeaderExtCols = existingHeader is not null && columnsByTableId.TryGetValue(existingHeader.Id, out var hCols)
+            ? hCols.Where(c => c.Code.StartsWith("ext_", StringComparison.OrdinalIgnoreCase)).ToList()
+            : [];
+
+        tablePlans.Add(BuildSystemTableExtensionPlan(targetHeaderMeta, existingHeader, existingHeaderExtCols, changes));
+
+        // 2. 系统明细表的扩展列
+        var sysDetailsByCode = source.DetailTables.ToDictionary(d => d.Code, StringComparer.OrdinalIgnoreCase);
+        var targetDetailCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var details = config.Details ?? [];
+        for (var idx = 0; idx < details.Count; idx++)
+        {
+            var detail = details[idx];
+            if (!sysDetailsByCode.TryGetValue(detail.Code, out var sysDetail))
+                continue;
+
+            targetDetailCodes.Add(sysDetail.Code);
+
+            var sysDetailFieldCodes = source.DetailFieldsByTable.TryGetValue(sysDetail.Code, out var sysFields)
+                ? sysFields.Select(f => f.Code).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            var targetDetailExtColumns = CompileExtensionColumns(detail.Fields ?? [], sysDetailFieldCodes);
+            var targetDetailMeta = new CompiledTableMeta(
+                Role: LcTableRole.Detail,
+                Code: sysDetail.Code,
+                PhysicalName: sysDetail.PhysicalTable,
+                Name: string.IsNullOrWhiteSpace(detail.Title) ? sysDetail.Title : detail.Title.Trim(),
+                Sort: idx + 1,
+                HasAuditColumns: false,
+                Columns: targetDetailExtColumns);
+
+            existingDetailsByCode.TryGetValue(sysDetail.Code, out var existingDetail);
+            var existingDetailExtCols = existingDetail is not null && columnsByTableId.TryGetValue(existingDetail.Id, out var dCols)
+                ? dCols.Where(c => c.Code.StartsWith("ext_", StringComparison.OrdinalIgnoreCase)).ToList()
+                : [];
+
+            tablePlans.Add(BuildSystemTableExtensionPlan(targetDetailMeta, existingDetail, existingDetailExtCols, changes));
+        }
+
+        // 3. 若配置不再包含某明细表，仅停用其遗留的 ext_* 扩展列元数据，不删除/停用系统明细表本身
+        foreach (var existingDetail in existingTables.Where(t => t.Role == LcTableRole.Detail && t.Status == LcMetaStatus.Active))
+        {
+            if (targetDetailCodes.Contains(existingDetail.Code))
+                continue;
+
+            var existingExtCols = columnsByTableId.TryGetValue(existingDetail.Id, out var cols)
+                ? cols.Where(c => c.Code.StartsWith("ext_", StringComparison.OrdinalIgnoreCase)).ToList()
+                : [];
+
+            if (existingExtCols.Count == 0)
+                continue;
+
+            var emptyMeta = new CompiledTableMeta(
+                Role: LcTableRole.Detail,
+                Code: existingDetail.Code,
+                PhysicalName: existingDetail.PhysicalName,
+                Name: existingDetail.Name,
+                Sort: existingDetail.Sort,
+                HasAuditColumns: false,
+                Columns: []);
+
+            tablePlans.Add(BuildSystemTableExtensionPlan(emptyMeta, existingDetail, existingExtCols, changes));
+        }
+
+        return new DdlDiffResult(
+            HasDestructiveChanges: changes.Any(c => c.IsDestructive),
+            Changes: changes,
+            TablePlans: tablePlans);
+    }
+
+    private static IReadOnlyList<CompiledColumnMeta> CompileExtensionColumns(
+        IReadOnlyList<FieldConfig> fields,
+        HashSet<string> systemFieldCodes)
+    {
+        var result = new List<CompiledColumnMeta>();
+        var sort = 1;
+        foreach (var f in fields)
+        {
+            if (string.IsNullOrWhiteSpace(f.Code) || systemFieldCodes.Contains(f.Code))
+                continue;
+
+            var physicalColCode = DynamicTypeBuilderHelper.ToPhysicalColumnName(f.Code, isExtension: true);
+            var length = f.DataType == "string" ? (f.Length ?? 200) : (int?)null;
+            var precision = f.DataType == "decimal" ? (f.Precision ?? 18) : (int?)null;
+            var scale = f.DataType == "decimal" ? (f.Scale ?? (f.Precision.HasValue ? 0 : 2)) : (int?)null;
+            var dictCode = string.Equals(f.Source?.Type, "dict", StringComparison.Ordinal)
+                ? f.Source?.DictCode?.Trim()
+                : null;
+
+            result.Add(new CompiledColumnMeta(
+                Code: physicalColCode,
+                Name: string.IsNullOrWhiteSpace(f.Label) ? physicalColCode : f.Label.Trim(),
+                DataType: f.DataType,
+                Length: length,
+                Precision: precision,
+                Scale: scale,
+                Required: f.Required,
+                Unique: f.Unique,
+                DefaultValue: null,
+                DictCode: dictCode,
+                Sort: sort++));
+        }
+
+        return result;
+    }
+
+    private static TableDdlPlan BuildSystemTableExtensionPlan(
+        CompiledTableMeta targetTable,
+        LcTable? existingTable,
+        IReadOnlyList<LcColumn> existingExtColumns,
+        List<DdlChangeItem> changes)
+    {
+        var columnPlans = DiffColumns(
+            targetTable,
+            existingTable?.PhysicalName ?? targetTable.PhysicalName,
+            existingExtColumns,
+            changes,
+            out var anyStructuralAlter);
+
+        return new TableDdlPlan(
+            Action: anyStructuralAlter ? TableDdlAction.AlterTable : TableDdlAction.None,
+            Role: targetTable.Role,
+            Code: targetTable.Code,
+            PhysicalName: existingTable?.PhysicalName ?? targetTable.PhysicalName,
+            Name: targetTable.Name,
+            Sort: targetTable.Sort,
+            HasAuditColumns: false,
+            AddAuditColumns: false,
+            ExistingTable: existingTable,
+            Columns: columnPlans,
+            IsSystemTable: true);
+    }
+
     private static TableDdlPlan BuildTablePlan(
         CompiledTableMeta targetTable,
         LcTable? existingTable,
@@ -253,6 +433,36 @@ public static class DdlDiffCalculator
                 Description: $"表 '{targetTable.Name}' 启用审核流程，自动补充审核系统字段"));
         }
 
+        var columnPlans = DiffColumns(
+            targetTable,
+            existingTable.PhysicalName,
+            existingColumns,
+            changes,
+            out var columnsChanged);
+        if (columnsChanged)
+            anyStructuralAlter = true;
+
+        return new TableDdlPlan(
+            Action: anyStructuralAlter ? TableDdlAction.AlterTable : TableDdlAction.None,
+            Role: targetTable.Role,
+            Code: targetTable.Code,
+            PhysicalName: existingTable.PhysicalName,
+            Name: targetTable.Name,
+            Sort: targetTable.Sort,
+            HasAuditColumns: targetTable.HasAuditColumns,
+            AddAuditColumns: addAuditColumns,
+            ExistingTable: existingTable,
+            Columns: columnPlans);
+    }
+
+    private static List<ColumnDdlPlan> DiffColumns(
+        CompiledTableMeta targetTable,
+        string physicalName,
+        IReadOnlyList<LcColumn> existingColumns,
+        List<DdlChangeItem> changes,
+        out bool anyStructuralAlter)
+    {
+        anyStructuralAlter = false;
         var existingByCode = existingColumns.ToDictionary(c => c.Code, StringComparer.OrdinalIgnoreCase);
         var columnPlans = new List<ColumnDdlPlan>();
         var targetCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -266,7 +476,7 @@ public static class DdlDiffCalculator
                 changes.Add(new DdlChangeItem(
                     TableCode: targetTable.Code,
                     TableName: targetTable.Name,
-                    PhysicalName: existingTable.PhysicalName,
+                    PhysicalName: physicalName,
                     ColumnCode: targetCol.Code,
                     ColumnName: targetCol.Name,
                     ChangeType: DdlChangeTypes.AddColumn,
@@ -289,7 +499,7 @@ public static class DdlDiffCalculator
                 changes.Add(new DdlChangeItem(
                     TableCode: targetTable.Code,
                     TableName: targetTable.Name,
-                    PhysicalName: existingTable.PhysicalName,
+                    PhysicalName: physicalName,
                     ColumnCode: targetCol.Code,
                     ColumnName: targetCol.Name,
                     ChangeType: DdlChangeTypes.AddColumn,
@@ -299,7 +509,7 @@ public static class DdlDiffCalculator
 
             var rebuildNeeded = DiffExistingColumn(
                 targetTable,
-                existingTable.PhysicalName,
+                physicalName,
                 targetCol,
                 existingCol,
                 changes,
@@ -333,7 +543,7 @@ public static class DdlDiffCalculator
                 changes.Add(new DdlChangeItem(
                     TableCode: targetTable.Code,
                     TableName: targetTable.Name,
-                    PhysicalName: existingTable.PhysicalName,
+                    PhysicalName: physicalName,
                     ColumnCode: existingCol.Code,
                     ColumnName: existingCol.Name,
                     ChangeType: DdlChangeTypes.RemoveColumn,
@@ -365,17 +575,7 @@ public static class DdlDiffCalculator
             }
         }
 
-        return new TableDdlPlan(
-            Action: anyStructuralAlter ? TableDdlAction.AlterTable : TableDdlAction.None,
-            Role: targetTable.Role,
-            Code: targetTable.Code,
-            PhysicalName: existingTable.PhysicalName,
-            Name: targetTable.Name,
-            Sort: targetTable.Sort,
-            HasAuditColumns: targetTable.HasAuditColumns,
-            AddAuditColumns: addAuditColumns,
-            ExistingTable: existingTable,
-            Columns: columnPlans);
+        return columnPlans;
     }
 
     private static bool DiffExistingColumn(

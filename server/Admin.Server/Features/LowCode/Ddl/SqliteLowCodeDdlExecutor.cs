@@ -36,6 +36,9 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
 
     private static async Task CreateTableAsync(ISqlSugarClient db, TableDdlPlan plan)
     {
+        if (plan.IsSystemTable)
+            return;
+
         var activeColumns = plan.Columns
             .Where(c => c.Target is not null)
             .Select(c => c.Target!)
@@ -58,6 +61,12 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
 
     private static async Task AlterTableAsync(ISqlSugarClient db, TableDdlPlan plan)
     {
+        if (plan.IsSystemTable)
+        {
+            await AlterSystemTableExtensionsAsync(db, plan);
+            return;
+        }
+
         var needsTableRebuild = plan.Columns.Any(c =>
             c.RequiresColumnRebuild
             || (c.Action == ColumnDdlAction.Add && c.Target?.Required == true));
@@ -69,8 +78,11 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
             {
                 if (colPlan.Action == ColumnDdlAction.Add && colPlan.Target is not null)
                 {
-                    var dbCol = DynamicTypeBuilderHelper.ToDbColumnInfo(colPlan.Target);
-                    db.DbMaintenance.AddColumn(plan.PhysicalName, dbCol);
+                    if (!db.DbMaintenance.IsAnyColumn(plan.PhysicalName, colPlan.Target.Code, false))
+                    {
+                        var dbCol = DynamicTypeBuilderHelper.ToDbColumnInfo(colPlan.Target);
+                        db.DbMaintenance.AddColumn(plan.PhysicalName, dbCol);
+                    }
                 }
 
                 if (colPlan.DropUniqueIndex)
@@ -98,12 +110,212 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
         await RebuildTableAsync(db, plan);
     }
 
+    private static async Task AlterSystemTableExtensionsAsync(ISqlSugarClient db, TableDdlPlan plan)
+    {
+        var needsColumnRebuild = plan.Columns.Any(c => c.RequiresColumnRebuild);
+        if (!needsColumnRebuild)
+        {
+            foreach (var colPlan in plan.Columns)
+            {
+                if (colPlan.Action == ColumnDdlAction.Add && colPlan.Target is not null)
+                {
+                    if (!db.DbMaintenance.IsAnyColumn(plan.PhysicalName, colPlan.Target.Code, false))
+                    {
+                        if (colPlan.Target.Required)
+                        {
+                            var colDef = BuildSqliteColumnDefinition(colPlan.Target, includeNotNullWithFallbackDefault: true);
+                            await db.Ado.ExecuteCommandAsync(
+                                $"ALTER TABLE {QuoteIdent(plan.PhysicalName)} ADD COLUMN {colDef}");
+                        }
+                        else
+                        {
+                            var dbCol = DynamicTypeBuilderHelper.ToDbColumnInfo(colPlan.Target);
+                            db.DbMaintenance.AddColumn(plan.PhysicalName, dbCol);
+                        }
+                    }
+                }
+
+                if (colPlan.DropUniqueIndex)
+                {
+                    var colCode = colPlan.Target?.Code ?? colPlan.Existing?.Code;
+                    if (!string.IsNullOrEmpty(colCode))
+                        await DropUniqueIndexAsync(db, plan.PhysicalName, colCode);
+                }
+
+                if (colPlan.AddUniqueIndex && colPlan.Target is not null)
+                {
+                    await CreateUniqueIndexAsync(db, plan.PhysicalName, colPlan.Target.Code);
+                }
+            }
+
+            return;
+        }
+
+        await RebuildSystemTableExtensionsAsync(db, plan);
+    }
+
+    private static async Task RebuildSystemTableExtensionsAsync(ISqlSugarClient db, TableDdlPlan plan)
+    {
+        var physicalName = plan.PhysicalName;
+        var pragmaRows = await LowCodeSystemColumnsMigrator.ReadSqliteTableColumnsAsync(db, physicalName);
+        var existingIndexes = await LowCodeSystemColumnsMigrator.ReadSqliteTableIndexSqlsAsync(db, physicalName);
+
+        var planByCode = plan.Columns
+            .Where(c => c.Target is not null || c.Existing is not null)
+            .ToDictionary(
+                c => c.Target?.Code ?? c.Existing!.Code,
+                StringComparer.OrdinalIgnoreCase);
+
+        var tempTableName = $"{physicalName}__tmp_{Guid.NewGuid():N}";
+        var columnDefs = new List<string>();
+        var destCols = new List<string>();
+        var selectExprs = new List<string>();
+        var handledCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var row in pragmaRows)
+        {
+            handledCols.Add(row.Name);
+            var quotedCol = QuoteIdent(row.Name);
+
+            if (row.Name.StartsWith("ext_", StringComparison.OrdinalIgnoreCase)
+                && planByCode.TryGetValue(row.Name, out var colPlan))
+            {
+                if (colPlan.Target is not null)
+                {
+                    columnDefs.Add(BuildSqliteColumnDefinition(colPlan.Target, includeNotNullWithFallbackDefault: false));
+                    destCols.Add(quotedCol);
+
+                    var typeChanged = colPlan.Existing is not null
+                        && !string.Equals(colPlan.Existing.DataType, colPlan.Target.DataType, StringComparison.Ordinal);
+
+                    var expr = typeChanged
+                        ? BuildCastExpression(quotedCol, colPlan.Target.DataType)
+                        : quotedCol;
+
+                    if (colPlan.Target.Required && !string.IsNullOrEmpty(colPlan.Target.DefaultValue))
+                    {
+                        var fallback = FormatSqlLiteral(colPlan.Target.DataType, colPlan.Target.DefaultValue);
+                        if (fallback is not null)
+                            expr = $"COALESCE({expr}, {fallback})";
+                    }
+
+                    selectExprs.Add(expr);
+                }
+                else
+                {
+                    // 停用的 ext_* 列保留物理结构并放宽可空
+                    var relaxedDef = LowCodeSystemColumnsMigrator.FormatSqlitePragmaColumnDef(
+                        row with { NotNull = false });
+                    columnDefs.Add(relaxedDef);
+                    destCols.Add(quotedCol);
+                    selectExprs.Add(quotedCol);
+                }
+            }
+            else
+            {
+                // 系统列原样保留
+                columnDefs.Add(LowCodeSystemColumnsMigrator.FormatSqlitePragmaColumnDef(row));
+                destCols.Add(quotedCol);
+                selectExprs.Add(quotedCol);
+            }
+        }
+
+        foreach (var colPlan in plan.Columns)
+        {
+            if (colPlan.Target is null || handledCols.Contains(colPlan.Target.Code))
+                continue;
+
+            columnDefs.Add(BuildSqliteColumnDefinition(colPlan.Target, includeNotNullWithFallbackDefault: false));
+            if (colPlan.Target.Required)
+            {
+                destCols.Add(QuoteIdent(colPlan.Target.Code));
+                selectExprs.Add(FormatSqlLiteral(colPlan.Target.DataType, colPlan.Target.DefaultValue)
+                    ?? ZeroDefaultLiteral(colPlan.Target.DataType));
+            }
+        }
+
+        var createSql = $"CREATE TABLE {QuoteIdent(tempTableName)} ({string.Join(", ", columnDefs)})";
+        await db.Ado.ExecuteCommandAsync(createSql);
+
+        var copySql =
+            $"INSERT INTO {QuoteIdent(tempTableName)} ({string.Join(", ", destCols)}) " +
+            $"SELECT {string.Join(", ", selectExprs)} FROM {QuoteIdent(physicalName)}";
+
+        try
+        {
+            await db.Ado.ExecuteCommandAsync(copySql);
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
+        {
+            db.DbMaintenance.DropTable(tempTableName);
+            throw new BizException("现有数据存在空值或约束冲突，无法完成扩展列结构变更");
+        }
+
+        db.DbMaintenance.DropTable(physicalName);
+        db.DbMaintenance.RenameTable(tempTableName, physicalName);
+
+        foreach (var indexSql in existingIndexes)
+        {
+            // 跳过后续会根据最新计划重建的 ext_* 唯一索引
+            if (plan.Columns.Any(c =>
+                (c.Target is not null || c.Existing is not null)
+                && indexSql.Contains(
+                    BuildUniqueIndexName(physicalName, c.Target?.Code ?? c.Existing!.Code),
+                    StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            await db.Ado.ExecuteCommandAsync(indexSql);
+        }
+
+        foreach (var colPlan in plan.Columns)
+        {
+            if (colPlan.Target is not null && colPlan.Target.Unique)
+            {
+                await CreateUniqueIndexAsync(db, physicalName, colPlan.Target.Code);
+            }
+        }
+    }
+
+    private static string BuildSqliteColumnDefinition(CompiledColumnMeta col, bool includeNotNullWithFallbackDefault)
+    {
+        var typeSql = col.DataType switch
+        {
+            "string" => $"VARCHAR({col.Length ?? 200})",
+            "text" => "TEXT",
+            "int" or "bool" => "INTEGER",
+            "decimal" => "NUMERIC",
+            "date" or "datetime" => "DATETIME",
+            _ => "VARCHAR(200)"
+        };
+
+        if (!col.Required)
+        {
+            return $"{QuoteIdent(col.Code)} {typeSql} NULL";
+        }
+
+        if (!includeNotNullWithFallbackDefault)
+        {
+            return $"{QuoteIdent(col.Code)} {typeSql} NOT NULL";
+        }
+
+        var defaultLit = FormatSqlLiteral(col.DataType, col.DefaultValue) ?? ZeroDefaultLiteral(col.DataType);
+        return $"{QuoteIdent(col.Code)} {typeSql} NOT NULL DEFAULT {defaultLit}";
+    }
+
     private static async Task EnsureAuditColumnsExistAsync(ISqlSugarClient db, string physicalName)
     {
         var existingCols = db.DbMaintenance
             .GetColumnInfosByTableName(physicalName, false)
             .Select(c => c.DbColumnName)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (!existingCols.Contains("progress"))
+        {
+            await db.Ado.ExecuteCommandAsync(
+                $"ALTER TABLE {QuoteIdent(physicalName)} ADD COLUMN {QuoteIdent("progress")} INTEGER NOT NULL DEFAULT 0");
+        }
 
         if (!existingCols.Contains("doc_status"))
         {
@@ -133,6 +345,24 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
         {
             await db.Ado.ExecuteCommandAsync(
                 $"ALTER TABLE {QuoteIdent(physicalName)} ADD COLUMN {QuoteIdent("audited_at")} DATETIME NULL");
+        }
+
+        if (!existingCols.Contains("closed_by"))
+        {
+            await db.Ado.ExecuteCommandAsync(
+                $"ALTER TABLE {QuoteIdent(physicalName)} ADD COLUMN {QuoteIdent("closed_by")} INTEGER NULL");
+        }
+
+        if (!existingCols.Contains("closed_at"))
+        {
+            await db.Ado.ExecuteCommandAsync(
+                $"ALTER TABLE {QuoteIdent(physicalName)} ADD COLUMN {QuoteIdent("closed_at")} DATETIME NULL");
+        }
+
+        if (!existingCols.Contains("no_source"))
+        {
+            await db.Ado.ExecuteCommandAsync(
+                $"ALTER TABLE {QuoteIdent(physicalName)} ADD COLUMN {QuoteIdent("no_source")} INTEGER NOT NULL DEFAULT 0");
         }
     }
 
@@ -194,12 +424,12 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
                 destColumns.Add(QuoteIdent(sysCol));
                 selectExpressions.Add(QuoteIdent(sysCol));
             }
-            else if (sysCol == "row_version")
+            else if (sysCol == "version")
             {
                 destColumns.Add(QuoteIdent(sysCol));
-                selectExpressions.Add("1");
+                selectExpressions.Add(oldColumnNames.Contains("row_version") ? QuoteIdent("row_version") : "1");
             }
-            else if (sysCol == "doc_status")
+            else if (sysCol is "doc_status" or "progress" or "no_source")
             {
                 destColumns.Add(QuoteIdent(sysCol));
                 selectExpressions.Add("0");
@@ -281,7 +511,8 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
         yield return "updated_by";
         yield return "updated_at";
         yield return "is_deleted";
-        yield return "row_version";
+        yield return "version";
+        yield return "progress";
 
         if (role == LcTableRole.Header && hasAuditColumns)
         {
@@ -290,6 +521,9 @@ public sealed class SqliteLowCodeDdlExecutor : ILowCodeDdlExecutor
             yield return "confirmed_at";
             yield return "audited_by";
             yield return "audited_at";
+            yield return "closed_by";
+            yield return "closed_at";
+            yield return "no_source";
         }
 
         if (role == LcTableRole.Detail)
