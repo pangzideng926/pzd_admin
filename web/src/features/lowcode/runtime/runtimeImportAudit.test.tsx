@@ -236,9 +236,9 @@ describe('LowCodeRuntimePage Export/Import & ChangeLog Audit', () => {
     useAuthStore.getState().clearAuth();
     useAuthStore.setState({
       permissions: [
-        'lc:sales_order:view',
-        'lc:sales_order:add',
-        'lc:sales_order:edit',
+        'lc:sales_order:select',
+        'lc:sales_order:create',
+        'lc:sales_order:update',
         'lc:sales_order:delete',
         'lc:sales_order:export',
         'lc:sales_order:import',
@@ -262,9 +262,9 @@ describe('LowCodeRuntimePage Export/Import & ChangeLog Audit', () => {
       config: buildSampleConfig(),
       fieldPermissions: {},
       permissions: [
-        'lc:sales_order:view',
-        'lc:sales_order:add',
-        'lc:sales_order:edit',
+        'lc:sales_order:select',
+        'lc:sales_order:create',
+        'lc:sales_order:update',
         'lc:sales_order:delete',
         'lc:sales_order:export',
         'lc:sales_order:import',

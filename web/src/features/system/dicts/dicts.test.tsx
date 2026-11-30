@@ -51,9 +51,9 @@ describe('DictsPage', () => {
     useAuthStore.getState().clearAuth();
     useAuthStore.setState({
       permissions: [
-        'system:dict:list',
-        'system:dict:add',
-        'system:dict:edit',
+        'system:dict:select',
+        'system:dict:create',
+        'system:dict:update',
         'system:dict:delete',
       ],
       user: {

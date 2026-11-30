@@ -1,3 +1,4 @@
+import { BUILTIN_PERMISSION_ACTIONS } from '@/shared/auth/permissions';
 import {
   CONTROL_DATATYPE_COMPATIBILITY,
   suggestFieldCode,
@@ -281,31 +282,18 @@ export function buildPreviewPermissionCodes(
   config: PageConfig,
 ): Array<{ code: string; label: string }> {
   const pageCode = config.basic.code?.trim() || '{code}';
-  const auditEnabled = config.basic.audit === 'confirmAudit';
-  const builtin = config.actions.builtin;
 
-  const list: Array<{ code: string; label: string }> = [
-    { code: `lc:${pageCode}:view`, label: '查看列表与详情' },
-  ];
-
-  if (builtin.add) list.push({ code: `lc:${pageCode}:add`, label: '新增' });
-  if (builtin.edit) list.push({ code: `lc:${pageCode}:edit`, label: '编辑' });
-  if (builtin.delete) list.push({ code: `lc:${pageCode}:delete`, label: '删除' });
-  if (builtin.export) list.push({ code: `lc:${pageCode}:export`, label: '导出' });
-  if (builtin.import !== false) list.push({ code: `lc:${pageCode}:import`, label: '导入' });
-  if (builtin.print) list.push({ code: `lc:${pageCode}:print`, label: '打印' });
-  if (auditEnabled && builtin.confirm) {
-    list.push({ code: `lc:${pageCode}:confirm`, label: '确认' });
-  }
-  if (auditEnabled && builtin.audit) {
-    list.push({ code: `lc:${pageCode}:audit`, label: '审核' });
-  }
+  const list: Array<{ code: string; label: string }> =
+    BUILTIN_PERMISSION_ACTIONS.map((action) => ({
+      code: `lc:${pageCode}:${action.code}`,
+      label: action.name,
+    }));
 
   for (const custom of config.actions.custom) {
-    if (custom.code?.trim()) {
+    if (custom.standalone && custom.code?.trim()) {
       list.push({
         code: `lc:${pageCode}:action:${custom.code.trim()}`,
-        label: custom.label?.trim() || custom.code.trim(),
+        label: `${custom.label?.trim() || custom.code.trim()}（独立权限）`,
       });
     }
   }

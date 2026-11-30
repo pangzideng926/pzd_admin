@@ -269,3 +269,12 @@ export interface DictDataSaveRequest {
   status: number;
   remark?: string | null;
 }
+
+export interface ActionDictDto {
+  id?: string;
+  code: string;
+  name: string;
+  sort: number;
+  description?: string | null;
+  isBuiltin?: boolean;
+}

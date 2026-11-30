@@ -375,7 +375,7 @@ export default function DictsPage() {
         const record = row.original;
         return (
           <div className="flex items-center gap-1">
-            <Auth code="system:dict:edit">
+            <Auth code="system:dict:update">
               <Button
                 variant="ghost"
                 size="sm"
@@ -470,7 +470,7 @@ export default function DictsPage() {
         const record = row.original;
         return (
           <div className="flex items-center gap-1">
-            <Auth code="system:dict:edit">
+            <Auth code="system:dict:update">
               <Button
                 variant="ghost"
                 size="sm"
@@ -513,7 +513,7 @@ export default function DictsPage() {
                 <BookOpen className="h-4 w-4 text-primary" />
                 <span>字典类型</span>
               </CardTitle>
-              <Auth code="system:dict:add">
+              <Auth code="system:dict:create">
                 <Button size="sm" onClick={openCreateTypeModal}>
                   <Plus className="h-3.5 w-3.5" />
                   新增类型
@@ -577,7 +577,7 @@ export default function DictsPage() {
                 ) : null}
               </CardTitle>
               {selectedType ? (
-                <Auth code="system:dict:add">
+                <Auth code="system:dict:create">
                   <Button size="sm" onClick={openCreateItemModal}>
                     <Plus className="h-3.5 w-3.5" />
                     新增字典项

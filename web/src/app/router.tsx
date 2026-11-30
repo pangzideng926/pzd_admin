@@ -108,7 +108,7 @@ function AppRoutes() {
         <Route
           path="lc/pages"
           element={
-            <PermissionGuard permissionCode="lowcode:page:view">
+            <PermissionGuard permissionCode="lowcode:page:select">
               <Suspense fallback={<PageLoading />}>
                 <LowCodeConfig />
               </Suspense>
@@ -118,7 +118,7 @@ function AppRoutes() {
         <Route
           path="lc/datasources"
           element={
-            <PermissionGuard permissionCode="lowcode:datasource:view">
+            <PermissionGuard permissionCode="lowcode:datasource:select">
               <Suspense fallback={<PageLoading />}>
                 <LowCodeDataSources />
               </Suspense>

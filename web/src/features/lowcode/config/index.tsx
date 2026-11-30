@@ -347,7 +347,7 @@ export default function LowCodeConfigPage() {
           <CardHeader className="space-y-3 border-b border-border pb-3">
             <div className="flex items-center justify-between gap-2">
               <CardTitle className="text-base">页面列表</CardTitle>
-              <Auth code="lowcode:page:add">
+              <Auth code="lowcode:page:create">
                 <Button type="button" size="sm" onClick={handleStartCreate}>
                   <Plus className="h-3.5 w-3.5" />
                   新建页面
@@ -473,7 +473,7 @@ export default function LowCodeConfigPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <Auth code="lowcode:page:edit">
+                    <Auth code="lowcode:page:update">
                       <Button
                         type="button"
                         variant="outline"
@@ -485,7 +485,7 @@ export default function LowCodeConfigPage() {
                         {saveMutation.isPending ? '保存中...' : '保存草稿'}
                       </Button>
                     </Auth>
-                    <Auth code="lowcode:page:publish">
+                    <Auth code="lowcode:page:other">
                       <Button
                         type="button"
                         size="sm"

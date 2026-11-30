@@ -712,7 +712,7 @@ describe('PrintTemplatesPage', () => {
 
   it('gates add/edit/delete buttons by Auth permissions', async () => {
     useAuthStore.setState({
-      permissions: ['print:template:view'],
+      permissions: ['print:template:select'],
       user: {
         id: 'u-1',
         tenantId: 't-1',
@@ -739,9 +739,9 @@ describe('PrintTemplatesPage', () => {
     const user = userEvent.setup();
     useAuthStore.setState({
       permissions: [
-        'print:template:view',
-        'print:template:add',
-        'print:template:edit',
+        'print:template:select',
+        'print:template:create',
+        'print:template:update',
         'print:template:delete',
       ],
       user: {

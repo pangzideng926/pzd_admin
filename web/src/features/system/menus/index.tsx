@@ -451,7 +451,7 @@ export default function MenusPage() {
         return (
           <div className="flex flex-wrap items-center gap-1">
             {record.type !== MenuType.Button ? (
-              <Auth code="system:menu:add">
+              <Auth code="system:menu:create">
                 <Button
                   variant="ghost"
                   size="sm"
@@ -463,7 +463,7 @@ export default function MenusPage() {
                 </Button>
               </Auth>
             ) : null}
-            <Auth code="system:menu:edit">
+            <Auth code="system:menu:update">
               <Button
                 variant="ghost"
                 size="sm"
@@ -503,7 +503,7 @@ export default function MenusPage() {
               value={clientFilter}
               onChange={(val) => setClientFilter(val)}
             />
-            <Auth code="system:menu:add">
+            <Auth code="system:menu:create">
               <Button onClick={openCreateModal}>
                 <Plus className="h-4 w-4" />
                 新增菜单
@@ -697,8 +697,8 @@ export default function MenusPage() {
                   id="menu-permission-code"
                   placeholder={
                     formValues.type === MenuType.Button
-                      ? '必填，例如：system:role:add'
-                      : '可选，例如：system:role:list'
+                      ? '必填，例如：system:role:create'
+                      : '可选，例如：system:role:select'
                   }
                   maxLength={100}
                   value={formValues.permissionCode}

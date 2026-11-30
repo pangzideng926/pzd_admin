@@ -658,7 +658,7 @@ export default function TenantsPage() {
         const record = row.original;
         return (
           <div className="flex flex-wrap items-center gap-1">
-            <Auth code="system:tenant:edit">
+            <Auth code="system:tenant:update">
               <Button
                 variant="ghost"
                 size="sm"
@@ -669,7 +669,7 @@ export default function TenantsPage() {
                 编辑
               </Button>
             </Auth>
-            <Auth code="system:tenant:menu">
+            <Auth code="system:tenant:other">
               <Button
                 variant="ghost"
                 size="sm"
@@ -712,7 +712,7 @@ export default function TenantsPage() {
         title="租户管理"
         subtitle="管理系统租户生命周期、有效期限与可用菜单边界。"
         actions={
-          <Auth code="system:tenant:add">
+          <Auth code="system:tenant:create">
             <Button onClick={openCreateModal}>
               <Plus className="h-4 w-4" />
               新建租户

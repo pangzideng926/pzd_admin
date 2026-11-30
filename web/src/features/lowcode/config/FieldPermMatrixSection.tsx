@@ -171,7 +171,7 @@ export function FieldPermMatrixSection({
           </p>
         </div>
 
-        <Auth code="lowcode:page:edit">
+        <Auth code="lowcode:page:update">
           <Button
             type="button"
             size="sm"

@@ -249,9 +249,9 @@ describe('LowCodeRuntimePage', () => {
     useAuthStore.getState().clearAuth();
     useAuthStore.setState({
       permissions: [
-        'lc:purchase_order:view',
-        'lc:purchase_order:add',
-        'lc:purchase_order:edit',
+        'lc:purchase_order:select',
+        'lc:purchase_order:create',
+        'lc:purchase_order:update',
         'lc:purchase_order:delete',
       ],
       user: {
@@ -275,9 +275,9 @@ describe('LowCodeRuntimePage', () => {
         'header.secret_cost': 'Hidden',
       },
       permissions: [
-        'lc:purchase_order:view',
-        'lc:purchase_order:add',
-        'lc:purchase_order:edit',
+        'lc:purchase_order:select',
+        'lc:purchase_order:create',
+        'lc:purchase_order:update',
         'lc:purchase_order:delete',
       ],
     };
@@ -441,7 +441,7 @@ describe('LowCodeRuntimePage', () => {
       version: 1,
       config: buildMasterDetailConfig('tab'),
       fieldPermissions: {},
-      permissions: ['lc:purchase_order:view', 'lc:purchase_order:edit'],
+      permissions: ['lc:purchase_order:select', 'lc:purchase_order:update'],
     });
 
     renderRuntime('/lc/purchase_order/po-1');

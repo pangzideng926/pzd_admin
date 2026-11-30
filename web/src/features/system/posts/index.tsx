@@ -343,7 +343,7 @@ export default function PostsPage() {
         const record = row.original;
         return (
           <div className="flex flex-wrap items-center gap-1">
-            <Auth code="system:post:edit">
+            <Auth code="system:post:update">
               <Button
                 variant="ghost"
                 size="sm"
@@ -386,7 +386,7 @@ export default function PostsPage() {
         title="岗位管理"
         subtitle="维护组织内的岗位名称、编码与展示排序。"
         actions={
-          <Auth code="system:post:add">
+          <Auth code="system:post:create">
             <Button onClick={openCreateModal}>
               <Plus className="h-4 w-4" />
               新建岗位

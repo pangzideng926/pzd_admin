@@ -1144,7 +1144,7 @@ export default function LogsPage() {
               </Button>
             </Auth>
             {user?.isSuperAdmin ? (
-              <Auth code="system:log:clean">
+              <Auth code="system:log:other">
                 <Button variant="destructive" onClick={openCleanModal}>
                   <Trash2 className="h-4 w-4" />
                   清理日志

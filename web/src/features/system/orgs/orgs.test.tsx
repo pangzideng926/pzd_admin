@@ -81,7 +81,7 @@ describe('OrgsPage', () => {
 
   it('hides action buttons without permissions', async () => {
     useAuthStore.setState({
-      permissions: ['system:org:view'],
+      permissions: ['system:org:select'],
       user: {
         id: 'u1',
         tenantId: 't1',
@@ -106,9 +106,9 @@ describe('OrgsPage', () => {
     const user = userEvent.setup();
     useAuthStore.setState({
       permissions: [
-        'system:org:view',
-        'system:org:add',
-        'system:org:edit',
+        'system:org:select',
+        'system:org:create',
+        'system:org:update',
         'system:org:delete',
       ],
       user: {

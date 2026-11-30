@@ -293,12 +293,14 @@ function buildAdvancedConfig(overrides?: Partial<PageConfig>): PageConfig {
           confirmText: '确认将所选单据同步到 ERP 吗？',
           visibleWhen: { '==': [{ var: 'docStatus' }, 2] },
           multiple: false,
+          standalone: false,
         },
         {
           code: 'close_order',
           label: '关单',
           position: ['row'],
           visibleWhen: { '==': [{ var: 'docStatus' }, 2] },
+          standalone: true,
         },
       ],
     },
@@ -364,15 +366,14 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
     useAuthStore.getState().clearAuth();
     useAuthStore.setState({
       permissions: [
-        'lc:sales_order:view',
-        'lc:sales_order:add',
-        'lc:sales_order:edit',
+        'lc:sales_order:select',
+        'lc:sales_order:create',
+        'lc:sales_order:update',
         'lc:sales_order:delete',
-        'lc:sales_order:confirm',
         'lc:sales_order:audit',
+        'lc:sales_order:unaudit',
         'lc:sales_order:export',
-        'lc:sales_order:print',
-        'lc:sales_order:action:sync_erp',
+        'lc:sales_order:other',
         'lc:sales_order:action:close_order',
       ],
       user: {
@@ -396,15 +397,14 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
         'header.cost_margin': 'Hidden',
       },
       permissions: [
-        'lc:sales_order:view',
-        'lc:sales_order:add',
-        'lc:sales_order:edit',
+        'lc:sales_order:select',
+        'lc:sales_order:create',
+        'lc:sales_order:update',
         'lc:sales_order:delete',
-        'lc:sales_order:confirm',
         'lc:sales_order:audit',
+        'lc:sales_order:unaudit',
         'lc:sales_order:export',
-        'lc:sales_order:print',
-        'lc:sales_order:action:sync_erp',
+        'lc:sales_order:other',
         'lc:sales_order:action:close_order',
       ],
     };
@@ -893,7 +893,7 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
       version: 2,
       config: buildAdvancedConfig({ prints: [] }),
       fieldPermissions: {},
-      permissions: ['lc:sales_order:view', 'lc:sales_order:print'],
+      permissions: ['lc:sales_order:select', 'lc:sales_order:other'],
     };
     mocks.getMeta.mockResolvedValueOnce(noPrintsMeta);
     renderAdvancedRuntime('/lc/sales_order');
@@ -952,7 +952,7 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
         'header.margin_rate': 'Hidden',
         'details.items.cost': 'ReadOnly',
       },
-      permissions: ['lc:sales_order:view'],
+      permissions: ['lc:sales_order:select'],
     };
     mocks.getMeta.mockResolvedValueOnce(noTotalMeta);
 
@@ -1008,5 +1008,70 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
       expect(within(table).getByText('本页合计')).toBeInTheDocument();
       expect(within(table).queryByText('全部合计')).not.toBeInTheDocument();
     });
+  }, 15000);
+
+  it('enforces audit vs unaudit separation and dual other + action:* check for standalone custom actions', async () => {
+    const user = userEvent.setup();
+
+    // Case 1: Only other + unaudit (no audit, no action:close_order)
+    useAuthStore.setState({
+      permissions: [
+        'lc:sales_order:select',
+        'lc:sales_order:unaudit',
+        'lc:sales_order:other',
+      ],
+    });
+    mocks.getMeta.mockResolvedValueOnce({
+      pageId: 'page-sales-1',
+      code: 'sales_order',
+      name: '销售订单',
+      version: 2,
+      config: buildAdvancedConfig(),
+      fieldPermissions: {},
+      permissions: [
+        'lc:sales_order:select',
+        'lc:sales_order:unaudit',
+        'lc:sales_order:other',
+      ],
+    });
+
+    const firstView = renderAdvancedRuntime('/lc/sales_order');
+    expect(await screen.findByText('SO-001')).toBeInTheDocument();
+
+    const row2 = screen.getByText('SO-002').closest('tr')!;
+    // Non-standalone sync_erp is allowed via other; standalone close_order is hidden without action:close_order
+    expect(within(row2).queryByRole('button', { name: '关单' })).not.toBeInTheDocument();
+    await user.click(within(row2).getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: /业务操作/ }));
+    expect(await screen.findByRole('menuitem', { name: /同步ERP/ })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    // AuditStatusDropdownButton shows only 取消确认 / 反审核 when only unaudit is granted
+    await user.click(screen.getByRole('button', { name: /确认\/审核/ }));
+    expect(await screen.findByRole('menuitem', { name: '取消确认' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '反审核' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '确认' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '审核' })).not.toBeInTheDocument();
+    firstView.unmount();
+
+    // Case 2: Only action:close_order without other -> both sync_erp and close_order are hidden
+    useAuthStore.setState({
+      permissions: ['lc:sales_order:select', 'lc:sales_order:action:close_order'],
+    });
+    mocks.getMeta.mockResolvedValueOnce({
+      pageId: 'page-sales-1',
+      code: 'sales_order',
+      name: '销售订单',
+      version: 2,
+      config: buildAdvancedConfig(),
+      fieldPermissions: {},
+      permissions: ['lc:sales_order:select', 'lc:sales_order:action:close_order'],
+    });
+
+    renderAdvancedRuntime('/lc/sales_order');
+    expect(await screen.findByText('SO-002')).toBeInTheDocument();
+    const row2Second = screen.getByText('SO-002').closest('tr')!;
+    expect(within(row2Second).queryByRole('button', { name: '关单' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /业务操作/ })).not.toBeInTheDocument();
   }, 15000);
 });

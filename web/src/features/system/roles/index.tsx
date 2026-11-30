@@ -34,13 +34,13 @@ import { Switch } from '@/components/ui/switch';
 import { TreeView, type TreeNodeData } from '@/components/ui/tree-view';
 import {
   DataScopeType,
-  MenuType,
   type MenuTreeNode,
   type OrgTreeNode,
   type RoleDto,
   type RoleSaveRequest,
 } from '@/shared/api/types';
 import { FieldPermDrawer } from './FieldPermDrawer';
+import { RolePermissionMatrix } from './RolePermissionMatrix';
 
 interface RoleFormValues {
   name: string;
@@ -74,15 +74,6 @@ const DATA_SCOPE_MAP = Object.fromEntries(
   { value: DataScopeType; label: string; variant: BadgeProps['variant'] }
 >;
 
-const MENU_TYPE_LABELS: Record<
-  MenuType,
-  { text: string; variant: BadgeProps['variant'] }
-> = {
-  [MenuType.Directory]: { text: '目录', variant: 'indigo' },
-  [MenuType.Menu]: { text: '菜单', variant: 'info' },
-  [MenuType.Button]: { text: '按钮', variant: 'warning' },
-};
-
 async function fetchAvailableMenuTree(): Promise<MenuTreeNode[]> {
   try {
     const res = await http.get<MenuTreeNode[]>('/menus/tree', {
@@ -96,29 +87,6 @@ async function fetchAvailableMenuTree(): Promise<MenuTreeNode[]> {
   }
   const fallback = await menuApi.tree();
   return Array.isArray(fallback) ? fallback : [];
-}
-
-function toMenuTreeNodes(nodes: readonly MenuTreeNode[]): TreeNodeData[] {
-  return nodes.map((node) => {
-    const typeMeta = MENU_TYPE_LABELS[node.type] ?? {
-      text: '菜单',
-      variant: 'secondary' as const,
-    };
-    return {
-      key: node.id,
-      searchText: node.title,
-      label: (
-        <span className="inline-flex items-center gap-1.5">
-          <span>{node.title}</span>
-          <Badge variant={typeMeta.variant}>{typeMeta.text}</Badge>
-        </span>
-      ),
-      children:
-        node.children && node.children.length > 0
-          ? toMenuTreeNodes(node.children)
-          : undefined,
-    };
-  });
 }
 
 function toOrgTreeNodes(nodes: readonly OrgTreeNode[]): TreeNodeData[] {
@@ -152,96 +120,6 @@ function collectTreeKeys(nodes: readonly TreeIdNode[]): string[] {
   return keys;
 }
 
-function isNodeFullyChecked(
-  node: MenuTreeNode,
-  selectedSet: Set<string>,
-): boolean {
-  if (!selectedSet.has(node.id)) {
-    return false;
-  }
-  if (!node.children || node.children.length === 0) {
-    return true;
-  }
-  return node.children.every((child) => isNodeFullyChecked(child, selectedSet));
-}
-
-function getDisplayCheckedMenuKeys(
-  nodes: readonly MenuTreeNode[],
-  selectedIds: readonly string[],
-): string[] {
-  const selectedSet = new Set(selectedIds);
-  const result: string[] = [];
-  const walk = (items: readonly MenuTreeNode[]) => {
-    for (const item of items) {
-      if (isNodeFullyChecked(item, selectedSet)) {
-        result.push(item.id);
-      }
-      if (item.children && item.children.length > 0) {
-        walk(item.children);
-      }
-    }
-  };
-  walk(nodes);
-  return result;
-}
-
-function normalizeCascadeCheckedKeys(
-  nodes: readonly MenuTreeNode[],
-  rawKeys: readonly string[],
-): string[] {
-  const rawSet = new Set(rawKeys);
-  const normalized = new Set<string>();
-
-  const walk = (node: MenuTreeNode): boolean => {
-    if (!node.children || node.children.length === 0) {
-      const checked = rawSet.has(node.id);
-      if (checked) {
-        normalized.add(node.id);
-      }
-      return checked;
-    }
-    const childResults = node.children.map((child) => walk(child));
-    const allChildrenChecked = childResults.every(Boolean);
-    if (allChildrenChecked) {
-      normalized.add(node.id);
-    }
-    return allChildrenChecked;
-  };
-
-  for (const node of nodes) {
-    walk(node);
-  }
-  return Array.from(normalized);
-}
-
-function getHalfCheckedAncestors(
-  nodes: readonly MenuTreeNode[],
-  checkedIds: readonly string[],
-): string[] {
-  const checkedSet = new Set(checkedIds);
-  const halfChecked = new Set<string>();
-
-  const walk = (item: MenuTreeNode): boolean => {
-    let hasCheckedDescendant = checkedSet.has(item.id);
-    if (item.children && item.children.length > 0) {
-      for (const child of item.children) {
-        if (walk(child)) {
-          hasCheckedDescendant = true;
-        }
-      }
-    }
-    if (hasCheckedDescendant && !checkedSet.has(item.id)) {
-      halfChecked.add(item.id);
-    }
-    return hasCheckedDescendant;
-  };
-
-  for (const node of nodes) {
-    walk(node);
-  }
-  return Array.from(halfChecked);
-}
-
 const DEFAULT_FORM_VALUES: RoleFormValues = {
   name: '',
   code: '',
@@ -267,13 +145,8 @@ export default function RolesPage() {
   const [fieldPermOpen, setFieldPermOpen] = useState(false);
   const [fieldPermRole, setFieldPermRole] = useState<RoleDto | null>(null);
 
-  const [userMenuSelection, setUserMenuSelection] = useState<{
-    checked: string[];
-    halfChecked: string[];
-  } | null>(null);
+  const [userMenuIds, setUserMenuIds] = useState<string[] | null>(null);
   const [userOrgKeys, setUserOrgKeys] = useState<string[] | null>(null);
-  const [menuExpandAll, setMenuExpandAll] = useState(true);
-  const [menuExpandCycle, setMenuExpandCycle] = useState(0);
 
   const rolesQuery = useQuery({
     queryKey: ['roles', 'page', page, pageSize, appliedKeyword],
@@ -346,29 +219,19 @@ export default function RolesPage() {
 
   const rawMenuTree = useMemo(() => menuTreeQuery.data ?? [], [menuTreeQuery.data]);
   const rawOrgTree = useMemo(() => orgTreeQuery.data ?? [], [orgTreeQuery.data]);
-  const menuTreeNodes = useMemo(() => toMenuTreeNodes(rawMenuTree), [rawMenuTree]);
   const orgTreeNodes = useMemo(() => toOrgTreeNodes(rawOrgTree), [rawOrgTree]);
-  const allMenuKeys = useMemo(() => collectTreeKeys(rawMenuTree), [rawMenuTree]);
   const allOrgKeys = useMemo(() => collectTreeKeys(rawOrgTree), [rawOrgTree]);
 
-  const effectiveMenuSelection = useMemo(() => {
-    if (userMenuSelection) {
-      return userMenuSelection;
+  const effectiveMenuIds = useMemo(() => {
+    if (userMenuIds) {
+      return userMenuIds;
     }
     if (!editingRole) {
-      return { checked: [], halfChecked: [] };
+      return [];
     }
     const source = roleDetailQuery.data ?? editingRole;
-    const rawMenuIds = source.menuIds ?? [];
-    if (rawMenuTree.length > 0) {
-      const displayChecked = getDisplayCheckedMenuKeys(rawMenuTree, rawMenuIds);
-      return {
-        checked: displayChecked,
-        halfChecked: getHalfCheckedAncestors(rawMenuTree, displayChecked),
-      };
-    }
-    return { checked: rawMenuIds, halfChecked: [] };
-  }, [userMenuSelection, editingRole, roleDetailQuery.data, rawMenuTree]);
+    return source.menuIds ?? [];
+  }, [userMenuIds, editingRole, roleDetailQuery.data]);
 
   const effectiveOrgKeys = useMemo(() => {
     if (userOrgKeys) {
@@ -406,10 +269,8 @@ export default function RolesPage() {
 
   const openCreateDrawer = () => {
     setEditingRole(null);
-    setUserMenuSelection(null);
+    setUserMenuIds(null);
     setUserOrgKeys(null);
-    setMenuExpandAll(true);
-    setMenuExpandCycle((c) => c + 1);
     setFormErrors({});
     setFormOverrides(null);
     setDrawerOpen(true);
@@ -417,10 +278,8 @@ export default function RolesPage() {
 
   const openEditDrawer = (record: RoleDto) => {
     setEditingRole(record);
-    setUserMenuSelection(null);
+    setUserMenuIds(null);
     setUserOrgKeys(null);
-    setMenuExpandAll(true);
-    setMenuExpandCycle((c) => c + 1);
     setFormErrors({});
     setFormOverrides(null);
     setDrawerOpen(true);
@@ -469,12 +328,7 @@ export default function RolesPage() {
       return;
     }
 
-    const menuIds = Array.from(
-      new Set([
-        ...effectiveMenuSelection.checked,
-        ...effectiveMenuSelection.halfChecked,
-      ]),
-    );
+    const menuIds = Array.from(new Set(effectiveMenuIds));
     const payload: RoleSaveRequest = {
       name: formValues.name.trim(),
       code: formValues.code.trim(),
@@ -559,7 +413,7 @@ export default function RolesPage() {
         const record = row.original;
         return (
           <div className="flex flex-wrap items-center gap-1">
-            <Auth code="system:role:edit">
+            <Auth code="system:role:update">
               <Button
                 variant="ghost"
                 size="sm"
@@ -570,7 +424,7 @@ export default function RolesPage() {
                 编辑
               </Button>
             </Auth>
-            <Auth code="system:role:edit">
+            <Auth code="system:role:update">
               <Button
                 variant="ghost"
                 size="sm"
@@ -604,7 +458,7 @@ export default function RolesPage() {
         title="角色管理"
         subtitle="管理系统角色、数据权限范围与菜单/字段权限分配"
         actions={
-          <Auth code="system:role:add">
+          <Auth code="system:role:create">
             <Button onClick={openCreateDrawer}>
               <Plus className="h-4 w-4" />
               新增角色
@@ -658,7 +512,7 @@ export default function RolesPage() {
       />
 
       <Sheet open={drawerOpen} onOpenChange={(next) => !next && closeDrawer()}>
-        <SheetContent className="flex w-full flex-col gap-0 p-0 sm:max-w-xl">
+        <SheetContent className="flex w-full flex-col gap-0 p-0 sm:max-w-5xl">
           <SheetHeader className="border-b border-border px-6 py-4">
             <SheetTitle className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-primary" />
@@ -810,78 +664,14 @@ export default function RolesPage() {
               ) : null}
 
               <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Label>菜单与按钮权限</Label>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 px-2 text-xs text-primary"
-                      onClick={() =>
-                        setUserMenuSelection({
-                          checked: allMenuKeys,
-                          halfChecked: [],
-                        })
-                      }
-                    >
-                      全选
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 px-2 text-xs text-primary"
-                      onClick={() =>
-                        setUserMenuSelection({ checked: [], halfChecked: [] })
-                      }
-                    >
-                      清空
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 px-2 text-xs text-primary"
-                      onClick={() => {
-                        setMenuExpandAll((prev) => !prev);
-                        setMenuExpandCycle((c) => c + 1);
-                      }}
-                    >
-                      {menuExpandAll ? '折叠' : '展开'}
-                    </Button>
-                  </div>
-                </div>
-                <div className="max-h-80 overflow-y-auto rounded-lg border border-border bg-background p-2.5">
-                  {menuTreeQuery.isLoading ? (
-                    <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>正在加载菜单树...</span>
-                    </div>
-                  ) : (
-                    <TreeView
-                      key={`${editingRole?.id ?? 'new'}-${menuExpandCycle}`}
-                      checkable
-                      defaultExpandAll={menuExpandAll}
-                      nodes={menuTreeNodes}
-                      checkedKeys={effectiveMenuSelection.checked}
-                      emptyText="暂无可分配菜单"
-                      onCheckedChange={(rawKeys) => {
-                        const checked = normalizeCascadeCheckedKeys(
-                          rawMenuTree,
-                          rawKeys,
-                        );
-                        setUserMenuSelection({
-                          checked,
-                          halfChecked: getHalfCheckedAncestors(
-                            rawMenuTree,
-                            checked,
-                          ),
-                        });
-                      }}
-                    />
-                  )}
-                </div>
+                <Label>菜单与动作权限</Label>
+                <RolePermissionMatrix
+                  key={editingRole?.id ?? 'new'}
+                  menuTree={rawMenuTree}
+                  value={effectiveMenuIds}
+                  loading={menuTreeQuery.isLoading}
+                  onChange={(nextIds) => setUserMenuIds(nextIds)}
+                />
               </div>
             </div>
 
