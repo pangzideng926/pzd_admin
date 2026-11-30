@@ -20,7 +20,11 @@ using Admin.Server.Features.System.SerialRules.Entities;
 using Admin.Server.Features.System.Tasks.Entities;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Features.Warehouse.OtherScrap.Entities;
 using Admin.Server.Features.Warehouse.Purchase.Entities;
+using Admin.Server.Features.Warehouse.Sales.Entities;
+using Admin.Server.Features.Warehouse.Stocktake.Entities;
+using Admin.Server.Features.Warehouse.Transfer.Entities;
 using SqlSugar;
 
 namespace Admin.Server.Persistence;
@@ -106,5 +110,9 @@ public static class DatabaseInitializer
         BarcodeSchemaMigrator.InitializeTables(db);
         InventorySchemaMigrator.InitializeTables(db);
         PurchaseSchemaMigrator.InitializeTables(db);
+        SalesSchemaMigrator.InitializeTables(db);
+        OtherScrapSchemaMigrator.InitializeTables(db);
+        TransferSchemaMigrator.InitializeTables(db);
+        StocktakeSchemaMigrator.InitializeTables(db);
     }
 }

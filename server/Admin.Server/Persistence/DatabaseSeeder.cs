@@ -15,7 +15,11 @@ using Admin.Server.Features.System.SerialRules;
 using Admin.Server.Features.System.Tenants;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Features.Warehouse.OtherScrap;
 using Admin.Server.Features.Warehouse.Purchase;
+using Admin.Server.Features.Warehouse.Sales;
+using Admin.Server.Features.Warehouse.Stocktake;
+using Admin.Server.Features.Warehouse.Transfer;
 using SqlSugar;
 
 namespace Admin.Server.Persistence;
@@ -75,6 +79,10 @@ public static class DatabaseSeeder
             await BarcodeSeeder.SeedAsync(db, cancellationToken);
             await InventorySeeder.SeedAsync(db, cancellationToken);
             await PurchaseSeeder.SeedAsync(db, cancellationToken);
+            await SalesSeeder.SeedAsync(db, cancellationToken);
+            await OtherScrapSeeder.SeedAsync(db, cancellationToken);
+            await TransferSeeder.SeedAsync(db, cancellationToken);
+            await StocktakeSeeder.SeedAsync(db, cancellationToken);
         }
     }
 
