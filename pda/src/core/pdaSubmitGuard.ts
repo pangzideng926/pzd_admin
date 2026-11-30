@@ -1,0 +1,328 @@
+import { useCallback, useState } from 'react';
+import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import { ApiClientError } from '@shared/api/client';
+import { pdaApi } from './pdaHttp';
+import type { PdaRequestStatusDto } from './pdaTypes';
+
+export type PdaSubmitPhase =
+  | 'idle'
+  | 'submitting'
+  | 'pending_confirm'
+  | 'success'
+  | 'error';
+
+export interface PdaPendingRecord {
+  idempotencyKey: string;
+  actionLabel: string;
+  createdAt: string;
+  notFoundConfirmed: boolean;
+  lastCheckedMessage?: string | null;
+}
+
+interface PdaPendingStoreState {
+  pending: PdaPendingRecord | null;
+  lastConfirmedResult: unknown | null;
+  querying: boolean;
+  setPending: (record: PdaPendingRecord) => void;
+  markNotFound: (message: string) => void;
+  markConfirmedSuccess: (result: unknown) => void;
+  setQuerying: (querying: boolean) => void;
+  clearPending: () => void;
+}
+
+export const usePdaPendingSubmitStore = create<PdaPendingStoreState>()(
+  persist(
+    (set) => ({
+      pending: null,
+      lastConfirmedResult: null,
+      querying: false,
+
+      setPending: (record) =>
+        set({
+          pending: record,
+          lastConfirmedResult: null,
+        }),
+
+      markNotFound: (message) =>
+        set((state) => ({
+          pending: state.pending
+            ? {
+                ...state.pending,
+                notFoundConfirmed: true,
+                lastCheckedMessage: message,
+              }
+            : null,
+        })),
+
+      markConfirmedSuccess: (result) =>
+        set({
+          pending: null,
+          lastConfirmedResult: result,
+        }),
+
+      setQuerying: (querying) => set({ querying }),
+
+      clearPending: () =>
+        set({
+          pending: null,
+          lastConfirmedResult: null,
+          querying: false,
+        }),
+    }),
+    {
+      name: 'pzd-pda-pending-submit',
+      storage: createJSONStorage(() => localStorage),
+      partialize: (state) => ({
+        pending: state.pending,
+      }),
+    },
+  ),
+);
+
+export function createIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+/**
+ * 判断错误是否为网络超时或无 HTTP 响应（如 ECONNABORTED / ERR_NETWORK / 无 status）。
+ * 只有这类未知结果错误才会进入 `pending_confirm`，绝不自动重发。
+ */
+export function isTimeoutOrNetworkError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+
+  const record = error as {
+    code?: unknown;
+    httpStatus?: unknown;
+    message?: unknown;
+    response?: unknown;
+    raw?: { code?: unknown; message?: unknown } | unknown;
+  };
+
+  const rawCode =
+    record.raw && typeof record.raw === 'object'
+      ? (record.raw as { code?: unknown }).code
+      : undefined;
+
+  if (
+    record.code === 'ECONNABORTED' ||
+    record.code === 'ERR_NETWORK' ||
+    rawCode === 'ECONNABORTED' ||
+    rawCode === 'ERR_NETWORK'
+  ) {
+    return true;
+  }
+
+  if (error instanceof ApiClientError && error.httpStatus === undefined) {
+    return true;
+  }
+
+  if (record.code === -1 && record.httpStatus === undefined && !record.response) {
+    return true;
+  }
+
+  const msg = typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  return (
+    record.httpStatus === undefined &&
+    (msg.includes('timeout') || msg.includes('network error') || msg.includes('超时'))
+  );
+}
+
+function extractErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message.trim()) {
+    return error.message;
+  }
+  if (typeof error === 'string' && error.trim()) {
+    return error;
+  }
+  return '作业提交失败，请检查数据后重试';
+}
+
+export interface UsePdaSubmitOptions {
+  actionLabel?: string;
+}
+
+export interface SubmitOutcome<T> {
+  ok: boolean;
+  data?: T;
+  pendingConfirm?: boolean;
+  error?: string;
+}
+
+export function usePdaSubmit<T = unknown>(options?: UsePdaSubmitOptions) {
+  const [status, setStatus] = useState<PdaSubmitPhase>(() =>
+    usePdaPendingSubmitStore.getState().pending ? 'pending_confirm' : 'idle',
+  );
+  const [idempotencyKey, setIdempotencyKey] = useState<string | null>(
+    () => usePdaPendingSubmitStore.getState().pending?.idempotencyKey ?? null,
+  );
+  const [result, setResult] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [queryMessage, setQueryMessage] = useState<string | null>(null);
+  const [notFoundConfirmed, setNotFoundConfirmed] = useState<boolean>(
+    () => usePdaPendingSubmitStore.getState().pending?.notFoundConfirmed ?? false,
+  );
+  const [confirmedFromQuery, setConfirmedFromQuery] = useState(false);
+
+  const globalPending = usePdaPendingSubmitStore((s) => s.pending);
+  const setGlobalPending = usePdaPendingSubmitStore((s) => s.setPending);
+  const markGlobalNotFound = usePdaPendingSubmitStore((s) => s.markNotFound);
+  const markGlobalSuccess = usePdaPendingSubmitStore((s) => s.markConfirmedSuccess);
+  const clearGlobalPending = usePdaPendingSubmitStore((s) => s.clearPending);
+  const setGlobalQuerying = usePdaPendingSubmitStore((s) => s.setQuerying);
+
+  const effectiveStatus: PdaSubmitPhase =
+    globalPending && status !== 'submitting' ? 'pending_confirm' : status;
+  const effectiveKey = globalPending?.idempotencyKey ?? idempotencyKey;
+  const effectiveNotFound = globalPending?.notFoundConfirmed ?? notFoundConfirmed;
+  const isLocked = effectiveStatus === 'submitting' || effectiveStatus === 'pending_confirm';
+
+  const submit = useCallback(
+    async (submitFn: (key: string) => Promise<T>, label?: string): Promise<SubmitOutcome<T>> => {
+      if (usePdaPendingSubmitStore.getState().pending || status === 'pending_confirm') {
+        const msg = '存在待确认的超时提交，已锁定提交按钮，请先查询提交结果';
+        setError(msg);
+        setStatus('pending_confirm');
+        return { ok: false, pendingConfirm: true, error: msg };
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const offlineMsg = '当前处于离线状态，不能提交作业';
+        setStatus('error');
+        setError(offlineMsg);
+        return { ok: false, error: offlineMsg };
+      }
+
+      const key = createIdempotencyKey();
+      setIdempotencyKey(key);
+      setStatus('submitting');
+      setError(null);
+      setQueryMessage(null);
+      setNotFoundConfirmed(false);
+      setConfirmedFromQuery(false);
+
+      try {
+        const res = await submitFn(key);
+        setResult(res);
+        setStatus('success');
+        return { ok: true, data: res };
+      } catch (err) {
+        if (isTimeoutOrNetworkError(err)) {
+          const pendingRecord: PdaPendingRecord = {
+            idempotencyKey: key,
+            actionLabel: label ?? options?.actionLabel ?? 'PDA 作业提交',
+            createdAt: new Date().toISOString(),
+            notFoundConfirmed: false,
+          };
+          setGlobalPending(pendingRecord);
+          setStatus('pending_confirm');
+          setError('请求超时或网络中断，作业状态待确认，已锁定提交（绝不自动重发）');
+          return { ok: false, pendingConfirm: true, error: '待确认' };
+        }
+
+        const msg = extractErrorMessage(err);
+        setStatus('error');
+        setError(msg);
+        return { ok: false, error: msg };
+      }
+    },
+    [options?.actionLabel, setGlobalPending, status],
+  );
+
+  const queryResult = useCallback(async (): Promise<PdaRequestStatusDto<T> | null> => {
+    const key = usePdaPendingSubmitStore.getState().pending?.idempotencyKey ?? idempotencyKey;
+    if (!key) {
+      return null;
+    }
+
+    setGlobalQuerying(true);
+    setError(null);
+    try {
+      const res = await pdaApi.getRequestStatus<T>(key);
+      if (res.found) {
+        const resolvedResult = (res.result ?? null) as T;
+        setResult(resolvedResult);
+        setStatus('success');
+        setConfirmedFromQuery(true);
+        setNotFoundConfirmed(false);
+        setQueryMessage('服务端已成功处理该笔作业，已呈现首次提交结果');
+        markGlobalSuccess(resolvedResult);
+      } else {
+        const notFoundMsg = '服务端未收到该笔提交记录';
+        setStatus('pending_confirm');
+        setNotFoundConfirmed(true);
+        setQueryMessage(notFoundMsg);
+        markGlobalNotFound(notFoundMsg);
+      }
+      return res;
+    } catch (err) {
+      setError(extractErrorMessage(err));
+      return null;
+    } finally {
+      setGlobalQuerying(false);
+    }
+  }, [idempotencyKey, markGlobalNotFound, markGlobalSuccess, setGlobalQuerying]);
+
+  const confirmReset = useCallback(() => {
+    clearGlobalPending();
+    setStatus('idle');
+    setIdempotencyKey(null);
+    setError(null);
+    setQueryMessage(null);
+    setNotFoundConfirmed(false);
+    setConfirmedFromQuery(false);
+  }, [clearGlobalPending]);
+
+  const clearFeedback = useCallback(() => {
+    if (effectiveStatus === 'pending_confirm') {
+      return;
+    }
+    setStatus('idle');
+    setError(null);
+    setQueryMessage(null);
+  }, [effectiveStatus]);
+
+  return {
+    status: effectiveStatus,
+    idempotencyKey: effectiveKey,
+    result,
+    error,
+    queryMessage,
+    notFoundConfirmed: effectiveNotFound,
+    confirmedFromQuery,
+    isLocked,
+    submit,
+    queryResult,
+    confirmReset,
+    clearFeedback,
+  };
+}
+
+export async function queryGlobalPendingSubmit(): Promise<PdaRequestStatusDto<unknown> | null> {
+  const store = usePdaPendingSubmitStore.getState();
+  const pending = store.pending;
+  if (!pending) {
+    return null;
+  }
+  store.setQuerying(true);
+  try {
+    const res = await pdaApi.getRequestStatus(pending.idempotencyKey);
+    if (res.found) {
+      store.markConfirmedSuccess(res.result ?? null);
+    } else {
+      store.markNotFound('服务端未收到该笔提交记录');
+    }
+    return res;
+  } finally {
+    usePdaPendingSubmitStore.getState().setQuerying(false);
+  }
+}

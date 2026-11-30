@@ -1,0 +1,8 @@
+node_modules
+dist
+.vite_tmp
+android
+ios
+coverage
+*.local
+.DS_Store

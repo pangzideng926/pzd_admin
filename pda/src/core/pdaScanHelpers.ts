@@ -1,0 +1,217 @@
+import type {
+  BcBarcodeDto,
+  PdaDocBarcodeDto,
+  PdaDocLineDto,
+  PdaDocumentSubmitLineInput,
+  PdaScanCheckResultDto,
+} from './pdaTypes';
+
+export interface ScannedEntry {
+  key: string;
+  barcodeId?: number | null;
+  barcodeCode: string;
+  containerId?: number | null;
+  containerCode?: string | null;
+  materialId: number;
+  materialCode?: string | null;
+  materialName?: string | null;
+  lotNo?: string | null;
+  qty: number;
+  warehouseId?: number | null;
+  locationId?: number | null;
+  lineId?: number | null;
+  sourceLineId?: number | null;
+}
+
+export interface ScanMergeResult {
+  ok: boolean;
+  error?: string;
+  addedCount: number;
+  entries: ScannedEntry[];
+}
+
+function barcodeToEntry(
+  bc: BcBarcodeDto,
+  containerCode?: string | null,
+  containerId?: number | null,
+  matchedLineId?: number | null,
+): ScannedEntry {
+  return {
+    key: `${bc.code}::${containerCode ?? ''}`,
+    barcodeId: bc.id,
+    barcodeCode: bc.code,
+    containerId: containerId ?? bc.containerId ?? null,
+    containerCode: containerCode ?? bc.containerCode ?? null,
+    materialId: bc.materialId ?? 0,
+    materialCode: bc.materialCode ?? null,
+    materialName: bc.materialName ?? null,
+    lotNo: bc.lotNo ?? null,
+    qty: bc.qty,
+    warehouseId: bc.warehouseId ?? null,
+    locationId: bc.locationId ?? null,
+    lineId: matchedLineId ?? null,
+    sourceLineId: matchedLineId ?? null,
+  };
+}
+
+/**
+ * 将 `/api/v1/pda/scan` 返回结果安全合入已扫列表；
+ * 任一校验失败（valid=false、重复容器、重复条码、物料不在来源行）均直接返回错误，绝不加入列表。
+ */
+export function mergeScanResultIntoEntries(
+  current: ScannedEntry[],
+  scanRes: PdaScanCheckResultDto,
+  expectedLines?: PdaDocLineDto[],
+): ScanMergeResult {
+  if (!scanRes.matched || !scanRes.valid) {
+    return {
+      ok: false,
+      error: scanRes.reason || '扫码校验未通过，请核对条码或物料',
+      addedCount: 0,
+      entries: current,
+    };
+  }
+
+  const incoming: ScannedEntry[] = [];
+
+  if (scanRes.kind === 'container' && scanRes.container) {
+    const cCode = scanRes.container.code;
+    if (current.some((item) => item.containerCode && item.containerCode === cCode)) {
+      return {
+        ok: false,
+        error: `容器码「${cCode}」在同一张单据中只能扫入一次`,
+        addedCount: 0,
+        entries: current,
+      };
+    }
+    const expanded = scanRes.expandedBarcodes ?? [];
+    if (expanded.length === 0) {
+      return {
+        ok: false,
+        error: `容器「${cCode}」内没有可用条码`,
+        addedCount: 0,
+        entries: current,
+      };
+    }
+    for (const bc of expanded) {
+      const matchedLine = expectedLines?.find((l) => l.materialId === bc.materialId);
+      if (expectedLines && expectedLines.length > 0 && !matchedLine) {
+        return {
+          ok: false,
+          error: `容器内物料 ${bc.materialCode ?? bc.materialId}（${bc.materialName ?? ''}）与当前单据不符`,
+          addedCount: 0,
+          entries: current,
+        };
+      }
+      if (current.some((e) => e.barcodeCode === bc.code)) {
+        return {
+          ok: false,
+          error: `条码「${bc.code}」已在本单据扫描列表内`,
+          addedCount: 0,
+          entries: current,
+        };
+      }
+      incoming.push(
+        barcodeToEntry(bc, cCode, scanRes.container.id, matchedLine?.id ?? null),
+      );
+    }
+  } else if (scanRes.barcode) {
+    const bc = scanRes.barcode;
+    if (current.some((e) => e.barcodeCode === bc.code)) {
+      return {
+        ok: false,
+        error: `条码「${bc.code}」已在本单据扫描列表内`,
+        addedCount: 0,
+        entries: current,
+      };
+    }
+    const matchedLine = expectedLines?.find((l) => l.materialId === bc.materialId);
+    if (expectedLines && expectedLines.length > 0 && !matchedLine) {
+      return {
+        ok: false,
+        error: `扫到的物料是 ${bc.materialCode ?? bc.materialId}（${bc.materialName ?? ''}），与订单物料不符`,
+        addedCount: 0,
+        entries: current,
+      };
+    }
+    incoming.push(barcodeToEntry(bc, bc.containerCode, bc.containerId, matchedLine?.id ?? null));
+  } else {
+    return {
+      ok: false,
+      error: scanRes.reason || `扫码类型「${scanRes.kind}」不支持加入作业明细`,
+      addedCount: 0,
+      entries: current,
+    };
+  }
+
+  return {
+    ok: true,
+    addedCount: incoming.length,
+    entries: [...current, ...incoming],
+  };
+}
+
+export function getScannedContainers(entries: readonly ScannedEntry[]): string[] {
+  const set = new Set<string>();
+  for (const e of entries) {
+    if (e.containerCode) {
+      set.add(e.containerCode);
+    }
+  }
+  return Array.from(set);
+}
+
+export function buildSubmitPayloadFromEntries(
+  entries: readonly ScannedEntry[],
+  opts: {
+    warehouseId?: number | null;
+    locationId?: number | null;
+    toWarehouseId?: number | null;
+    toLocationId?: number | null;
+    sourcePage?: string;
+    sourceId?: number;
+  },
+): { lines: PdaDocumentSubmitLineInput[]; barcodes: PdaDocBarcodeDto[] } {
+  const groupMap = new Map<string, PdaDocumentSubmitLineInput>();
+
+  for (const item of entries) {
+    const key = `${item.materialId}::${item.lotNo ?? ''}::${item.sourceLineId ?? ''}`;
+    const existing = groupMap.get(key);
+    if (existing) {
+      existing.qty += item.qty;
+    } else {
+      groupMap.set(key, {
+        materialId: item.materialId,
+        qty: item.qty,
+        lotNo: item.lotNo ?? undefined,
+        warehouseId: opts.warehouseId ?? item.warehouseId ?? undefined,
+        locationId: opts.locationId ?? item.locationId ?? undefined,
+        toWarehouseId: opts.toWarehouseId ?? undefined,
+        toLocationId: opts.toLocationId ?? undefined,
+        sourcePage: opts.sourcePage,
+        sourceId: opts.sourceId,
+        sourceLineId: item.sourceLineId ?? undefined,
+      });
+    }
+  }
+
+  const barcodes: PdaDocBarcodeDto[] = entries.map((item) => ({
+    lineId: item.lineId ?? undefined,
+    barcodeId: item.barcodeId ?? undefined,
+    barcodeCode: item.barcodeCode,
+    containerId: item.containerId ?? undefined,
+    containerCode: item.containerCode ?? undefined,
+    materialId: item.materialId,
+    materialCode: item.materialCode ?? undefined,
+    materialName: item.materialName ?? undefined,
+    lotNo: item.lotNo ?? undefined,
+    qty: item.qty,
+    warehouseId: opts.warehouseId ?? item.warehouseId ?? undefined,
+    locationId: opts.locationId ?? item.locationId ?? undefined,
+  }));
+
+  return {
+    lines: Array.from(groupMap.values()),
+    barcodes,
+  };
+}

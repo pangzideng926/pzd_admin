@@ -1,0 +1,249 @@
+import { useState } from 'react';
+import { PdaScanBar } from '@/components/PdaScanBar';
+import { PdaShell } from '@/components/PdaShell';
+import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
+import { pdaApi } from '@/core/pdaHttp';
+import { usePdaScanner } from '@/core/pdaScanner';
+import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import type { ContainerDetailDto } from '@/core/pdaTypes';
+
+type ContainerTab = 'pack' | 'unpack' | 'transfer';
+
+export default function ContainerWorkPage() {
+  const [tab, setTab] = useState<ContainerTab>('pack');
+  const [containerCode, setContainerCode] = useState('');
+  const [containerDetail, setContainerDetail] = useState<ContainerDetailDto | null>(null);
+  const [toContainerCode, setToContainerCode] = useState('');
+  const [targetCodes, setTargetCodes] = useState<string[]>([]);
+  const [allFlag, setAllFlag] = useState(false);
+
+  const submitState = usePdaSubmit({ actionLabel: '容器作业提交' });
+
+  const loadContainer = async (code: string) => {
+    try {
+      const detail = await pdaApi.getContainerDetail(code);
+      setContainerDetail(detail);
+      setContainerCode(detail.container.code);
+      scanner.setSuccessFeedback(
+        `已锁定容器 ${detail.container.code}`,
+        `当前条码数：${detail.container.totalBarcodeCount}，总数量：${detail.container.totalQty}`,
+      );
+    } catch (err) {
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '查询容器失败');
+    }
+  };
+
+  const scanner = usePdaScanner({
+    onScan: async (value) => {
+      if (!containerCode) {
+        await loadContainer(value);
+        return;
+      }
+
+      if (tab === 'transfer' && !toContainerCode && value !== containerCode) {
+        setToContainerCode(value);
+        scanner.setSuccessFeedback(`已设定目标容器 ${value}`);
+        return;
+      }
+
+      if (targetCodes.includes(value)) {
+        scanner.setErrorFeedback(`编码「${value}」已在待操作列表中`);
+        return;
+      }
+      setTargetCodes((prev) => [...prev, value]);
+      scanner.setSuccessFeedback(`已加入对象 ${value}`);
+    },
+  });
+
+  const handleSubmit = () => {
+    if (!containerCode.trim()) {
+      scanner.setErrorFeedback('请先扫描源容器码');
+      return;
+    }
+
+    if (tab === 'pack') {
+      if (targetCodes.length === 0) {
+        scanner.setErrorFeedback('请扫描要装入的条码或子容器');
+        return;
+      }
+      void submitState.submit(async (key) => {
+        const res = await pdaApi.packContainer(
+          containerCode.trim(),
+          { targetCodes },
+          key,
+        );
+        setTargetCodes([]);
+        await loadContainer(containerCode.trim());
+        return res;
+      }, `容器装箱 (${containerCode})`);
+      return;
+    }
+
+    if (tab === 'unpack') {
+      if (!allFlag && targetCodes.length === 0) {
+        scanner.setErrorFeedback('请选择或扫描待拆出明细，或勾选整箱拆出');
+        return;
+      }
+      void submitState.submit(async (key) => {
+        const res = await pdaApi.unpackContainer(
+          containerCode.trim(),
+          { targetCodes: allFlag ? undefined : targetCodes, unpackAll: allFlag },
+          key,
+        );
+        setTargetCodes([]);
+        await loadContainer(containerCode.trim());
+        return res;
+      }, `容器拆箱 (${containerCode})`);
+      return;
+    }
+
+    if (!toContainerCode.trim()) {
+      scanner.setErrorFeedback('请扫描或输入目标容器码');
+      return;
+    }
+    if (!allFlag && targetCodes.length === 0) {
+      scanner.setErrorFeedback('请扫描待转移明细，或勾选整箱转移');
+      return;
+    }
+    void submitState.submit(async (key) => {
+      const res = await pdaApi.transferContainer(
+        containerCode.trim(),
+        {
+          toContainerCode: toContainerCode.trim(),
+          targetCodes: allFlag ? undefined : targetCodes,
+          transferAll: allFlag,
+        },
+        key,
+      );
+      setTargetCodes([]);
+      await loadContainer(containerCode.trim());
+      return res;
+    }, `容器转箱 (${containerCode} → ${toContainerCode})`);
+  };
+
+  return (
+    <PdaShell title="容器装拆转箱">
+      <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
+        {(
+          [
+            ['pack', '容器装箱'],
+            ['unpack', '容器拆箱'],
+            ['transfer', '容器转箱'],
+          ] as const
+        ).map(([t, label]) => (
+          <button
+            key={t}
+            type="button"
+            onClick={() => {
+              setTab(t);
+              setTargetCodes([]);
+              setAllFlag(false);
+            }}
+            className={`h-10 rounded-lg text-xs font-bold ${
+              tab === t ? 'bg-cyan-700 text-white' : 'bg-slate-100 text-slate-700'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <PdaScanBar
+        value={scanner.inputValue}
+        onChange={scanner.setInputValue}
+        onKeyDown={scanner.handleInputKeyDown}
+        onScanClick={scanner.submitManual}
+        inputRef={scanner.inputRef}
+        scanning={scanner.scanning}
+        feedback={scanner.feedback}
+        placeholder={
+          !containerCode
+            ? '先扫描源容器码'
+            : tab === 'transfer' && !toContainerCode
+              ? '扫描目标容器码，或直接扫待转条码'
+              : '扫描条码或子容器码'
+        }
+      />
+
+      <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={containerCode}
+            onChange={(e) => setContainerCode(e.target.value)}
+            placeholder="源容器码"
+            className="h-10 flex-1 rounded-lg border border-slate-300 px-2.5 font-mono text-sm"
+          />
+          <button
+            type="button"
+            onClick={() => containerCode.trim() && void loadContainer(containerCode.trim())}
+            className="h-10 rounded-lg bg-slate-800 px-3 font-bold text-white"
+          >
+            加载
+          </button>
+        </div>
+
+        {tab === 'transfer' ? (
+          <input
+            type="text"
+            value={toContainerCode}
+            onChange={(e) => setToContainerCode(e.target.value)}
+            placeholder="目标容器码（转入容器）"
+            className="h-10 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-sm"
+          />
+        ) : null}
+
+        {tab !== 'pack' ? (
+          <label className="flex items-center gap-2 font-semibold text-slate-700">
+            <input
+              type="checkbox"
+              checked={allFlag}
+              onChange={(e) => setAllFlag(e.target.checked)}
+              className="h-4 w-4"
+            />
+            {tab === 'unpack' ? '整箱全部拆出 (unpackAll)' : '整箱全部转移 (transferAll)'}
+          </label>
+        ) : null}
+
+        {containerDetail ? (
+          <div className="rounded-lg bg-slate-50 p-2 text-[11px] text-slate-700">
+            <div className="font-bold">
+              容器：{containerDetail.container.code}（{containerDetail.container.status}）
+            </div>
+            <div>
+              直接内容物：{containerDetail.items.length} · 展开总条码：{containerDetail.expandedBarcodes.length}
+            </div>
+          </div>
+        ) : null}
+
+        {targetCodes.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {targetCodes.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setTargetCodes((prev) => prev.filter((x) => x !== c))}
+                className="rounded-md bg-cyan-100 px-2 py-1 font-mono text-xs font-semibold text-cyan-900"
+              >
+                {c} ×
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      <PdaSubmitFooter
+        label={tab === 'pack' ? '确认装箱' : tab === 'unpack' ? '确认拆箱' : '确认转箱'}
+        status={submitState.status}
+        isLocked={submitState.isLocked}
+        error={submitState.error}
+        queryMessage={submitState.queryMessage}
+        notFoundConfirmed={submitState.notFoundConfirmed}
+        confirmedFromQuery={submitState.confirmedFromQuery}
+        onSubmit={handleSubmit}
+        onQueryResult={() => void submitState.queryResult()}
+        onConfirmReset={submitState.confirmReset}
+      />
+    </PdaShell>
+  );
+}

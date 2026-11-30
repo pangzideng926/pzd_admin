@@ -1,0 +1,295 @@
+import { ApiClientError, createHttpClient } from '@shared/api/client';
+import { createAuthApi } from '@shared/api/endpoints';
+import type { LoginRequest, MeResponse, TokenPair } from '@shared/api/types';
+import { usePdaAuthStore } from './pdaAuthStore';
+import type {
+  BarcodeDetailDto,
+  ContainerDetailDto,
+  InvBalanceDto,
+  LookupLocationDto,
+  LookupMaterialDto,
+  LookupWarehouseDto,
+  PagedResponse,
+  PdaBootstrapDto,
+  PdaCommandResponseDto,
+  PdaDocumentActionRequest,
+  PdaDocumentDetailDto,
+  PdaDocumentSubmitRequest,
+  PdaRequestStatusDto,
+  PdaScanCheckResultDto,
+  PdaScanRequest,
+  PdaStocktakeCountRequest,
+  PdaTodoDocDto,
+} from './pdaTypes';
+
+let navigateToLogin: (() => void) | null = null;
+
+export function registerPdaHttpHandlers(handlers: { onLoginRedirect?: () => void }) {
+  if (handlers.onLoginRedirect) {
+    navigateToLogin = handlers.onLoginRedirect;
+  }
+}
+
+export const pdaHttpClient = createHttpClient({
+  baseURL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
+  timeout: 15000,
+  getAccessToken: () => usePdaAuthStore.getState().accessToken,
+  getRefreshToken: () => usePdaAuthStore.getState().refreshToken,
+  getTenantId: () => usePdaAuthStore.getState().activeTenantId,
+  onTokensRefreshed: (tokens) => {
+    usePdaAuthStore.getState().setTokens(tokens);
+  },
+  onAuthFailed: () => {
+    usePdaAuthStore.getState().clearAuth();
+    if (navigateToLogin) {
+      navigateToLogin();
+      return;
+    }
+    if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+      window.location.replace('/login');
+    }
+  },
+});
+
+const baseAuthApi = createAuthApi(pdaHttpClient);
+
+function requireIdempotencyHeaders(idempotencyKey: string): Record<string, string> {
+  const key = idempotencyKey?.trim();
+  if (!key) {
+    throw new ApiClientError('PDA 提交必须携带 Idempotency-Key 请求头', 400, 400);
+  }
+  return { 'Idempotency-Key': key };
+}
+
+export const pdaApi = {
+  login(data: Omit<LoginRequest, 'client'>): Promise<TokenPair> {
+    return baseAuthApi.login({
+      ...data,
+      tenantCode: data.tenantCode.trim() || 'default',
+      client: 'app',
+    });
+  },
+
+  me(): Promise<MeResponse> {
+    return baseAuthApi.me();
+  },
+
+  logout(refreshToken?: string | null): Promise<void> {
+    return baseAuthApi.logout(refreshToken);
+  },
+
+  bootstrap(): Promise<PdaBootstrapDto> {
+    return pdaHttpClient.get<PdaBootstrapDto>('/pda/bootstrap');
+  },
+
+  getRequestStatus<T = unknown>(idempotencyKey: string): Promise<PdaRequestStatusDto<T>> {
+    return pdaHttpClient.get<PdaRequestStatusDto<T>>(
+      `/pda/requests/${encodeURIComponent(idempotencyKey)}`,
+    );
+  },
+
+  resolveScanGet(value: string): Promise<PdaScanCheckResultDto> {
+    return pdaHttpClient.get<PdaScanCheckResultDto>(
+      `/pda/scan/${encodeURIComponent(value.trim())}`,
+    );
+  },
+
+  checkScan(req: PdaScanRequest): Promise<PdaScanCheckResultDto> {
+    return pdaHttpClient.post<PdaScanCheckResultDto>('/pda/scan', req);
+  },
+
+  getTodos(
+    docType: string,
+    params?: { keyword?: string; mode?: string; warehouseId?: number },
+  ): Promise<PdaTodoDocDto[]> {
+    return pdaHttpClient.get<PdaTodoDocDto[]>(
+      `/pda/documents/${encodeURIComponent(docType)}/todos`,
+      { params },
+    );
+  },
+
+  getDocument(docType: string, id: number): Promise<PdaDocumentDetailDto> {
+    return pdaHttpClient.get<PdaDocumentDetailDto>(
+      `/pda/documents/${encodeURIComponent(docType)}/${id}`,
+    );
+  },
+
+  submitDocument(
+    docType: string,
+    data: PdaDocumentSubmitRequest,
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<PdaDocumentDetailDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<PdaDocumentDetailDto>>(
+      `/pda/documents/${encodeURIComponent(docType)}/submit`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  executeDocumentAction(
+    docType: string,
+    id: number,
+    action: string,
+    data: PdaDocumentActionRequest,
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<PdaDocumentDetailDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<PdaDocumentDetailDto>>(
+      `/pda/documents/${encodeURIComponent(docType)}/${id}/actions/${encodeURIComponent(action)}`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  submitStocktakeCount(
+    planId: number,
+    data: PdaStocktakeCountRequest,
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<PdaDocumentDetailDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<PdaDocumentDetailDto>>(
+      `/pda/stocktake/${planId}/count`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  generateBarcodes(
+    data: {
+      kind: 'unit' | 'lot';
+      materialId: number;
+      lotNo?: string;
+      totalQty: number;
+      perPackQty?: number;
+      produceDate?: string;
+      remark?: string;
+    },
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<unknown>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<unknown>>(
+      '/pda/barcodes/generate',
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  reprintBarcode(
+    code: string,
+    data: { copies?: number; templateCode?: string; remark?: string },
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<unknown>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<unknown>>(
+      `/pda/barcodes/${encodeURIComponent(code)}/reprint`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  splitBarcode(
+    code: string,
+    data: { splitQty: number; remark?: string },
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<unknown>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<unknown>>(
+      `/pda/barcodes/${encodeURIComponent(code)}/split`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  mergeBarcodes(
+    code: string,
+    data: { codes: string[]; remark?: string },
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<unknown>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<unknown>>(
+      `/pda/barcodes/${encodeURIComponent(code)}/merge`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  packContainer(
+    code: string,
+    data: { targetCodes: string[]; remark?: string },
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<ContainerDetailDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<ContainerDetailDto>>(
+      `/pda/containers/${encodeURIComponent(code)}/pack`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  unpackContainer(
+    code: string,
+    data: { targetCodes?: string[]; unpackAll?: boolean; remark?: string },
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<ContainerDetailDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<ContainerDetailDto>>(
+      `/pda/containers/${encodeURIComponent(code)}/unpack`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  transferContainer(
+    code: string,
+    data: { toContainerCode: string; targetCodes?: string[]; transferAll?: boolean; remark?: string },
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<unknown>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<unknown>>(
+      `/pda/containers/${encodeURIComponent(code)}/transfer`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  getInventoryBalances(query?: {
+    keyword?: string;
+    warehouseId?: number;
+    locationId?: number;
+    materialId?: number;
+    lotNo?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<PagedResponse<InvBalanceDto> | InvBalanceDto[]> {
+    return pdaHttpClient.get<PagedResponse<InvBalanceDto> | InvBalanceDto[]>(
+      '/pda/inventory/balances',
+      { params: query },
+    );
+  },
+
+  getBarcodeDetail(code: string): Promise<BarcodeDetailDto> {
+    return pdaHttpClient.get<BarcodeDetailDto>(
+      `/pda/barcodes/${encodeURIComponent(code.trim())}`,
+    );
+  },
+
+  getContainerDetail(code: string): Promise<ContainerDetailDto> {
+    return pdaHttpClient.get<ContainerDetailDto>(
+      `/pda/containers/${encodeURIComponent(code.trim())}`,
+    );
+  },
+
+  lookupWarehouses(keyword?: string): Promise<LookupWarehouseDto[]> {
+    return pdaHttpClient.get<LookupWarehouseDto[]>('/pda/lookup/warehouses', {
+      params: keyword ? { keyword } : undefined,
+    });
+  },
+
+  lookupLocations(warehouseId?: number, keyword?: string): Promise<LookupLocationDto[]> {
+    return pdaHttpClient.get<LookupLocationDto[]>('/pda/lookup/locations', {
+      params: {
+        ...(warehouseId ? { warehouseId } : {}),
+        ...(keyword ? { keyword } : {}),
+      },
+    });
+  },
+
+  lookupMaterials(keyword?: string): Promise<LookupMaterialDto[]> {
+    return pdaHttpClient.get<LookupMaterialDto[]>('/pda/lookup/materials', {
+      params: keyword ? { keyword } : undefined,
+    });
+  },
+};
+
+export { ApiClientError };
