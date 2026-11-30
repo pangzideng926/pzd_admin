@@ -182,6 +182,124 @@
         }
       },
       "expected": 318.5
+    },
+    {
+      "name": "wp3_head_and_line_scoped_compute_round",
+      "logic": {
+        "round": [
+          {
+            "*": [
+              { "*": [{ "var": "line.qty" }, { "var": "line.price" }] },
+              { "-": [1, { "var": "head.discount_rate" }] }
+            ]
+          },
+          2
+        ]
+      },
+      "data": {
+        "head": { "discount_rate": 0.1 },
+        "line": { "qty": 3, "price": 19.99 }
+      },
+      "expected": 53.97
+    },
+    {
+      "name": "wp3_decimal_precision_round_four_digits",
+      "logic": { "round": [{ "*": [{ "var": "line.qty" }, { "var": "line.unit_cost" }] }, 4] },
+      "data": {
+        "line": { "qty": 1, "unit_cost": 1.23455 }
+      },
+      "expected": 1.2346
+    },
+    {
+      "name": "wp3_ref_material_inspect_mode_strict_pass",
+      "logic": {
+        "if": [
+          { "==": [{ "var": "ref.material_id.inspect_mode" }, "strict"] },
+          { ">": [{ "var": "line.iqc_qty" }, 0] },
+          true
+        ]
+      },
+      "data": {
+        "ref": { "material_id": { "inspect_mode": "strict", "control_type": "lot" } },
+        "line": { "iqc_qty": 5 }
+      },
+      "expected": true
+    },
+    {
+      "name": "wp3_ref_material_lot_required_fails_when_empty",
+      "logic": {
+        "if": [
+          { "==": [{ "var": "ref.material_id.control_type" }, "lot"] },
+          {
+            "and": [
+              { "!=": [{ "var": "line.lot_no" }, null] },
+              { "!=": [{ "var": "line.lot_no" }, ""] }
+            ]
+          },
+          true
+        ]
+      },
+      "data": {
+        "ref": { "material_id": { "control_type": "lot" } },
+        "line": { "lot_no": "" }
+      },
+      "expected": false
+    },
+    {
+      "name": "wp3_param_discount_limit_comparison",
+      "logic": { "<=": [{ "var": "head.discount_rate" }, { "var": "param.po.max_discount" }] },
+      "data": {
+        "head": { "discount_rate": 0.15 },
+        "param": { "po": { "max_discount": 0.2 } }
+      },
+      "expected": true
+    },
+    {
+      "name": "wp3_param_strict_mode_bool_branch",
+      "logic": {
+        "if": [
+          { "var": "param.qc.strict_mode" },
+          { ">=": [{ "var": "line.sample_qty" }, 3] },
+          true
+        ]
+      },
+      "data": {
+        "param": { "qc": { "strict_mode": true } },
+        "line": { "sample_qty": 2 }
+      },
+      "expected": false
+    },
+    {
+      "name": "wp3_user_roles_membership_and_org_check",
+      "logic": {
+        "and": [
+          { "in": ["buyer_manager", { "var": "user.roles" }] },
+          { "==": [{ "var": "user.orgId" }, { "var": "head.org_id" }] }
+        ]
+      },
+      "data": {
+        "user": { "id": "10", "orgId": "200", "roles": ["buyer", "buyer_manager"] },
+        "head": { "org_id": "200" }
+      },
+      "expected": true
+    },
+    {
+      "name": "wp3_today_var_date_comparison_gte",
+      "logic": { ">=": [{ "var": "head.delivery_date" }, { "var": "today" }] },
+      "data": {
+        "head": { "delivery_date": "2026-12-05" },
+        "today": "2026-11-30"
+      },
+      "expected": true
+    },
+    {
+      "name": "wp3_today_var_date_comparison_lt_fails",
+      "logic": { ">=": [{ "var": "head.delivery_date" }, { "var": "today" }] },
+      "data": {
+        "head": { "delivery_date": "2026-11-25" },
+        "today": "2026-11-30"
+      },
+      "expected": false
     }
   ]
 }

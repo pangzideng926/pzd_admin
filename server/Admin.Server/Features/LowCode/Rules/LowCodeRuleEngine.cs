@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -49,6 +50,28 @@ public interface ILowCodeRuleEngine
         IReadOnlyDictionary<string, List<Dictionary<string, object?>>> detailRowsByCode,
         string? trigger = null,
         Func<DateOnly>? todayProvider = null);
+
+    /// <summary>基于完整 <see cref="RuleEvalContext"/> 按拓扑顺序执行全部 compute 规则并按目标字段小数位四舍五入。</summary>
+    void ApplyComputeRules(
+        PageConfig config,
+        RuleEvalContext context,
+        IDictionary<string, object?> headerValues,
+        IDictionary<string, List<Dictionary<string, object?>>> detailRowsByCode);
+
+    /// <summary>按生效阶段（<c>stages</c>）与触发时机执行 validate 规则，返回含 <c>Level</c> 与 <c>Field</c> 的校验问题列表。</summary>
+    IReadOnlyList<RuleValidationIssue> EvaluateValidateIssues(
+        PageConfig config,
+        RuleEvalContext context,
+        string stage = "save",
+        string? trigger = null);
+
+    /// <summary>按生效阶段求值 <c>requireLinked</c> 关联单据校验规则。</summary>
+    Task<IReadOnlyList<RuleValidationIssue>> EvaluateRequireLinkedIssuesAsync(
+        PageConfig config,
+        RuleEvalContext context,
+        string stage,
+        Func<RuleLinkedCheckRequest, CancellationToken, Task<bool>> hasValidLinkAsync,
+        CancellationToken ct = default);
 }
 
 /// <summary>
@@ -98,7 +121,7 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
         if (ruleNode is null)
             return null;
 
-        var normalizedData = NormalizeEvaluationData(data);
+        var normalizedData = NormalizeEvaluationData(data, todayProvider);
         var previous = TodayProviderScope.Value;
         TodayProviderScope.Value = todayProvider;
         try
@@ -213,6 +236,42 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
         IDictionary<string, List<Dictionary<string, object?>>> detailRowsByCode,
         Func<DateOnly>? todayProvider = null)
     {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(headerValues);
+        ArgumentNullException.ThrowIfNull(detailRowsByCode);
+
+        var context = new RuleEvalContext
+        {
+            Header = WrapReadOnlyHeader(headerValues),
+            Details = WrapReadOnlyDetails(detailRowsByCode),
+            Today = todayProvider?.Invoke()
+        };
+
+        ApplyComputeRulesInternal(config, context, headerValues, detailRowsByCode, todayProvider);
+    }
+
+    public void ApplyComputeRules(
+        PageConfig config,
+        RuleEvalContext context,
+        IDictionary<string, object?> headerValues,
+        IDictionary<string, List<Dictionary<string, object?>>> detailRowsByCode)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(headerValues);
+        ArgumentNullException.ThrowIfNull(detailRowsByCode);
+
+        Func<DateOnly>? todayProvider = context.Today.HasValue ? () => context.Today.Value : null;
+        ApplyComputeRulesInternal(config, context, headerValues, detailRowsByCode, todayProvider);
+    }
+
+    private void ApplyComputeRulesInternal(
+        PageConfig config,
+        RuleEvalContext context,
+        IDictionary<string, object?> headerValues,
+        IDictionary<string, List<Dictionary<string, object?>>> detailRowsByCode,
+        Func<DateOnly>? todayProvider)
+    {
         var computeRules = (config.Rules ?? [])
             .Where(r => string.Equals(r.Type, "compute", StringComparison.Ordinal)
                         && !string.IsNullOrWhiteSpace(r.Target)
@@ -246,7 +305,14 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
 
             foreach (var row in rows)
             {
-                var evalData = BuildDetailEvalContext(config, headerValues, detailRowsByCode, detailCode, row);
+                var evalData = BuildDetailEvalContext(
+                    config,
+                    context,
+                    MergeHeaderValues(context.Header, headerValues),
+                    MergeDetailRows(context.Details, detailRowsByCode),
+                    detailCode,
+                    row,
+                    todayProvider);
                 var rawResult = Evaluate(rule.Logic!.Value, evalData, todayProvider);
                 row[rule.Target!] = ConvertComputedValue(rawResult, targetField);
             }
@@ -257,7 +323,12 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
         foreach (var rule in headerRules)
         {
             headerFieldsByCode.TryGetValue(rule.Target!, out var targetField);
-            var evalData = BuildHeaderEvalContext(config, headerValues, detailRowsByCode);
+            var evalData = BuildHeaderEvalContext(
+                config,
+                context,
+                MergeHeaderValues(context.Header, headerValues),
+                MergeDetailRows(context.Details, detailRowsByCode),
+                todayProvider);
             var rawResult = Evaluate(rule.Logic!.Value, evalData, todayProvider);
             headerValues[rule.Target!] = ConvertComputedValue(rawResult, targetField);
         }
@@ -270,70 +341,200 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
         string? trigger = null,
         Func<DateOnly>? todayProvider = null)
     {
-        var violations = new List<RuleValidationViolation>();
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(headerValues);
+        ArgumentNullException.ThrowIfNull(detailRowsByCode);
+
+        var context = new RuleEvalContext
+        {
+            Header = headerValues,
+            Details = detailRowsByCode,
+            Today = todayProvider?.Invoke()
+        };
+
+        return EvaluateValidateIssuesInternal(config, context, stage: "save", trigger, todayProvider)
+            .Select(issue => issue.ToViolation())
+            .ToList();
+    }
+
+    public IReadOnlyList<RuleValidationIssue> EvaluateValidateIssues(
+        PageConfig config,
+        RuleEvalContext context,
+        string stage = "save",
+        string? trigger = null)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(context);
+
+        Func<DateOnly>? todayProvider = context.Today.HasValue ? () => context.Today.Value : null;
+        return EvaluateValidateIssuesInternal(config, context, stage, trigger, todayProvider);
+    }
+
+    private IReadOnlyList<RuleValidationIssue> EvaluateValidateIssuesInternal(
+        PageConfig config,
+        RuleEvalContext context,
+        string stage,
+        string? trigger,
+        Func<DateOnly>? todayProvider)
+    {
+        var issues = new List<RuleValidationIssue>();
         var validateRules = (config.Rules ?? [])
-            .Where(r => string.Equals(r.Type, "validate", StringComparison.Ordinal) && r.Logic.HasValue)
+            .Where(r => string.Equals(r.Type, "validate", StringComparison.Ordinal)
+                        && r.Logic.HasValue
+                        && IsRuleActiveInStage(r, stage))
             .ToList();
 
         if (validateRules.Count == 0)
-            return violations;
+            return issues;
 
         foreach (var rule in validateRules)
         {
-            if (!string.IsNullOrWhiteSpace(trigger)
-                && !string.IsNullOrWhiteSpace(rule.Trigger)
-                && !string.Equals(rule.Trigger, trigger, StringComparison.OrdinalIgnoreCase))
-            {
-                // 当指定 save 时，同时检查 trigger == "change" 或 "save" 的规则以避免绕过校验
-                if (!(string.Equals(trigger, "save", StringComparison.OrdinalIgnoreCase)
-                      && string.Equals(rule.Trigger, "change", StringComparison.OrdinalIgnoreCase)))
-                {
-                    continue;
-                }
-            }
+            if (!IsTriggerMatched(rule, trigger))
+                continue;
 
             var message = string.IsNullOrWhiteSpace(rule.Message) ? "业务规则校验未通过" : rule.Message.Trim();
 
             if (rule.Scope is { IsDetail: true } detailScope && !string.IsNullOrWhiteSpace(detailScope.Detail))
             {
                 var detailCode = detailScope.Detail!;
-                if (!detailRowsByCode.TryGetValue(detailCode, out var rows) || rows.Count == 0)
+                if (!context.Details.TryGetValue(detailCode, out var rows) || rows.Count == 0)
                     continue;
 
                 for (var rowIdx = 0; rowIdx < rows.Count; rowIdx++)
                 {
-                    var evalData = BuildDetailEvalContext(config, headerValues, detailRowsByCode, detailCode, rows[rowIdx]);
+                    var evalData = BuildDetailEvalContext(
+                        config,
+                        context,
+                        context.Header,
+                        context.Details,
+                        detailCode,
+                        rows[rowIdx],
+                        todayProvider);
                     var passed = EvaluateCondition(rule.Logic, evalData, todayProvider);
                     if (!passed)
                     {
-                        violations.Add(new RuleValidationViolation(
-                            rule.Id,
-                            message,
-                            "detail",
-                            detailCode,
-                            rowIdx,
-                            rule.Target));
+                        issues.Add(BuildValidationIssue(rule, message, "detail", detailCode, rowIdx));
                     }
                 }
             }
             else
             {
-                var evalData = BuildHeaderEvalContext(config, headerValues, detailRowsByCode);
+                var evalData = BuildHeaderEvalContext(config, context, context.Header, context.Details, todayProvider);
                 var passed = EvaluateCondition(rule.Logic, evalData, todayProvider);
                 if (!passed)
                 {
-                    violations.Add(new RuleValidationViolation(
-                        rule.Id,
-                        message,
-                        "header",
-                        null,
-                        null,
-                        rule.Target));
+                    issues.Add(BuildValidationIssue(rule, message, "header", null, null));
                 }
             }
         }
 
-        return violations;
+        return issues;
+    }
+
+    public async Task<IReadOnlyList<RuleValidationIssue>> EvaluateRequireLinkedIssuesAsync(
+        PageConfig config,
+        RuleEvalContext context,
+        string stage,
+        Func<RuleLinkedCheckRequest, CancellationToken, Task<bool>> hasValidLinkAsync,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(hasValidLinkAsync);
+
+        var issues = new List<RuleValidationIssue>();
+        var effectiveStage = string.IsNullOrWhiteSpace(stage) ? "save" : stage.Trim();
+        var linkedRules = (config.Rules ?? [])
+            .Where(r => string.Equals(r.Type, "requireLinked", StringComparison.Ordinal)
+                        && r.Linked is not null
+                        && !string.IsNullOrWhiteSpace(r.Linked.Page)
+                        && IsRuleActiveInStage(r, effectiveStage))
+            .ToList();
+
+        if (linkedRules.Count == 0)
+            return issues;
+
+        Func<DateOnly>? todayProvider = context.Today.HasValue ? () => context.Today.Value : null;
+        var hasHeaderId = TryExtractEntityId(context.Header, out var recordId);
+
+        foreach (var rule in linkedRules)
+        {
+            ct.ThrowIfCancellationRequested();
+            var linked = rule.Linked!;
+            var message = string.IsNullOrWhiteSpace(rule.Message)
+                ? $"必须存在符合条件的关联单据 '{linked.Page}'"
+                : rule.Message.Trim();
+
+            if (rule.Scope is { IsDetail: true } detailScope && !string.IsNullOrWhiteSpace(detailScope.Detail))
+            {
+                var detailCode = detailScope.Detail!;
+                if (!context.Details.TryGetValue(detailCode, out var rows) || rows.Count == 0)
+                    continue;
+
+                for (var rowIdx = 0; rowIdx < rows.Count; rowIdx++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var row = rows[rowIdx];
+                    var evalData = BuildDetailEvalContext(
+                        config,
+                        context,
+                        context.Header,
+                        context.Details,
+                        detailCode,
+                        row,
+                        todayProvider);
+
+                    if (!IsRequireLinkedConditionSatisfied(rule.Logic, evalData, todayProvider))
+                        continue;
+
+                    var hasValidLink = false;
+                    if (hasHeaderId && TryExtractEntityId(row, out var lineId))
+                    {
+                        var request = new RuleLinkedCheckRequest(
+                            rule.Id,
+                            config.Basic.Code,
+                            recordId,
+                            detailCode,
+                            lineId,
+                            linked,
+                            effectiveStage);
+                        hasValidLink = await hasValidLinkAsync(request, ct);
+                    }
+
+                    if (!hasValidLink)
+                    {
+                        issues.Add(BuildValidationIssue(rule, message, "detail", detailCode, rowIdx));
+                    }
+                }
+            }
+            else
+            {
+                var evalData = BuildHeaderEvalContext(config, context, context.Header, context.Details, todayProvider);
+                if (!IsRequireLinkedConditionSatisfied(rule.Logic, evalData, todayProvider))
+                    continue;
+
+                var hasValidLink = false;
+                if (hasHeaderId)
+                {
+                    var request = new RuleLinkedCheckRequest(
+                        rule.Id,
+                        config.Basic.Code,
+                        recordId,
+                        null,
+                        null,
+                        linked,
+                        effectiveStage);
+                    hasValidLink = await hasValidLinkAsync(request, ct);
+                }
+
+                if (!hasValidLink)
+                {
+                    issues.Add(BuildValidationIssue(rule, message, "header", null, null));
+                }
+            }
+        }
+
+        return issues;
     }
 
     /// <summary>从 JSON Logic 树中递归收集所有 var / sum / count 引用的字段或路径。</summary>
@@ -518,6 +719,11 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
             ? $"details.{d.Detail}.{rule.Target}"
             : $"header.{rule.Target}";
 
+    private static readonly HashSet<string> ReservedContextRoots = new(StringComparer.Ordinal)
+    {
+        "head", "header", "details", "line", "ref", "param", "user", "today"
+    };
+
     private static IEnumerable<string> ResolveDependencyKeys(
         PageRuleConfig rule,
         string varRef,
@@ -527,13 +733,27 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
         if (parts.Length == 0)
             yield break;
 
-        if (parts[0] == "header" && parts.Length == 2)
+        if (parts[0] is "header" or "head" && parts.Length == 2)
         {
             var key = $"header.{parts[1]}";
             if (targetNodes.Contains(key))
                 yield return key;
             yield break;
         }
+
+        if (parts[0] == "line" && parts.Length == 2)
+        {
+            if (rule.Scope is { IsDetail: true } d && !string.IsNullOrWhiteSpace(d.Detail))
+            {
+                var detailKey = $"details.{d.Detail}.{parts[1]}";
+                if (targetNodes.Contains(detailKey))
+                    yield return detailKey;
+            }
+            yield break;
+        }
+
+        if (parts[0] is "ref" or "param" or "user")
+            yield break;
 
         if (parts[0] == "details" && parts.Length == 3)
         {
@@ -569,10 +789,188 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
         }
     }
 
+    private static bool IsRuleActiveInStage(PageRuleConfig rule, string? stage)
+    {
+        var effectiveStage = string.IsNullOrWhiteSpace(stage) ? "save" : stage.Trim();
+        if (rule.Stages is null || rule.Stages.Count == 0)
+            return string.Equals(effectiveStage, "save", StringComparison.OrdinalIgnoreCase);
+
+        foreach (var s in rule.Stages)
+        {
+            if (string.Equals(s?.Trim(), effectiveStage, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsTriggerMatched(PageRuleConfig rule, string? trigger)
+    {
+        if (string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(rule.Trigger))
+            return true;
+
+        if (string.Equals(rule.Trigger, trigger, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // 当指定 save 时，同时检查 trigger == "change" 或 "save" 的规则以避免绕过校验
+        return string.Equals(trigger, "save", StringComparison.OrdinalIgnoreCase)
+               && string.Equals(rule.Trigger, "change", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static RuleValidationIssue BuildValidationIssue(
+        PageRuleConfig rule,
+        string message,
+        string scopeKind,
+        string? detailCode,
+        int? rowIndex)
+    {
+        var level = string.IsNullOrWhiteSpace(rule.Level) ? "error" : rule.Level.Trim().ToLowerInvariant();
+        var field = !string.IsNullOrWhiteSpace(rule.Field) ? rule.Field : rule.Target;
+        return new RuleValidationIssue(
+            rule.Id,
+            message,
+            scopeKind,
+            detailCode,
+            rowIndex,
+            rule.Target,
+            level,
+            field);
+    }
+
+    private bool IsRequireLinkedConditionSatisfied(
+        JsonElement? logic,
+        JsonNode evalData,
+        Func<DateOnly>? todayProvider)
+    {
+        if (!logic.HasValue || logic.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+            return true;
+
+        if (logic.Value.ValueKind == JsonValueKind.Object && !logic.Value.EnumerateObject().MoveNext())
+            return true;
+
+        if (logic.Value.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(logic.Value.GetString()))
+            return true;
+
+        return EvaluateCondition(logic, evalData, todayProvider);
+    }
+
+    private static bool TryExtractEntityId(IReadOnlyDictionary<string, object?>? values, out long id)
+    {
+        id = 0;
+        if (values is null || values.Count == 0)
+            return false;
+
+        if (!values.TryGetValue("id", out var raw) && !values.TryGetValue("Id", out raw))
+            return false;
+
+        switch (raw)
+        {
+            case null or DBNull:
+                return false;
+            case long l when l > 0:
+                id = l;
+                return true;
+            case int i when i > 0:
+                id = i;
+                return true;
+            case decimal dec when dec > 0 && dec == decimal.Truncate(dec):
+                id = (long)dec;
+                return true;
+            case string s when long.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0:
+                id = parsed;
+                return true;
+            case JsonElement je:
+                if (je.ValueKind == JsonValueKind.Number && je.TryGetInt64(out var jeLong) && jeLong > 0)
+                {
+                    id = jeLong;
+                    return true;
+                }
+                if (je.ValueKind == JsonValueKind.String
+                    && long.TryParse(je.GetString()?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var jeParsed)
+                    && jeParsed > 0)
+                {
+                    id = jeParsed;
+                    return true;
+                }
+                return false;
+            case JsonValue jv:
+                if (jv.TryGetValue<long>(out var jvLong) && jvLong > 0)
+                {
+                    id = jvLong;
+                    return true;
+                }
+                if (jv.TryGetValue<string>(out var jvStr)
+                    && long.TryParse(jvStr.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var jvParsed)
+                    && jvParsed > 0)
+                {
+                    id = jvParsed;
+                    return true;
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    private static IReadOnlyDictionary<string, object?> WrapReadOnlyHeader(
+        IDictionary<string, object?> headerValues)
+        => headerValues as IReadOnlyDictionary<string, object?>
+           ?? new Dictionary<string, object?>(headerValues, StringComparer.Ordinal);
+
+    private static IReadOnlyDictionary<string, List<Dictionary<string, object?>>> WrapReadOnlyDetails(
+        IDictionary<string, List<Dictionary<string, object?>>> detailRowsByCode)
+        => detailRowsByCode as IReadOnlyDictionary<string, List<Dictionary<string, object?>>>
+           ?? new Dictionary<string, List<Dictionary<string, object?>>>(detailRowsByCode, StringComparer.Ordinal);
+
+    private static IReadOnlyDictionary<string, object?> MergeHeaderValues(
+        IReadOnlyDictionary<string, object?> contextHeader,
+        IDictionary<string, object?> mutableHeader)
+    {
+        if (contextHeader.Count == 0 || ReferenceEquals(contextHeader, mutableHeader))
+            return mutableHeader as IReadOnlyDictionary<string, object?>
+                   ?? new Dictionary<string, object?>(mutableHeader, StringComparer.Ordinal);
+
+        var merged = new Dictionary<string, object?>(contextHeader, StringComparer.Ordinal);
+        foreach (var (k, v) in mutableHeader)
+        {
+            merged[k] = v;
+        }
+        return merged;
+    }
+
+    private static IReadOnlyDictionary<string, List<Dictionary<string, object?>>> MergeDetailRows(
+        IReadOnlyDictionary<string, List<Dictionary<string, object?>>> contextDetails,
+        IDictionary<string, List<Dictionary<string, object?>>> mutableDetails)
+    {
+        if (contextDetails.Count == 0 || ReferenceEquals(contextDetails, mutableDetails))
+            return mutableDetails as IReadOnlyDictionary<string, List<Dictionary<string, object?>>>
+                   ?? new Dictionary<string, List<Dictionary<string, object?>>>(mutableDetails, StringComparer.Ordinal);
+
+        var merged = new Dictionary<string, List<Dictionary<string, object?>>>(contextDetails, StringComparer.Ordinal);
+        foreach (var (k, v) in mutableDetails)
+        {
+            merged[k] = v;
+        }
+        return merged;
+    }
+
+    private static DateOnly ResolveToday(DateOnly? contextToday, Func<DateOnly>? todayProvider)
+    {
+        if (contextToday.HasValue)
+            return contextToday.Value;
+
+        if (todayProvider is not null)
+            return todayProvider();
+
+        return DateOnly.FromDateTime(DateTime.UtcNow);
+    }
+
     private static JsonObject BuildHeaderEvalContext(
         PageConfig config,
+        RuleEvalContext context,
         IEnumerable<KeyValuePair<string, object?>> headerValues,
-        IEnumerable<KeyValuePair<string, List<Dictionary<string, object?>>>> detailRowsByCode)
+        IEnumerable<KeyValuePair<string, List<Dictionary<string, object?>>>> detailRowsByCode,
+        Func<DateOnly>? todayProvider)
     {
         var headerFields = (config.Header?.Fields ?? []).ToDictionary(f => f.Code, StringComparer.Ordinal);
         var headerObj = new JsonObject();
@@ -583,40 +981,153 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
             headerFields.TryGetValue(key, out var field);
             var node = ValueToJsonNode(val, field);
             headerObj[key] = node?.DeepClone();
-            root[key] = node;
+            if (!ReservedContextRoots.Contains(key))
+            {
+                root[key] = node;
+            }
         }
 
         var detailsObj = BuildDetailsJsonObject(config, detailRowsByCode);
         foreach (var (dCode, dArr) in detailsObj)
         {
-            root[dCode] = dArr?.DeepClone();
+            if (!ReservedContextRoots.Contains(dCode))
+            {
+                root[dCode] = dArr?.DeepClone();
+            }
         }
 
         root["header"] = headerObj;
+        root["head"] = headerObj.DeepClone();
         root["details"] = detailsObj;
+        root["ref"] = BuildRefJsonObject(context.RefData);
+        root["param"] = BuildParamJsonObject(context.ParamValues);
+        root["user"] = BuildDictionaryJsonObject(context.User);
+        root["today"] = JsonValue.Create(ResolveToday(context.Today, todayProvider).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         return root;
     }
 
     private static JsonObject BuildDetailEvalContext(
         PageConfig config,
+        RuleEvalContext context,
         IEnumerable<KeyValuePair<string, object?>> headerValues,
         IEnumerable<KeyValuePair<string, List<Dictionary<string, object?>>>> detailRowsByCode,
         string detailCode,
-        IReadOnlyDictionary<string, object?> currentRow)
+        IReadOnlyDictionary<string, object?> currentRow,
+        Func<DateOnly>? todayProvider)
     {
-        var root = BuildHeaderEvalContext(config, headerValues, detailRowsByCode);
+        var root = BuildHeaderEvalContext(config, context, headerValues, detailRowsByCode, todayProvider);
         var detailFields = (config.Details ?? [])
             .FirstOrDefault(d => string.Equals(d.Code, detailCode, StringComparison.Ordinal))
             ?.Fields?.ToDictionary(f => f.Code, StringComparer.Ordinal)
             ?? new Dictionary<string, FieldConfig>(StringComparer.Ordinal);
 
+        var lineObj = new JsonObject();
         foreach (var (key, val) in currentRow)
         {
             detailFields.TryGetValue(key, out var field);
-            root[key] = ValueToJsonNode(val, field);
+            var node = ValueToJsonNode(val, field);
+            lineObj[key] = node?.DeepClone();
+            if (!ReservedContextRoots.Contains(key))
+            {
+                root[key] = node;
+            }
         }
 
+        root["line"] = lineObj;
         return root;
+    }
+
+    private static JsonObject BuildRefJsonObject(
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, object?>>? refData)
+    {
+        var refObj = new JsonObject();
+        if (refData is null)
+            return refObj;
+
+        foreach (var (fieldCode, props) in refData)
+        {
+            if (string.IsNullOrWhiteSpace(fieldCode))
+                continue;
+
+            refObj[fieldCode] = BuildDictionaryJsonObject(props);
+        }
+
+        return refObj;
+    }
+
+    private static JsonObject BuildParamJsonObject(IReadOnlyDictionary<string, object?>? paramValues)
+    {
+        var paramObj = new JsonObject();
+        if (paramValues is null)
+            return paramObj;
+
+        foreach (var (rawKey, val) in paramValues)
+        {
+            if (string.IsNullOrWhiteSpace(rawKey))
+                continue;
+
+            var key = rawKey.Trim();
+            var node = ValueToJsonNode(val, null);
+            paramObj[key] = node;
+
+            if (key.Contains('.', StringComparison.Ordinal))
+            {
+                InsertNestedParamValue(paramObj, key, node);
+            }
+        }
+
+        return paramObj;
+    }
+
+    private static void InsertNestedParamValue(JsonObject root, string dottedKey, JsonNode? value)
+    {
+        var segments = dottedKey.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length <= 1)
+            return;
+
+        var current = root;
+        for (var i = 0; i < segments.Length - 1; i++)
+        {
+            var seg = segments[i];
+            if (current[seg] is JsonObject existingObj)
+            {
+                current = existingObj;
+            }
+            else if (!current.ContainsKey(seg))
+            {
+                var nextObj = new JsonObject();
+                current[seg] = nextObj;
+                current = nextObj;
+            }
+            else
+            {
+                // 避免覆盖已存在的标量键
+                return;
+            }
+        }
+
+        var leafKey = segments[^1];
+        if (!current.ContainsKey(leafKey))
+        {
+            current[leafKey] = value?.DeepClone();
+        }
+    }
+
+    private static JsonObject BuildDictionaryJsonObject(IReadOnlyDictionary<string, object?>? source)
+    {
+        var obj = new JsonObject();
+        if (source is null)
+            return obj;
+
+        foreach (var (key, val) in source)
+        {
+            if (!string.IsNullOrWhiteSpace(key))
+            {
+                obj[key] = ValueToJsonNode(val, null);
+            }
+        }
+
+        return obj;
     }
 
     private static JsonObject BuildDetailsJsonObject(
@@ -649,13 +1160,10 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
         return detailsObj;
     }
 
-    private static JsonNode NormalizeEvaluationData(JsonNode? data)
+    private static JsonNode NormalizeEvaluationData(JsonNode? data, Func<DateOnly>? todayProvider = null)
     {
         if (data is not JsonObject obj)
             return data ?? new JsonObject();
-
-        if (!obj.ContainsKey("header") && !obj.ContainsKey("details"))
-            return obj;
 
         var copy = new JsonObject();
         foreach (var (key, val) in obj)
@@ -663,22 +1171,57 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
             copy[key] = val?.DeepClone();
         }
 
-        if (obj["header"] is JsonObject headerObj)
+        if (copy["header"] is JsonObject headerObj)
         {
+            if (!copy.ContainsKey("head"))
+            {
+                copy["head"] = headerObj.DeepClone();
+            }
+
             foreach (var (key, val) in headerObj)
             {
                 if (!copy.ContainsKey(key))
                     copy[key] = val?.DeepClone();
             }
         }
+        else if (copy["head"] is JsonObject headObj)
+        {
+            if (!copy.ContainsKey("header"))
+            {
+                copy["header"] = headObj.DeepClone();
+            }
 
-        if (obj["details"] is JsonObject detailsObj)
+            foreach (var (key, val) in headObj)
+            {
+                if (!copy.ContainsKey(key))
+                    copy[key] = val?.DeepClone();
+            }
+        }
+
+        if (copy["details"] is JsonObject detailsObj)
         {
             foreach (var (key, val) in detailsObj)
             {
                 if (!copy.ContainsKey(key))
                     copy[key] = val?.DeepClone();
             }
+        }
+
+        if (copy["param"] is JsonObject paramObj)
+        {
+            var dottedPairs = paramObj
+                .Where(kv => kv.Key.Contains('.', StringComparison.Ordinal))
+                .Select(kv => (kv.Key, kv.Value))
+                .ToList();
+            foreach (var (key, val) in dottedPairs)
+            {
+                InsertNestedParamValue(paramObj, key, val);
+            }
+        }
+
+        if (!copy.ContainsKey("today"))
+        {
+            copy["today"] = JsonValue.Create(ResolveToday(null, todayProvider).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         }
 
         return copy;
@@ -691,10 +1234,16 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
 
         switch (val)
         {
+            case JsonNode jn:
+                return jn.DeepClone();
             case DateTime dt:
                 return field?.DataType == "date"
                     ? JsonValue.Create(dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
                     : JsonValue.Create(DateTime.SpecifyKind(dt, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture));
+            case DateTimeOffset dto:
+                return field?.DataType == "date"
+                    ? JsonValue.Create(dto.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+                    : JsonValue.Create(dto.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
             case DateOnly d:
                 return JsonValue.Create(d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
             case decimal dec:
@@ -713,6 +1262,27 @@ public sealed class LowCodeRuleEngine : ILowCodeRuleEngine
                 return JsonValue.Create(s);
             case JsonElement je:
                 return JsonNode.Parse(je.GetRawText());
+            case IReadOnlyDictionary<string, object?> roDict:
+                return BuildDictionaryJsonObject(roDict);
+            case IDictionary<string, object?> rwDict:
+            {
+                var obj = new JsonObject();
+                foreach (var (k, v) in rwDict)
+                {
+                    if (!string.IsNullOrWhiteSpace(k))
+                        obj[k] = ValueToJsonNode(v, null);
+                }
+                return obj;
+            }
+            case IEnumerable seq:
+            {
+                var arr = new JsonArray();
+                foreach (var item in seq)
+                {
+                    arr.Add(ValueToJsonNode(item, null));
+                }
+                return arr;
+            }
             default:
                 return JsonValue.Create(Convert.ToString(val, CultureInfo.InvariantCulture));
         }
