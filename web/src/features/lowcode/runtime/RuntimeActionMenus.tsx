@@ -167,8 +167,12 @@ export function ActionInputDialog({
       detailCode: effectiveDetailCode || undefined,
       lineId: effectiveLineId || undefined,
     });
-    await onSubmit(req);
-    setTextValue('');
+    try {
+      await onSubmit(req);
+      setTextValue('');
+    } catch {
+      /* handled by caller toast/error alert */
+    }
   };
 
   return (
