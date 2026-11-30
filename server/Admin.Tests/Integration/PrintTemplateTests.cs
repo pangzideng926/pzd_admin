@@ -93,76 +93,80 @@ public sealed class PrintTemplateTests
         return req;
     }
 
-    private static string BuildPurchaseOrderDesignJson() => """
+    private static string BuildPurchaseOrderConfigJson() => """
     {
-      "layout": { "columns": 2, "labelWidth": 120 },
-      "main": {
-        "code": "main",
-        "name": "采购单主表",
+      "basic": {
+        "code": "purchase_order",
+        "name": "采购单",
+        "layout": "masterDetail",
+        "audit": "none",
+        "openMode": "tab"
+      },
+      "header": {
+        "columns": 2,
         "fields": [
           {
-            "id": "f1", "code": "order_no", "label": "采购单号", "widget": "input",
+            "code": "order_no", "label": "采购单号", "control": "input",
             "dataType": "string", "length": 32, "required": true, "unique": true,
-            "list": { "show": true, "search": true, "sortable": true, "width": 160 }
+            "list": { "show": true, "quickFilter": true, "sortable": true, "width": 160 }
           },
           {
-            "id": "f2", "code": "supplier", "label": "供应商", "widget": "input",
+            "code": "supplier", "label": "供应商", "control": "input",
             "dataType": "string", "length": 80, "required": true,
-            "list": { "show": true, "search": true, "sortable": false, "width": 180 }
+            "list": { "show": true, "quickFilter": true, "sortable": false, "width": 180 }
           },
           {
-            "id": "f3", "code": "order_date", "label": "采购日期", "widget": "date",
+            "code": "order_date", "label": "采购日期", "control": "date",
             "dataType": "date",
-            "list": { "show": true, "search": false, "sortable": true, "width": 120 }
+            "list": { "show": true, "sortable": true, "width": 120 }
           },
           {
-            "id": "f4", "code": "total_amount", "label": "总金额", "widget": "number",
+            "code": "total_amount", "label": "总金额", "control": "decimal",
             "dataType": "decimal", "precision": 12, "scale": 2,
-            "list": { "show": true, "search": false, "sortable": true, "width": 120 }
+            "list": { "show": true, "sortable": true, "width": 120 }
           },
           {
-            "id": "f5", "code": "status", "label": "状态", "widget": "select",
-            "dataType": "dict", "dictCode": "po_status",
-            "list": { "show": true, "search": true, "sortable": false, "width": 100 }
+            "code": "status", "label": "状态", "control": "select",
+            "dataType": "string", "length": 32,
+            "source": { "type": "dict", "dictCode": "po_status" },
+            "list": { "show": true, "quickFilter": true, "sortable": false, "width": 100 }
           }
         ]
       },
       "details": [
         {
-          "id": "d1",
           "code": "items",
-          "name": "采购明细",
-          "columns": [
-            { "id": "c1", "code": "item_name", "label": "物品名称", "widget": "input", "dataType": "string", "length": 100, "required": true },
-            { "id": "c2", "code": "qty", "label": "数量", "widget": "number", "dataType": "int", "required": true },
-            { "id": "c3", "code": "unit_price", "label": "单价", "widget": "number", "dataType": "decimal", "precision": 10, "scale": 2 },
-            { "id": "c4", "code": "amount", "label": "金额", "widget": "number", "dataType": "decimal", "precision": 12, "scale": 2 }
+          "title": "采购明细",
+          "allowAdd": true,
+          "allowDelete": true,
+          "fields": [
+            { "code": "item_name", "label": "物品名称", "control": "input", "dataType": "string", "length": 100, "required": true },
+            { "code": "qty", "label": "数量", "control": "int", "dataType": "int", "required": true },
+            { "code": "unit_price", "label": "单价", "control": "decimal", "dataType": "decimal", "precision": 10, "scale": 2 },
+            { "code": "amount", "label": "金额", "control": "decimal", "dataType": "decimal", "precision": 12, "scale": 2 }
           ]
         }
-      ]
+      ],
+      "menu": { "parentId": "0", "sort": 1, "client": "All" }
     }
     """;
 
     private static async Task<string> CreateAndPublishPurchaseOrderAsync(HttpClient client, string token)
     {
-        var createFormRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lowcode/forms", token, new
+        var createPageRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/pages", token, new
         {
-            code = "purchase_order",
-            name = "采购单",
-            designJson = BuildPurchaseOrderDesignJson(),
-            schemaJson = """{"type":"object"}""",
-            listJson = """{"columns":[]}"""
+            draftJson = BuildPurchaseOrderConfigJson()
         }));
-        createFormRes.StatusCode.Should().Be(HttpStatusCode.OK, await createFormRes.Content.ReadAsStringAsync());
-        var formId = (await createFormRes.Content.ReadFromJsonAsync<JsonElement>())
+        createPageRes.StatusCode.Should().Be(HttpStatusCode.OK, await createPageRes.Content.ReadAsStringAsync());
+        var pageId = (await createPageRes.Content.ReadFromJsonAsync<JsonElement>())
             .GetProperty("data").GetProperty("id").GetString()!;
 
-        var pubRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lowcode/forms/{formId}/publish", token, new
+        var pubRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/pages/{pageId}/publish", token, new
         {
             confirmDestructive = false
         }));
         pubRes.StatusCode.Should().Be(HttpStatusCode.OK, await pubRes.Content.ReadAsStringAsync());
-        return formId;
+        return pageId;
     }
 
     [Fact]
@@ -370,7 +374,7 @@ public sealed class PrintTemplateTests
         mainFields.Select(x => x.GetProperty("field").GetString()!).Should().ContainInOrder(
             "order_no", "supplier", "order_date", "total_amount", "status");
         var statusField = mainFields.Single(x => x.GetProperty("field").GetString() == "status");
-        statusField.GetProperty("dataType").GetString().Should().Be("dict");
+        statusField.GetProperty("dataType").GetString().Should().Be("string");
         statusField.GetProperty("dictCode").GetString().Should().Be("po_status");
 
         var detailTables = fieldsData.GetProperty("detailTables").EnumerateArray().ToList();

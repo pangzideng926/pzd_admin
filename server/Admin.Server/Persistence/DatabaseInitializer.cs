@@ -40,10 +40,11 @@ public static class DatabaseInitializer
             typeof(SysOpLog),
             typeof(SysExLog),
             typeof(SysDiffLog),
-            typeof(LcForm),
+            typeof(LcPage),
+            typeof(LcPageVersion),
             typeof(LcTable),
             typeof(LcColumn),
-            typeof(LcFormVersion),
+            typeof(LcSerialSeq),
             typeof(PrintTemplate));
     }
 }

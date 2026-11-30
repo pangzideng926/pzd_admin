@@ -1,10 +1,11 @@
+using System.Globalization;
 using System.Text.Json;
 using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
+using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Ddl;
-using Admin.Server.Features.LowCode.Designs;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.System;
 using Admin.Server.Features.System.Auth;
@@ -17,25 +18,36 @@ using SqlSugar;
 
 namespace Admin.Server.Features.LowCode.Publish;
 
-public interface ILowCodePublishService
+/// <summary>
+/// 低代码页面发布服务接口。
+/// </summary>
+public interface IPagePublishService
 {
-    Task<PublishPreviewDto> PreviewAsync(long formId, CancellationToken ct = default);
-    Task<PublishOutcome> PublishAsync(long formId, PublishFormRequest request, CancellationToken ct = default);
+    Task<PublishPreviewDto> PreviewAsync(long pageId, CancellationToken ct = default);
+    Task<PublishOutcome> PublishAsync(long pageId, PublishPageRequest request, CancellationToken ct = default);
 }
 
-public sealed class LowCodePublishService(
+/// <summary>
+/// 低代码页面发布服务：事务内执行 DDL、保存版本快照、同步元数据表与菜单按钮权限。
+/// </summary>
+public sealed class PagePublishService(
     ISqlSugarClient db,
     ILowCodeDdlExecutor ddlExecutor,
     ICurrentUser currentUser,
     ICurrentTenant currentTenant,
-    IMemoryCache cache) : ILowCodePublishService
+    IMemoryCache cache) : IPagePublishService
 {
-    public async Task<PublishPreviewDto> PreviewAsync(long formId, CancellationToken ct = default)
+    private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
-        var form = await LoadFormAsync(formId, ct);
-        var compiled = LowCodeMetaValidator.ParseValidateAndCompile(form.Code, form.DesignJson);
-        var (existingTables, existingColumns) = await LoadExistingMetaAsync(form.Id, ct);
-        var diff = DdlDiffCalculator.Calculate(compiled, existingTables, existingColumns);
+        PropertyNameCaseInsensitive = true
+    };
+
+    public async Task<PublishPreviewDto> PreviewAsync(long pageId, CancellationToken ct = default)
+    {
+        var page = await LoadPageAsync(pageId, ct);
+        var compiled = PageConfigValidator.ParseValidateAndCompile(page.DraftJson, out _);
+        var (existingTables, existingColumns, previouslyHadAudit) = await LoadExistingMetaAsync(page.Id, ct);
+        var diff = DdlDiffCalculator.Calculate(compiled, existingTables, existingColumns, previouslyHadAudit);
 
         return new PublishPreviewDto
         {
@@ -45,14 +57,14 @@ public sealed class LowCodePublishService(
     }
 
     public async Task<PublishOutcome> PublishAsync(
-        long formId,
-        PublishFormRequest request,
+        long pageId,
+        PublishPageRequest request,
         CancellationToken ct = default)
     {
-        var form = await LoadFormAsync(formId, ct);
-        var compiled = LowCodeMetaValidator.ParseValidateAndCompile(form.Code, form.DesignJson);
-        var (existingTables, existingColumns) = await LoadExistingMetaAsync(form.Id, ct);
-        var diff = DdlDiffCalculator.Calculate(compiled, existingTables, existingColumns);
+        var page = await LoadPageAsync(pageId, ct);
+        var compiled = PageConfigValidator.ParseValidateAndCompile(page.DraftJson, out var config);
+        var (existingTables, existingColumns, previouslyHadAudit) = await LoadExistingMetaAsync(page.Id, ct);
+        var diff = DdlDiffCalculator.Calculate(compiled, existingTables, existingColumns, previouslyHadAudit);
 
         if (diff.HasDestructiveChanges && !request.ConfirmDestructive)
         {
@@ -61,54 +73,54 @@ public sealed class LowCodePublishService(
 
         var now = DateTime.UtcNow;
         var tenantId = currentTenant.TenantId ?? currentUser.TenantId ?? 0;
-        var newVersion = form.Version + 1;
-        var metaJson = JsonSerializer.Serialize(compiled, AdminJsonOptions.Default);
+        var newVersion = page.PublishedVersion + 1;
+        var ddlJson = JsonSerializer.Serialize(diff.Changes, AdminJsonOptions.Default);
 
         await DbTransactionHelper.ExecuteAsync(db, async () =>
         {
-            // 1. Execute DDL (create tables / alter columns / SQLite table rebuild)
+            // 1. 执行 DDL（建表 / 改列 / SQLite 重建表）
             await ddlExecutor.ExecuteAsync(db, diff, ct);
 
-            // 2. Sync lc_table and lc_column metadata
-            await SyncMetadataAsync(form.Id, form.TenantId, diff, ct);
+            // 2. 同步 lc_table 与 lc_column 元数据
+            await SyncMetadataAsync(page.Id, page.TenantId, diff, ct);
 
-            // 3. Record version snapshot
-            var versionEntity = new LcFormVersion
+            // 3. 写入 lc_page_version 快照
+            var versionEntity = new LcPageVersion
             {
                 Id = SnowFlakeSingle.Instance.NextId(),
-                TenantId = form.TenantId,
-                FormId = form.Id,
+                TenantId = page.TenantId,
+                PageId = page.Id,
                 Version = newVersion,
-                DesignJson = form.DesignJson,
-                MetaJson = metaJson,
+                ConfigJson = page.DraftJson,
+                DdlJson = ddlJson,
                 PublishedBy = currentUser.UserId ?? 0,
                 PublishedAt = now
             };
             await db.Insertable(versionEntity).EnableDiffLogEvent().ExecuteCommandAsync(ct);
 
-            // 4. Create or update sys_menu & permissions
+            // 4. 创建或同步 sys_menu 菜单与按钮权限
             var menuId = await SyncMenuAndPermissionsAsync(
-                form,
-                request.ParentMenuId,
+                page,
+                config,
                 tenantId,
                 now,
                 ct);
 
-            // 5. Update lc_form status & version
-            form.Status = LcFormStatus.Published;
-            form.Version = newVersion;
-            form.PublishedAt = now;
-            form.MenuId = menuId;
+            // 5. 更新 lc_page 状态与版本号
+            page.Status = LcPageStatus.Published;
+            page.PublishedVersion = newVersion;
+            page.PublishedAt = now;
+            page.MenuId = menuId;
 
-            await db.Updateable(form)
-                .UpdateColumns(f => new
+            await db.Updateable(page)
+                .UpdateColumns(p => new
                 {
-                    f.Status,
-                    f.Version,
-                    f.PublishedAt,
-                    f.MenuId,
-                    f.UpdatedAt,
-                    f.UpdatedBy
+                    p.Status,
+                    p.PublishedVersion,
+                    p.PublishedAt,
+                    p.MenuId,
+                    p.UpdatedAt,
+                    p.UpdatedBy
                 })
                 .EnableDiffLogEvent()
                 .ExecuteCommandAsync(ct);
@@ -120,35 +132,54 @@ public sealed class LowCodePublishService(
             PermissionCacheKeys.BumpTenantVersion(cache, tenantId);
         }
 
-        return PublishOutcome.Succeeded(LowCodeDesignService.ToDto(form), diff.Changes);
+        return PublishOutcome.Succeeded(PageConfigService.ToDto(page), diff.Changes);
     }
 
-    private async Task<LcForm> LoadFormAsync(long formId, CancellationToken ct)
-        => await db.Queryable<LcForm>()
-               .Where(f => f.Id == formId)
+    private async Task<LcPage> LoadPageAsync(long pageId, CancellationToken ct)
+        => await db.Queryable<LcPage>()
+               .Where(p => p.Id == pageId)
                .FirstAsync(ct)
-           ?? throw new BizException("低代码表单不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+           ?? throw new BizException("低代码页面不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
 
-    private async Task<(List<LcTable> Tables, List<LcColumn> Columns)> LoadExistingMetaAsync(
-        long formId,
+    private async Task<(List<LcTable> Tables, List<LcColumn> Columns, bool PreviouslyHadAudit)> LoadExistingMetaAsync(
+        long pageId,
         CancellationToken ct)
     {
         var tables = await db.Queryable<LcTable>()
-            .Where(t => t.FormId == formId)
+            .Where(t => t.PageId == pageId)
             .ToListAsync(ct);
 
+        var latestVersion = await db.Queryable<LcPageVersion>()
+            .Where(v => v.PageId == pageId)
+            .OrderByDescending(v => v.Version)
+            .FirstAsync(ct);
+
+        var previouslyHadAudit = false;
+        if (latestVersion is not null && !string.IsNullOrWhiteSpace(latestVersion.ConfigJson))
+        {
+            try
+            {
+                var prevCfg = JsonSerializer.Deserialize<PageConfig>(latestVersion.ConfigJson, JsonOptions);
+                previouslyHadAudit = string.Equals(prevCfg?.Basic?.Audit, "confirmAudit", StringComparison.Ordinal);
+            }
+            catch (JsonException)
+            {
+                previouslyHadAudit = false;
+            }
+        }
+
         if (tables.Count == 0)
-            return (tables, []);
+            return (tables, [], previouslyHadAudit);
 
         var tableIds = tables.Select(t => t.Id).ToList();
         var columns = await db.Queryable<LcColumn>()
             .Where(c => tableIds.Contains(c.TableId))
             .ToListAsync(ct);
 
-        return (tables, columns);
+        return (tables, columns, previouslyHadAudit);
     }
 
-    private async Task SyncMetadataAsync(long formId, long tenantId, DdlDiffResult diff, CancellationToken ct)
+    private async Task SyncMetadataAsync(long pageId, long tenantId, DdlDiffResult diff, CancellationToken ct)
     {
         foreach (var tablePlan in diff.TablePlans)
         {
@@ -158,7 +189,7 @@ public sealed class LowCodePublishService(
                 {
                     Id = SnowFlakeSingle.Instance.NextId(),
                     TenantId = tenantId,
-                    FormId = formId,
+                    PageId = pageId,
                     Role = tablePlan.Role,
                     Code = tablePlan.Code,
                     PhysicalName = tablePlan.PhysicalName,
@@ -206,7 +237,6 @@ public sealed class LowCodePublishService(
                 continue;
             }
 
-            // Active or re-enabled table
             existingTable.Status = LcMetaStatus.Active;
             existingTable.Name = tablePlan.Name;
             existingTable.Sort = tablePlan.Sort;
@@ -296,85 +326,226 @@ public sealed class LowCodePublishService(
     };
 
     private async Task<long> SyncMenuAndPermissionsAsync(
-        LcForm form,
-        long? requestedParentMenuId,
+        LcPage page,
+        PageConfig config,
         long tenantId,
         DateTime now,
         CancellationToken ct)
     {
-        if (form.MenuId.HasValue)
+        var requestedParentId = ParseParentMenuId(config.Menu?.ParentId);
+        var parentMenuId = await ResolveParentMenuIdAsync(requestedParentId, tenantId, ct);
+        var menuClient = ParseMenuClient(config.Menu?.Client);
+        var menuIcon = string.IsNullOrWhiteSpace(config.Menu?.Icon) ? "TableOutlined" : config.Menu.Icon.Trim();
+
+        SysMenu? menu = null;
+        if (page.MenuId.HasValue)
         {
-            var existingMenu = await db.Queryable<SysMenu>()
-                .Where(m => m.Id == form.MenuId.Value && !m.IsDeleted)
+            menu = await db.Queryable<SysMenu>()
+                .Where(m => m.Id == page.MenuId.Value && !m.IsDeleted)
                 .FirstAsync(ct);
+        }
 
-            if (existingMenu is not null)
+        var newlyCreatedMenuIds = new List<long>();
+        if (menu is null)
+        {
+            var viewPermCode = $"lc:{page.Code}:view";
+            var permConflict = await db.Queryable<SysMenu>()
+                .AnyAsync(m => !m.IsDeleted && m.PermissionCode == viewPermCode && m.LowCodeFormId != page.Id, ct);
+            if (permConflict)
             {
-                existingMenu.Title = form.Name;
-                await db.Updateable(existingMenu)
-                    .UpdateColumns(m => new { m.Title, m.UpdatedAt, m.UpdatedBy })
-                    .EnableDiffLogEvent()
-                    .ExecuteCommandAsync(ct);
+                throw new BizException($"菜单权限标识 '{viewPermCode}' 已存在");
+            }
 
-                return existingMenu.Id;
+            var menuSort = config.Menu?.Sort > 0
+                ? config.Menu.Sort
+                : ((await db.Queryable<SysMenu>()
+                    .Where(m => m.ParentId == parentMenuId && !m.IsDeleted)
+                    .MaxAsync(m => (int?)m.Sort) ?? 0) + 1);
+
+            menu = new SysMenu
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                ParentId = parentMenuId,
+                Type = MenuType.Menu,
+                Title = page.Name,
+                Path = $"/lc/{page.Code}",
+                Component = "lowcode/runtime",
+                Icon = menuIcon,
+                PermissionCode = viewPermCode,
+                Sort = menuSort,
+                Visible = true,
+                KeepAlive = false,
+                LowCodeFormId = page.Id,
+                Client = menuClient,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+
+            await db.Insertable(menu).EnableDiffLogEvent().ExecuteCommandAsync(ct);
+            newlyCreatedMenuIds.Add(menu.Id);
+        }
+        else
+        {
+            menu.ParentId = parentMenuId;
+            menu.Title = page.Name;
+            menu.Path = $"/lc/{page.Code}";
+            menu.Component = "lowcode/runtime";
+            menu.Icon = menuIcon;
+            menu.Client = menuClient;
+            if (config.Menu is not null)
+            {
+                menu.Sort = config.Menu.Sort;
+            }
+
+            await db.Updateable(menu)
+                .UpdateColumns(m => new
+                {
+                    m.ParentId,
+                    m.Title,
+                    m.Path,
+                    m.Component,
+                    m.Icon,
+                    m.Sort,
+                    m.Client,
+                    m.UpdatedAt,
+                    m.UpdatedBy
+                })
+                .EnableDiffLogEvent()
+                .ExecuteCommandAsync(ct);
+        }
+
+        // 动态计算期望的子按钮权限码列表，并执行增/改/删同步
+        var desiredButtons = BuildDesiredButtons(page.Code, config);
+        var desiredByCode = desiredButtons.ToDictionary(b => b.PermissionCode, StringComparer.Ordinal);
+
+        var existingButtons = await db.Queryable<SysMenu>()
+            .Where(m => m.ParentId == menu.Id && m.Type == MenuType.Button && !m.IsDeleted)
+            .ToListAsync(ct);
+
+        var existingByCode = new Dictionary<string, SysMenu>(StringComparer.Ordinal);
+        var obsoleteButtonIds = new List<long>();
+
+        foreach (var btn in existingButtons)
+        {
+            if (string.IsNullOrWhiteSpace(btn.PermissionCode) || !desiredByCode.ContainsKey(btn.PermissionCode))
+            {
+                obsoleteButtonIds.Add(btn.Id);
+            }
+            else
+            {
+                existingByCode[btn.PermissionCode] = btn;
             }
         }
 
-        // First publish: create sys_menu + 4 child buttons
-        var parentMenuId = await ResolveParentMenuIdAsync(requestedParentMenuId, tenantId, ct);
-
-        var maxSort = await db.Queryable<SysMenu>()
-            .Where(m => m.ParentId == parentMenuId && !m.IsDeleted)
-            .MaxAsync(m => (int?)m.Sort) ?? 0;
-
-        var viewPermCode = $"lc:{form.Code}:view";
-        var permConflict = await db.Queryable<SysMenu>()
-            .AnyAsync(m => !m.IsDeleted && m.PermissionCode == viewPermCode && m.LowCodeFormId != form.Id, ct);
-        if (permConflict)
+        if (obsoleteButtonIds.Count > 0)
         {
-            throw new BizException($"菜单权限标识 '{viewPermCode}' 已存在");
+            await db.SoftDeleteAsync<SysMenu>(m => obsoleteButtonIds.Contains(m.Id), currentUser.UserId);
+            using (db.WithoutTenantFilter())
+            {
+                await db.SoftDeleteAsync<SysTenantMenu>(tm => obsoleteButtonIds.Contains(tm.MenuId), currentUser.UserId);
+                await db.SoftDeleteAsync<SysRoleMenu>(rm => obsoleteButtonIds.Contains(rm.MenuId), currentUser.UserId);
+            }
         }
 
-        var menu = new SysMenu
+        var buttonsToInsert = new List<SysMenu>();
+        foreach (var desired in desiredButtons)
         {
-            Id = SnowFlakeSingle.Instance.NextId(),
-            ParentId = parentMenuId,
-            Type = MenuType.Menu,
-            Title = form.Name,
-            Path = $"/lowcode/runtime/{form.Code}",
-            Component = "lowcode/runtime",
-            Icon = "TableOutlined",
-            PermissionCode = viewPermCode,
-            Sort = maxSort + 1,
-            Visible = true,
-            KeepAlive = false,
-            LowCodeFormId = form.Id,
-            Client = MenuClient.All,
-            CreatedAt = now,
-            UpdatedAt = now
-        };
+            if (existingByCode.TryGetValue(desired.PermissionCode, out var existingBtn))
+            {
+                if (existingBtn.Title != desired.Title || existingBtn.Sort != desired.Sort || existingBtn.Client != menuClient)
+                {
+                    existingBtn.Title = desired.Title;
+                    existingBtn.Sort = desired.Sort;
+                    existingBtn.Client = menuClient;
+                    await db.Updateable(existingBtn)
+                        .UpdateColumns(m => new { m.Title, m.Sort, m.Client, m.UpdatedAt, m.UpdatedBy })
+                        .EnableDiffLogEvent()
+                        .ExecuteCommandAsync(ct);
+                }
+            }
+            else
+            {
+                var newBtn = BuildButtonMenu(
+                    menu.Id,
+                    page.Id,
+                    desired.Title,
+                    desired.PermissionCode,
+                    desired.Sort,
+                    menuClient,
+                    now);
+                buttonsToInsert.Add(newBtn);
+            }
+        }
 
-        var buttons = new List<SysMenu>
+        if (buttonsToInsert.Count > 0)
         {
-            BuildButtonMenu(menu.Id, form.Id, "新增", $"lc:{form.Code}:add", 1, now),
-            BuildButtonMenu(menu.Id, form.Id, "编辑", $"lc:{form.Code}:edit", 2, now),
-            BuildButtonMenu(menu.Id, form.Id, "删除", $"lc:{form.Code}:delete", 3, now),
-            BuildButtonMenu(menu.Id, form.Id, "打印", $"lc:{form.Code}:print", 4, now)
-        };
+            await db.Insertable(buttonsToInsert).EnableDiffLogEvent().ExecuteCommandAsync(ct);
+            newlyCreatedMenuIds.AddRange(buttonsToInsert.Select(b => b.Id));
+        }
 
-        await db.Insertable(menu).EnableDiffLogEvent().ExecuteCommandAsync(ct);
-        await db.Insertable(buttons).EnableDiffLogEvent().ExecuteCommandAsync(ct);
-
-        var allCreatedIds = new List<long>(5) { menu.Id };
-        allCreatedIds.AddRange(buttons.Select(b => b.Id));
-
-        if (tenantId > 0)
+        if (tenantId > 0 && newlyCreatedMenuIds.Count > 0)
         {
-            await GrantMenusToTenantAndAdminRolesAsync(tenantId, allCreatedIds, now, ct);
+            await GrantMenusToTenantAndAdminRolesAsync(tenantId, newlyCreatedMenuIds, now, ct);
         }
 
         return menu.Id;
     }
+
+    private static List<(string Title, string PermissionCode, int Sort)> BuildDesiredButtons(
+        string pageCode,
+        PageConfig config)
+    {
+        var result = new List<(string Title, string PermissionCode, int Sort)>();
+        var sort = 1;
+
+        var auditEnabled = string.Equals(config.Basic.Audit, "confirmAudit", StringComparison.Ordinal);
+        var builtin = config.Actions?.Builtin ?? new BuiltinActionsConfig
+        {
+            Add = true,
+            Edit = true,
+            Delete = true,
+            Export = true,
+            Print = true,
+            Confirm = auditEnabled,
+            Audit = auditEnabled
+        };
+
+        if (builtin.Add) result.Add(("新增", $"lc:{pageCode}:add", sort++));
+        if (builtin.Edit) result.Add(("编辑", $"lc:{pageCode}:edit", sort++));
+        if (builtin.Delete) result.Add(("删除", $"lc:{pageCode}:delete", sort++));
+        if (builtin.Export) result.Add(("导出", $"lc:{pageCode}:export", sort++));
+        if (builtin.Print) result.Add(("打印", $"lc:{pageCode}:print", sort++));
+        if (auditEnabled && builtin.Confirm) result.Add(("确认", $"lc:{pageCode}:confirm", sort++));
+        if (auditEnabled && builtin.Audit) result.Add(("审核", $"lc:{pageCode}:audit", sort++));
+
+        foreach (var custom in config.Actions?.Custom ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(custom.Code))
+                continue;
+
+            var label = string.IsNullOrWhiteSpace(custom.Label) ? custom.Code : custom.Label.Trim();
+            result.Add((label, $"lc:{pageCode}:action:{custom.Code.Trim()}", sort++));
+        }
+
+        return result;
+    }
+
+    private static long? ParseParentMenuId(string? parentId)
+    {
+        if (string.IsNullOrWhiteSpace(parentId))
+            return null;
+
+        return long.TryParse(parentId.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
+            ? parsed
+            : null;
+    }
+
+    private static MenuClient ParseMenuClient(string? client) => client?.Trim().ToLowerInvariant() switch
+    {
+        "web" => MenuClient.Web,
+        "mobile" => MenuClient.Mobile,
+        _ => MenuClient.All
+    };
 
     private async Task<long> ResolveParentMenuIdAsync(
         long? requestedParentMenuId,
@@ -389,7 +560,7 @@ public sealed class LowCodePublishService(
                 ?? throw new BizException("指定的上级菜单不存在");
 
             if (parent.Type == MenuType.Button)
-                throw new BizException("不能将表单发布到按钮类型菜单下");
+                throw new BizException("不能将页面发布到按钮类型菜单下");
 
             if (!currentUser.IsSuperAdmin && tenantId > 0)
             {
@@ -406,7 +577,7 @@ public sealed class LowCodePublishService(
         }
 
         var defaultLowCodeDir = await db.Queryable<SysMenu>()
-            .Where(m => !m.IsDeleted && m.Type == MenuType.Directory && (m.Path == "/lowcode" || m.Title == "低代码平台"))
+            .Where(m => !m.IsDeleted && m.Type == MenuType.Directory && (m.Path == "/lc" || m.Title == "低代码平台"))
             .OrderBy(m => m.Sort)
             .FirstAsync(ct);
 
@@ -445,7 +616,6 @@ public sealed class LowCodePublishService(
                 await db.Insertable(tenantGrants).ExecuteCommandAsync(ct);
             }
 
-            // Grant to current tenant's admin roles (if any)
             var tenantAdminUserIds = await db.Queryable<SysUser>()
                 .Where(u => u.TenantId == tenantId && u.IsTenantAdmin && !u.IsDeleted)
                 .Select(u => u.Id)
@@ -513,10 +683,11 @@ public sealed class LowCodePublishService(
 
     private static SysMenu BuildButtonMenu(
         long parentId,
-        long formId,
+        long pageId,
         string title,
         string permissionCode,
         int sort,
+        MenuClient client,
         DateTime now) => new()
     {
         Id = SnowFlakeSingle.Instance.NextId(),
@@ -530,8 +701,8 @@ public sealed class LowCodePublishService(
         Sort = sort,
         Visible = false,
         KeepAlive = false,
-        LowCodeFormId = formId,
-        Client = MenuClient.All,
+        LowCodeFormId = pageId,
+        Client = client,
         CreatedAt = now,
         UpdatedAt = now
     };

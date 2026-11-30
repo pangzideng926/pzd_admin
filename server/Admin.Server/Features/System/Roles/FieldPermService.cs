@@ -2,7 +2,7 @@ using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
-using Admin.Server.Features.LowCode.Designs;
+using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.Runtime;
 using Admin.Server.Features.System.Auth;
@@ -12,21 +12,27 @@ using SqlSugar;
 
 namespace Admin.Server.Features.System.Roles;
 
+/// <summary>
+/// 角色字段权限配置服务接口。
+/// </summary>
 public interface IFieldPermService
 {
-    Task<FieldPermFormDto> GetFieldPermsAsync(long roleId, long formId, CancellationToken ct = default);
-    Task SaveFieldPermsAsync(long roleId, long formId, SaveFieldPermsRequest request, CancellationToken ct = default);
+    Task<FieldPermPageDto> GetFieldPermsAsync(long roleId, long pageId, CancellationToken ct = default);
+    Task SaveFieldPermsAsync(long roleId, long pageId, SaveFieldPermsRequest request, CancellationToken ct = default);
 }
 
+/// <summary>
+/// 角色字段权限配置服务实现（字段路径统一使用 <c>header.{field}</c> 与 <c>details.{detailCode}.{field}</c>）。
+/// </summary>
 public sealed class FieldPermService(
     ISqlSugarClient db,
     ICurrentTenant currentTenant,
     ICurrentUser currentUser,
     IMemoryCache cache) : IFieldPermService
 {
-    public async Task<FieldPermFormDto> GetFieldPermsAsync(
+    public async Task<FieldPermPageDto> GetFieldPermsAsync(
         long roleId,
-        long formId,
+        long pageId,
         CancellationToken ct = default)
     {
         var roleExists = await db.Queryable<SysRole>()
@@ -36,13 +42,13 @@ public sealed class FieldPermService(
             throw new BizException("角色不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
         }
 
-        var form = await db.Queryable<LcForm>()
-            .Where(f => f.Id == formId)
+        var page = await db.Queryable<LcPage>()
+            .Where(p => p.Id == pageId)
             .FirstAsync(ct)
-            ?? throw new BizException("低代码表单不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+            ?? throw new BizException("低代码页面不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
 
         var savedPerms = await db.Queryable<SysFieldPerm>()
-            .Where(fp => fp.RoleId == roleId && fp.FormId == formId)
+            .Where(fp => fp.RoleId == roleId && fp.PageId == pageId)
             .ToListAsync(ct);
 
         var modeByPath = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -55,7 +61,7 @@ public sealed class FieldPermService(
         }
 
         var tables = await db.Queryable<LcTable>()
-            .Where(t => t.FormId == formId && t.Status == LcMetaStatus.Active)
+            .Where(t => t.PageId == pageId && t.Status == LcMetaStatus.Active)
             .OrderBy(t => t.Role)
             .OrderBy(t => t.Sort)
             .ToListAsync(ct);
@@ -77,10 +83,10 @@ public sealed class FieldPermService(
             foreach (var table in tables)
             {
                 var tableCols = colsByTableId.GetValueOrDefault(table.Id, []);
-                var isMain = table.Role == LcTableRole.Main;
+                var isHeader = table.Role == LcTableRole.Header;
                 var fields = tableCols.Select(col =>
                 {
-                    var fieldPath = isMain ? col.Code : $"{table.Code}.{col.Code}";
+                    var fieldPath = BuildFieldPath(isHeader, table.Code, col.Code);
                     var mode = modeByPath.TryGetValue(fieldPath, out var savedMode)
                         ? savedMode
                         : FieldPermissionMode.Editable;
@@ -104,15 +110,15 @@ public sealed class FieldPermService(
                 });
             }
         }
-        else if (!string.IsNullOrWhiteSpace(form.DesignJson))
+        else if (!string.IsNullOrWhiteSpace(page.DraftJson))
         {
-            var compiled = LowCodeMetaValidator.ParseValidateAndCompile(form.Code, form.DesignJson);
+            var compiled = PageConfigValidator.ParseValidateAndCompile(page.DraftJson, out _);
             foreach (var table in compiled.AllTables)
             {
-                var isMain = table.Role == LcTableRole.Main;
+                var isHeader = table.Role == LcTableRole.Header;
                 var fields = table.Columns.Select(col =>
                 {
-                    var fieldPath = isMain ? col.Code : $"{table.Code}.{col.Code}";
+                    var fieldPath = BuildFieldPath(isHeader, table.Code, col.Code);
                     var mode = modeByPath.TryGetValue(fieldPath, out var savedMode)
                         ? savedMode
                         : FieldPermissionMode.Editable;
@@ -137,18 +143,18 @@ public sealed class FieldPermService(
             }
         }
 
-        return new FieldPermFormDto
+        return new FieldPermPageDto
         {
-            FormId = form.Id,
-            FormCode = form.Code,
-            FormName = form.Name,
+            PageId = page.Id,
+            PageCode = page.Code,
+            PageName = page.Name,
             Groups = groups
         };
     }
 
     public async Task SaveFieldPermsAsync(
         long roleId,
-        long formId,
+        long pageId,
         SaveFieldPermsRequest request,
         CancellationToken ct = default)
     {
@@ -161,11 +167,11 @@ public sealed class FieldPermService(
             throw new BizException("角色不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
         }
 
-        var formExists = await db.Queryable<LcForm>()
-            .AnyAsync(f => f.Id == formId, ct);
-        if (!formExists)
+        var pageExists = await db.Queryable<LcPage>()
+            .AnyAsync(p => p.Id == pageId, ct);
+        if (!pageExists)
         {
-            throw new BizException("低代码表单不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+            throw new BizException("低代码页面不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
         }
 
         var tenantId = currentTenant.TenantId ?? currentUser.TenantId ?? 0;
@@ -194,7 +200,7 @@ public sealed class FieldPermService(
             Id = SnowFlakeSingle.Instance.NextId(),
             TenantId = tenantId,
             RoleId = roleId,
-            FormId = formId,
+            PageId = pageId,
             FieldPath = kvp.Key,
             Mode = kvp.Value
         }).ToList();
@@ -202,7 +208,7 @@ public sealed class FieldPermService(
         await DbTransactionHelper.ExecuteAsync(db, async () =>
         {
             await db.SoftDeleteAsync<SysFieldPerm>(
-                fp => fp.TenantId == tenantId && fp.RoleId == roleId && fp.FormId == formId,
+                fp => fp.TenantId == tenantId && fp.RoleId == roleId && fp.PageId == pageId,
                 currentUser.UserId);
 
             if (entities.Count > 0)
@@ -216,6 +222,9 @@ public sealed class FieldPermService(
             PermissionCacheKeys.BumpTenantVersion(cache, tenantId);
         }
     }
+
+    private static string BuildFieldPath(bool isHeader, string tableCode, string colCode)
+        => isHeader ? $"header.{colCode}" : $"details.{tableCode}.{colCode}";
 
     private static string NormalizeMode(string? mode) => mode switch
     {

@@ -301,7 +301,9 @@ public sealed class TenantService(
         {
             if (string.Equals(menu.Path, "/system/tenants", StringComparison.OrdinalIgnoreCase)
                 || (menu.PermissionCode?.StartsWith("system:tenant:", StringComparison.OrdinalIgnoreCase) ?? false)
-                || string.Equals(menu.PermissionCode, "system:log:clean", StringComparison.OrdinalIgnoreCase))
+                || string.Equals(menu.PermissionCode, "system:log:clean", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(menu.Path, "/lc/datasources", StringComparison.OrdinalIgnoreCase)
+                || (menu.PermissionCode?.StartsWith("lowcode:datasource:", StringComparison.OrdinalIgnoreCase) ?? false))
             {
                 if (excluded.Add(menu.Id))
                     queue.Enqueue(menu.Id);

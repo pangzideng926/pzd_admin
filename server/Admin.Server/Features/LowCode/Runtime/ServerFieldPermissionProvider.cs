@@ -7,6 +7,9 @@ using SqlSugar;
 
 namespace Admin.Server.Features.LowCode.Runtime;
 
+/// <summary>
+/// 基于角色字段权限表 <c>sys_field_perm</c> 的字段权限解析实现（多角色取最宽松并集：Editable &gt; ReadOnly &gt; Hidden）。
+/// </summary>
 public sealed class ServerFieldPermissionProvider(
     ISqlSugarClient db,
     IMemoryCache cache) : IFieldPermissionProvider
@@ -15,17 +18,17 @@ public sealed class ServerFieldPermissionProvider(
         new Dictionary<string, string>(StringComparer.Ordinal);
 
     public async Task<IReadOnlyDictionary<string, string>> GetFieldPermissionsAsync(
-        long formId,
+        long pageId,
         long userId,
         long tenantId,
         CancellationToken ct = default)
     {
-        if (formId <= 0 || userId <= 0 || tenantId <= 0)
+        if (pageId <= 0 || userId <= 0 || tenantId <= 0)
             return Empty;
 
         var permVerGlobal = PermissionCacheKeys.GetGlobalVersion(cache);
         var permVerTenant = PermissionCacheKeys.GetTenantVersion(cache, tenantId);
-        var cacheKey = $"field-perm:{tenantId}:{permVerGlobal}:{permVerTenant}:{formId}:{userId}";
+        var cacheKey = $"field-perm:{tenantId}:{permVerGlobal}:{permVerTenant}:{pageId}:{userId}";
 
         var resolved = await cache.GetOrCreateAsync(cacheKey, async entry =>
         {
@@ -62,7 +65,7 @@ public sealed class ServerFieldPermissionProvider(
                 var rows = await db.Queryable<SysFieldPerm>()
                     .Where(fp => !fp.IsDeleted
                                  && fp.TenantId == tenantId
-                                 && fp.FormId == formId
+                                 && fp.PageId == pageId
                                  && activeRoleIds.Contains(fp.RoleId))
                     .ToListAsync(ct);
 
@@ -92,7 +95,7 @@ public sealed class ServerFieldPermissionProvider(
                     var bestRank = 0;
                     foreach (var roleId in activeRoleIds)
                     {
-                        // If an active role has no explicit row for a field path, its effective mode is Editable (3).
+                        // 某启用角色未显式配置该字段时，视为默认 Editable (3)
                         var roleRank = explicitModes.TryGetValue((roleId, fieldPath), out var rank)
                             ? rank
                             : 3;

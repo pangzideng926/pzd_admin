@@ -85,13 +85,13 @@ public sealed class PrintService(
 
     public async Task<PrintFormFieldsDto> GetFormFieldsAsync(long formId, CancellationToken ct = default)
     {
-        var form = await db.Queryable<LcForm>()
-            .Where(f => f.Id == formId)
+        var page = await db.Queryable<LcPage>()
+            .Where(p => p.Id == formId)
             .FirstAsync(ct)
-            ?? throw new BizException("低代码表单不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+            ?? throw new BizException("低代码页面不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
 
         var tables = await db.Queryable<LcTable>()
-            .Where(t => t.FormId == form.Id && t.Status == LcMetaStatus.Active)
+            .Where(t => t.PageId == page.Id && t.Status == LcMetaStatus.Active)
             .OrderBy(t => t.Role)
             .OrderBy(t => t.Sort)
             .OrderBy(t => t.Id)
@@ -112,8 +112,8 @@ public sealed class PrintService(
                 g => g.Key,
                 g => g.Select(ToFieldItem).ToList());
 
-        var mainTable = tables.FirstOrDefault(t => t.Role == LcTableRole.Main);
-        var mainFields = mainTable is not null && columnsByTable.TryGetValue(mainTable.Id, out var mCols)
+        var headerTable = tables.FirstOrDefault(t => t.Role == LcTableRole.Header);
+        var mainFields = headerTable is not null && columnsByTable.TryGetValue(headerTable.Id, out var mCols)
             ? mCols
             : [];
 
@@ -129,9 +129,9 @@ public sealed class PrintService(
 
         return new PrintFormFieldsDto
         {
-            FormId = form.Id,
-            FormCode = form.Code,
-            FormName = form.Name,
+            FormId = page.Id,
+            FormCode = page.Code,
+            FormName = page.Name,
             MainFields = mainFields,
             DetailTables = detailTables
         };
@@ -240,35 +240,35 @@ public sealed class PrintService(
             return null;
         }
 
-        var form = await db.Queryable<LcForm>()
-            .Where(f => f.Id == formId.Value)
+        var page = await db.Queryable<LcPage>()
+            .Where(p => p.Id == formId.Value)
             .FirstAsync(ct)
-            ?? throw new BizException("关联的低代码表单不存在");
+            ?? throw new BizException("关联的低代码页面不存在");
 
-        return form.Name;
+        return page.Name;
     }
 
     private async Task<Dictionary<long, string>> LoadFormNamesAsync(
         IReadOnlyCollection<PrintTemplate> templates,
         CancellationToken ct)
     {
-        var formIds = templates
+        var pageIds = templates
             .Where(t => t.LowCodeFormId.HasValue)
             .Select(t => t.LowCodeFormId!.Value)
             .Distinct()
             .ToList();
 
-        if (formIds.Count == 0)
+        if (pageIds.Count == 0)
         {
             return [];
         }
 
-        var forms = await db.Queryable<LcForm>()
-            .Where(f => formIds.Contains(f.Id))
-            .Select(f => new { f.Id, f.Name })
+        var pages = await db.Queryable<LcPage>()
+            .Where(p => pageIds.Contains(p.Id))
+            .Select(p => new { p.Id, p.Name })
             .ToListAsync(ct);
 
-        return forms.ToDictionary(f => f.Id, f => f.Name);
+        return pages.ToDictionary(p => p.Id, p => p.Name);
     }
 
     private static string NormalizePaperType(string paperType)

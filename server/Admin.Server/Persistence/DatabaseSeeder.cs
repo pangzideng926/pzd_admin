@@ -175,14 +175,20 @@ public static class DatabaseSeeder
             ("导出日志", "system:log:export", 1),
             ("清理日志", "system:log:clean", 2));
 
-        // LowCode
-        var lowCodeDir = await EnsureMenu(0, MenuType.Directory, "低代码平台", "/lowcode", null, "AppstoreOutlined", null, 20);
-        var lowCodeFormsMenu = await EnsureMenu(lowCodeDir.Id, MenuType.Menu, "表单设计", "/lowcode/forms", "lowcode/forms", "FormOutlined", "lowcode:form:view", 1);
-        await EnsureButtons(lowCodeFormsMenu.Id,
-            ("新增表单", "lowcode:form:add", 1),
-            ("编辑表单", "lowcode:form:edit", 2),
-            ("删除表单", "lowcode:form:delete", 3),
-            ("发布表单", "lowcode:form:publish", 4));
+        // 低代码平台
+        var lowCodeDir = await EnsureMenu(0, MenuType.Directory, "低代码平台", "/lc", null, "AppstoreOutlined", null, 20);
+        var lowCodePagesMenu = await EnsureMenu(lowCodeDir.Id, MenuType.Menu, "页面配置", "/lc/pages", "lowcode/config", "FormOutlined", "lowcode:page:view", 1);
+        await EnsureButtons(lowCodePagesMenu.Id,
+            ("新增页面", "lowcode:page:add", 1),
+            ("编辑页面", "lowcode:page:edit", 2),
+            ("删除页面", "lowcode:page:delete", 3),
+            ("发布页面", "lowcode:page:publish", 4));
+
+        var lowCodeDataSourcesMenu = await EnsureMenu(lowCodeDir.Id, MenuType.Menu, "SQL 数据源", "/lc/datasources", "lowcode/datasources", "DatabaseOutlined", "lowcode:datasource:view", 2);
+        await EnsureButtons(lowCodeDataSourcesMenu.Id,
+            ("新增数据源", "lowcode:datasource:add", 1),
+            ("编辑数据源", "lowcode:datasource:edit", 2),
+            ("删除数据源", "lowcode:datasource:delete", 3));
 
         // Print
         var printDir = await EnsureMenu(0, MenuType.Directory, "打印管理", "/print", null, "PrinterOutlined", null, 30);
