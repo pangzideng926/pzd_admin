@@ -2,18 +2,28 @@ import { describe, expect, it } from 'vitest';
 import validateCasesFixture from '../../../../docs/test-fixtures/lowcode-validate-cases.json';
 import {
   CONTROL_DATATYPE_COMPATIBILITY,
+  DocStatus,
   RESERVED_PAGE_COLUMN_NAMES,
+  convertLegacyActionsToPageActions,
+  normalizePageConfig,
   type FieldControlType,
   type FieldDataType,
   type PageConfig,
+  type SystemPageSourceDescriptor,
 } from './pageConfigTypes';
-import { validateConfig } from './validateConfig';
+import {
+  toPhysicalColumnName,
+  validateConfig,
+  validateConfigAgainstSystemSource,
+} from './validateConfig';
 
 function makeValidConfig(): PageConfig {
   return {
     basic: {
       code: 'purchase_order',
       name: '采购订单',
+      category: 'business',
+      storage: 'auto',
       layout: 'masterDetail',
       audit: 'confirmAudit',
       openMode: 'drawer',
@@ -36,7 +46,7 @@ function makeValidConfig(): PageConfig {
           required: true,
           unique: true,
           default: { type: 'serial' },
-          form: { group: 'base_info', span: 1 },
+          form: { group: 'base_info', span: 1, readonly: true },
           list: { show: true, width: 160, sortable: true, quickFilter: true },
         },
         {
@@ -108,6 +118,8 @@ function makeValidConfig(): PageConfig {
       {
         code: 'items',
         title: '采购明细',
+        kind: 'edit',
+        blankRow: true,
         allowAdd: true,
         allowDelete: true,
         minRows: 1,
@@ -129,6 +141,7 @@ function makeValidConfig(): PageConfig {
             scale: 2,
             control: 'decimal',
             required: true,
+            slot: 'plan',
           },
           {
             code: 'price',
@@ -150,28 +163,67 @@ function makeValidConfig(): PageConfig {
         ],
       },
     ],
-    actions: {
-      builtin: {
-        add: true,
-        edit: true,
-        delete: true,
-        export: true,
-        print: true,
-        confirm: true,
-        audit: true,
+    actions: [
+      {
+        code: 'new',
+        label: '新增',
+        sort: 1,
+        scope: 'toolbar',
+        handler: 'builtin.new',
+        permission: 'create',
+        enabled: true,
       },
-      custom: [
-        {
-          code: 'close_order',
-          label: '结案',
-          position: ['listToolbar', 'row', 'detailToolbar'],
-          confirmText: '确认结案所选采购订单？',
-          visibleWhen: { '==': [{ var: 'doc_status' }, 2] },
-          handler: 'close',
-          multiple: true,
-        },
-      ],
-    },
+      {
+        code: 'edit',
+        label: '编辑',
+        sort: 2,
+        scope: 'row',
+        handler: 'builtin.edit',
+        permission: 'update',
+        enabled: true,
+      },
+      {
+        code: 'delete',
+        label: '删除',
+        sort: 3,
+        scope: 'batch',
+        handler: 'builtin.delete',
+        permission: 'delete',
+        enabled: true,
+        blockedWhenHeld: true,
+      },
+      {
+        code: 'confirm',
+        label: '确认',
+        sort: 4,
+        scope: 'batch',
+        handler: 'builtin.flow.confirm',
+        permission: 'audit',
+        enabled: true,
+        blockedWhenHeld: true,
+      },
+      {
+        code: 'audit',
+        label: '审核',
+        sort: 5,
+        scope: 'batch',
+        handler: 'builtin.flow.audit',
+        permission: 'audit',
+        enabled: true,
+        blockedWhenHeld: true,
+      },
+      {
+        code: 'close_order',
+        label: '结案',
+        sort: 6,
+        scope: 'detailToolbar',
+        handler: 'plugin.close',
+        permission: 'other',
+        confirmText: '确认结案所选采购订单？',
+        visibleWhen: { '==': [{ var: 'doc_status' }, DocStatus.Audited] },
+        enabled: true,
+      },
+    ],
     prints: [{ templateCode: 'po_default', isDefault: true }],
     rules: [
       {
@@ -208,6 +260,109 @@ function makeValidConfig(): PageConfig {
   };
 }
 
+function makeDemoSystemSource(): SystemPageSourceDescriptor {
+  return {
+    code: 'demo_order',
+    name: '示例业务订单',
+    category: 'business',
+    auditMode: 'confirmAudit',
+    headerTable: 'sys_demo_order',
+    detailTables: [
+      {
+        code: 'lines',
+        title: '订单明细',
+        physicalTable: 'sys_demo_order_line',
+        fields: [
+          {
+            code: 'item_name',
+            label: '品名',
+            dataType: 'string',
+            length: 120,
+            control: 'input',
+            editable: true,
+            required: true,
+            unique: false,
+            filterable: true,
+            sortable: false,
+          },
+          {
+            code: 'qty',
+            label: '数量',
+            dataType: 'decimal',
+            precision: 18,
+            scale: 4,
+            control: 'decimal',
+            editable: true,
+            required: true,
+            unique: false,
+            filterable: false,
+            sortable: true,
+          },
+        ],
+      },
+    ],
+    headerFields: [
+      {
+        code: 'order_no',
+        label: '订单号',
+        dataType: 'string',
+        length: 64,
+        control: 'serial',
+        editable: false,
+        required: true,
+        unique: true,
+        filterable: true,
+        sortable: true,
+      },
+      {
+        code: 'customer_name',
+        label: '客户名称',
+        dataType: 'string',
+        length: 120,
+        control: 'input',
+        editable: true,
+        required: true,
+        unique: false,
+        filterable: true,
+        sortable: false,
+      },
+    ],
+    detailFieldsByTable: {
+      lines: [
+        {
+          code: 'item_name',
+          label: '品名',
+          dataType: 'string',
+          length: 120,
+          control: 'input',
+          editable: true,
+          required: true,
+          unique: false,
+          filterable: true,
+          sortable: false,
+        },
+        {
+          code: 'qty',
+          label: '数量',
+          dataType: 'decimal',
+          precision: 18,
+          scale: 4,
+          control: 'decimal',
+          editable: true,
+          required: true,
+          unique: false,
+          filterable: false,
+          sortable: true,
+        },
+      ],
+    },
+    allowedActions: ['builtin.new', 'builtin.edit', 'builtin.delete', 'builtin.flow.confirm'],
+    statusFields: ['prod_status'],
+    filterableFields: ['order_no', 'customer_name'],
+    sortableFields: ['order_no'],
+  };
+}
+
 describe('validateConfig', () => {
   it('accepts a complete valid masterDetail config', () => {
     expect(validateConfig(makeValidConfig())).toEqual([]);
@@ -223,14 +378,14 @@ describe('validateConfig', () => {
     expect(validateConfig(config)).toEqual([]);
   });
 
-  it('validates code regex on page, detail, field, group, and custom action codes', () => {
+  it('validates code regex on page, detail, field, group, and action codes', () => {
     const config = makeValidConfig();
     config.basic.code = '1Invalid';
     config.header.groups![0].code = 'BadGroup';
     config.header.fields[0].code = 'order-no';
     config.details[0].code = 'Items';
     config.details[0].fields[0].code = 'a'.repeat(31);
-    config.actions.custom[0].code = '_leading_underscore';
+    config.actions[5].code = '_leading_underscore';
 
     const errors = validateConfig(config);
     expect(errors).toEqual(
@@ -240,7 +395,7 @@ describe('validateConfig', () => {
         expect.objectContaining({ code: 'INVALID_CODE', path: 'header.fields[0].code' }),
         expect.objectContaining({ code: 'INVALID_CODE', path: 'details[0].code' }),
         expect.objectContaining({ code: 'INVALID_CODE', path: 'details[0].fields[0].code' }),
-        expect.objectContaining({ code: 'INVALID_CODE', path: 'actions.custom[0].code' }),
+        expect.objectContaining({ code: 'INVALID_CODE', path: 'actions[5].code' }),
       ]),
     );
   });
@@ -271,10 +426,12 @@ describe('validateConfig', () => {
     // Duplicate group
     config.header.groups!.push({ code: 'base_info', title: '重复分组' });
     // Duplicate action
-    config.actions.custom.push({
+    config.actions.push({
       code: 'close_order',
       label: '重复操作',
-      position: ['row'],
+      sort: 7,
+      scope: 'row',
+      handler: 'plugin.close',
     });
     // Duplicate detail table
     config.details.push({
@@ -286,9 +443,9 @@ describe('validateConfig', () => {
     });
 
     const errors = validateConfig(config);
-    expect(errors.some((e) => e.code === 'DUPLICATE_CODE' && e.path === 'header.fields[8].code')).toBe(
-      true,
-    );
+    expect(
+      errors.some((e) => e.code === 'DUPLICATE_CODE' && e.path === 'header.fields[8].code'),
+    ).toBe(true);
     expect(
       errors.some((e) => e.code === 'DUPLICATE_CODE' && e.path === 'details[0].fields[5].code'),
     ).toBe(true);
@@ -296,18 +453,28 @@ describe('validateConfig', () => {
       errors.some((e) => e.code === 'DUPLICATE_CODE' && e.path === 'header.groups[2].code'),
     ).toBe(true);
     expect(
-      errors.some((e) => e.code === 'DUPLICATE_CODE' && e.path === 'actions.custom[1].code'),
+      errors.some((e) => e.code === 'DUPLICATE_CODE' && e.path === 'actions[6].code'),
     ).toBe(true);
-    expect(errors.some((e) => e.code === 'DUPLICATE_CODE' && e.path === 'details[1].code')).toBe(
-      true,
-    );
+    expect(
+      errors.some((e) => e.code === 'DUPLICATE_CODE' && e.path === 'details[1].code'),
+    ).toBe(true);
     // Cross-table reuse of order_no is valid
     expect(errors.some((e) => e.path === 'details[0].fields[4].code')).toBe(false);
   });
 
-  it('rejects all 16 reserved column names on header and detail fields', () => {
+  it('rejects all 21 reserved column names (including WP3 system columns) on header and detail fields', () => {
     const reservedList = Array.from(RESERVED_PAGE_COLUMN_NAMES);
-    expect(reservedList).toHaveLength(16);
+    expect(reservedList).toHaveLength(21);
+    expect(reservedList).toEqual(
+      expect.arrayContaining([
+        'version',
+        'row_version',
+        'closed_by',
+        'closed_at',
+        'progress',
+        'no_source',
+      ]),
+    );
 
     const config = makeValidConfig();
     config.header.fields = reservedList.map((col) => ({
@@ -330,7 +497,7 @@ describe('validateConfig', () => {
     const detailReserved = errors.filter(
       (e) => e.code === 'RESERVED_COLUMN' && e.path.startsWith('details[0].fields'),
     );
-    expect(headerReserved).toHaveLength(16);
+    expect(headerReserved).toHaveLength(21);
     expect(detailReserved).toHaveLength(2);
   });
 
@@ -570,6 +737,408 @@ describe('validateConfig', () => {
       ]),
     );
     expect(errors.some((e) => e.path.startsWith('rules[6]'))).toBe(false);
+  });
+
+  describe('WP3 扩展契约与校验对齐', () => {
+    it('校验 category、storage/systemSource、details[].kind、field.slot 与 statusFields', () => {
+      const config = makeValidConfig();
+      config.basic.category = 'unknown' as never;
+      config.basic.storage = 'bad_storage' as never;
+      config.details[0].kind = 'invalid_kind' as never;
+      config.details[0].fields[1].slot = 'bad-slot!';
+      config.statusFields = [
+        {
+          code: 'order_no',
+          label: '',
+          initial: 'missing_init',
+          values: [
+            { code: 'draft', label: '草稿' },
+            { code: 'draft', label: '重复' },
+          ],
+          transitions: [{ from: ['unknown'], to: 'bad_to', by: {} }],
+        },
+      ];
+
+      const errors = validateConfig(config);
+      expect(errors).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'INVALID_ENUM', path: 'basic.category' }),
+          expect.objectContaining({ code: 'INVALID_ENUM', path: 'basic.storage' }),
+          expect.objectContaining({ code: 'INVALID_ENUM', path: 'details[0].kind' }),
+          expect.objectContaining({ code: 'INVALID_SLOT', path: 'details[0].fields[1].slot' }),
+          expect.objectContaining({ code: 'DUPLICATE_CODE', path: 'statusFields[0].code' }),
+          expect.objectContaining({ code: 'REQUIRED_VALUE', path: 'statusFields[0].label' }),
+          expect.objectContaining({
+            code: 'DUPLICATE_CODE',
+            path: 'statusFields[0].values[1].code',
+          }),
+          expect.objectContaining({
+            code: 'INVALID_STATUS_INITIAL',
+            path: 'statusFields[0].initial',
+          }),
+          expect.objectContaining({
+            code: 'INVALID_STATUS_TRANSITION',
+            path: 'statusFields[0].transitions[0].from',
+          }),
+          expect.objectContaining({
+            code: 'INVALID_STATUS_TRANSITION',
+            path: 'statusFields[0].transitions[0].to',
+          }),
+          expect.objectContaining({
+            code: 'INVALID_STATUS_TRANSITION',
+            path: 'statusFields[0].transitions[0].by',
+          }),
+        ]),
+      );
+    });
+
+    it('校验 PageAction scope、permission、handler 及 rules level/stages/requireLinked/ref', () => {
+      const config = makeValidConfig();
+      config.actions.push({
+        code: 'bad_act',
+        label: '异常动作',
+        sort: 99,
+        scope: 'unknown_scope' as never,
+        handler: 'builtin.unknown',
+        permission: 'invalid_perm' as never,
+      });
+      config.rules = [
+        {
+          id: 'bad_rule_enums',
+          type: 'validate',
+          scope: 'header',
+          field: 'missing_field',
+          level: 'fatal' as never,
+          stages: ['unknown_stage' as never],
+          logic: { '==': [{ var: 'ref.order_no.name' }, 'x'] },
+        },
+        {
+          id: 'bad_linked',
+          type: 'requireLinked',
+          scope: 'header',
+          linked: {
+            page: 'Bad-Page',
+            status: 'pending' as never,
+            direction: 'sideways' as never,
+          },
+        },
+      ];
+
+      const errors = validateConfig(config);
+      expect(errors).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'INVALID_ENUM', path: 'actions[6].scope' }),
+          expect.objectContaining({ code: 'INVALID_ENUM', path: 'actions[6].permission' }),
+          expect.objectContaining({
+            code: 'INVALID_ACTION_HANDLER',
+            path: 'actions[6].handler',
+          }),
+          expect.objectContaining({ code: 'INVALID_ENUM', path: 'rules[0].level' }),
+          expect.objectContaining({ code: 'INVALID_ENUM', path: 'rules[0].stages[0]' }),
+          expect.objectContaining({ code: 'INVALID_RULE_TARGET', path: 'rules[0].field' }),
+          expect.objectContaining({ code: 'UNKNOWN_FIELD_REF', path: 'rules[0].logic' }),
+          expect.objectContaining({ code: 'INVALID_CODE', path: 'rules[1].linked.page' }),
+          expect.objectContaining({ code: 'INVALID_ENUM', path: 'rules[1].linked.status' }),
+          expect.objectContaining({ code: 'INVALID_ENUM', path: 'rules[1].linked.direction' }),
+        ]),
+      );
+    });
+
+    it('convertLegacyActionsToPageActions 与 normalizePageConfig 幂等迁移旧配置', () => {
+      const canonical = convertLegacyActionsToPageActions(
+        {
+          builtin: {
+            add: true,
+            edit: false,
+            delete: true,
+            import: true,
+            export: true,
+            print: false,
+            confirm: true,
+            audit: false,
+          },
+          custom: [
+            {
+              code: 'sync_erp',
+              label: '同步ERP',
+              handler: 'SyncErp',
+              multiple: true,
+              standalone: true,
+            },
+          ],
+        },
+        'confirmAudit',
+      );
+
+      expect(canonical.map((a) => a.code)).toEqual([
+        'new',
+        'edit',
+        'view',
+        'delete',
+        'import',
+        'export',
+        'print',
+        'confirm',
+        'unconfirm',
+        'audit',
+        'unaudit',
+        'reject',
+        'close',
+        'reopen',
+        'hold',
+        'release',
+        'sync_erp',
+      ]);
+      expect(canonical.find((a) => a.code === 'edit')?.enabled).toBe(false);
+      expect(canonical.find((a) => a.code === 'confirm')?.enabled).toBe(true);
+      expect(canonical.find((a) => a.code === 'audit')?.enabled).toBe(false);
+      expect(canonical.find((a) => a.code === 'close')?.handler).toBe('builtin.flow.close');
+      expect(canonical.find((a) => a.code === 'sync_erp')).toMatchObject({
+        scope: 'batch',
+        handler: 'plugin.SyncErp',
+        standalone: true,
+        sort: 17,
+      });
+
+      const legacyRaw = {
+        basic: {
+          code: 'legacy_po',
+          name: '旧版采购单',
+          layout: 'masterDetail',
+          audit: 'confirmAudit',
+          openMode: 'tab',
+        },
+        header: {
+          columns: 2,
+          fields: [{ code: 'title', label: '标题', dataType: 'string', control: 'input' }],
+        },
+        details: [
+          {
+            code: 'items',
+            title: '明细',
+            allowAdd: true,
+            allowDelete: true,
+            fields: [{ code: 'qty', label: '数量', dataType: 'int', control: 'int' }],
+          },
+        ],
+        actions: {
+          builtin: { add: true, edit: true, delete: true, export: false, print: false, confirm: true, audit: true },
+          custom: [],
+        },
+        prints: [],
+        rules: [],
+        menu: { parentId: 0, sort: 1, client: 'Web' },
+      };
+
+      const normalizedOnce = normalizePageConfig(legacyRaw);
+      const normalizedTwice = normalizePageConfig(normalizedOnce);
+      expect(normalizedOnce.basic.category).toBe('business');
+      expect(normalizedOnce.basic.storage).toBe('auto');
+      expect(normalizedOnce.details[0].kind).toBe('edit');
+      expect(normalizedOnce.details[0].blankRow).toBe(true);
+      expect(Array.isArray(normalizedOnce.actions)).toBe(true);
+      expect(normalizedOnce.menu.parentId).toBe('0');
+      expect(normalizedTwice).toEqual(normalizedOnce);
+      expect(validateConfig(normalizedOnce)).toEqual([]);
+      expect(DocStatus.Closed).toBe(3);
+    });
+
+    it('validateConfigAgainstSystemSource 拦截系统字段篡改、计算目标、非法动作与未声明状态', () => {
+      const source = makeDemoSystemSource();
+      expect(toPhysicalColumnName('remark_ext', true)).toBe('ext_remark_ext');
+      expect(toPhysicalColumnName('ext_remark_ext', true)).toBe('ext_remark_ext');
+
+      const validSysConfig: PageConfig = {
+        basic: {
+          code: 'demo_order_view',
+          name: '示例订单绑定页',
+          category: 'business',
+          storage: 'system',
+          systemSource: 'demo_order',
+          layout: 'masterDetail',
+          audit: 'confirmAudit',
+          openMode: 'tab',
+        },
+        header: {
+          columns: 2,
+          fields: [
+            {
+              code: 'order_no',
+              label: '订单号',
+              dataType: 'string',
+              length: 64,
+              control: 'serial',
+              required: true,
+            },
+            {
+              code: 'customer_name',
+              label: '客户名称',
+              dataType: 'string',
+              length: 120,
+              control: 'input',
+              required: true,
+            },
+            {
+              code: 'ext_note',
+              label: '扩展备注',
+              dataType: 'string',
+              length: 200,
+              control: 'input',
+            },
+          ],
+        },
+        details: [
+          {
+            code: 'lines',
+            title: '订单明细',
+            kind: 'edit',
+            allowAdd: true,
+            allowDelete: true,
+            fields: [
+              {
+                code: 'item_name',
+                label: '品名',
+                dataType: 'string',
+                length: 120,
+                control: 'input',
+                required: true,
+              },
+              {
+                code: 'qty',
+                label: '数量',
+                dataType: 'decimal',
+                precision: 18,
+                scale: 4,
+                control: 'decimal',
+                required: true,
+              },
+              {
+                code: 'ext_tag',
+                label: '扩展标签',
+                dataType: 'string',
+                length: 64,
+                control: 'input',
+              },
+            ],
+          },
+        ],
+        statusFields: [
+          {
+            code: 'prod_status',
+            label: '生产状态',
+            initial: 'pending',
+            values: [{ code: 'pending', label: '待处理' }],
+            transitions: [],
+          },
+        ],
+        actions: [
+          {
+            code: 'view',
+            label: '查看',
+            sort: 1,
+            scope: 'row',
+            handler: 'builtin.view',
+            permission: 'select',
+            enabled: true,
+          },
+          {
+            code: 'confirm',
+            label: '确认',
+            sort: 2,
+            scope: 'batch',
+            handler: 'builtin.flow.confirm',
+            permission: 'audit',
+            enabled: true,
+          },
+        ],
+        prints: [],
+        rules: [
+          {
+            id: 'r_ext_compute',
+            type: 'compute',
+            scope: 'header',
+            target: 'ext_note',
+            logic: { var: 'customer_name' },
+          },
+        ],
+        menu: { parentId: '0', sort: 1, client: 'Web' },
+      };
+
+      expect(validateConfig(validSysConfig)).toEqual([]);
+      expect(validateConfigAgainstSystemSource(validSysConfig, source)).toEqual([]);
+
+      const badSysConfig = structuredClone(validSysConfig);
+      // 篡改系统字段长度、必填、精度
+      badSysConfig.header.fields[0].length = 32;
+      badSysConfig.header.fields[1].required = false;
+      badSysConfig.details[0].fields[1].scale = 2;
+      // 计算规则指向系统字段
+      badSysConfig.rules.push({
+        id: 'r_bad_compute',
+        type: 'compute',
+        scope: 'header',
+        target: 'customer_name',
+        logic: 'x',
+      });
+      // 不在 AllowedActions 内的启用操作
+      badSysConfig.actions.push({
+        code: 'audit',
+        label: '审核',
+        sort: 3,
+        scope: 'batch',
+        handler: 'builtin.flow.audit',
+        enabled: true,
+      });
+      // 未声明的状态字段 & 不存在的明细表
+      badSysConfig.statusFields!.push({
+        code: 'unknown_status',
+        label: '未知状态',
+        initial: 'a',
+        values: [{ code: 'a', label: 'A' }],
+        transitions: [],
+      });
+      badSysConfig.details.push({
+        code: 'ghost_detail',
+        title: '不存在的明细',
+        allowAdd: true,
+        allowDelete: true,
+        fields: [],
+      });
+
+      const sysErrors = validateConfigAgainstSystemSource(badSysConfig, source);
+      expect(sysErrors).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'SYSTEM_FIELD_IMMUTABLE',
+            path: 'header.fields[0].length',
+          }),
+          expect.objectContaining({
+            code: 'SYSTEM_FIELD_IMMUTABLE',
+            path: 'header.fields[1].required',
+          }),
+          expect.objectContaining({
+            code: 'SYSTEM_FIELD_IMMUTABLE',
+            path: 'details[0].fields[1].scale',
+          }),
+          expect.objectContaining({
+            code: 'SYSTEM_FIELD_COMPUTE_FORBIDDEN',
+            path: 'rules[1].target',
+          }),
+          expect.objectContaining({
+            code: 'SYSTEM_ACTION_NOT_ALLOWED',
+            path: 'actions[2].handler',
+          }),
+          expect.objectContaining({
+            code: 'SYSTEM_STATUS_FIELD_NOT_ALLOWED',
+            path: 'statusFields[1].code',
+          }),
+          expect.objectContaining({
+            code: 'SYSTEM_DETAIL_NOT_FOUND',
+            path: 'details[1].code',
+          }),
+        ]),
+      );
+    });
   });
 
   describe('attachment control validation', () => {
