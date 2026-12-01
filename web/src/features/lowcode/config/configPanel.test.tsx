@@ -453,7 +453,7 @@ describe('LowCodeConfigPage', () => {
   });
 
   it('filters pages, creates a new page with auto-suggested field code, and saves draft', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     renderConfigPage(<LowCodeConfigPage />);
 
     expect(await screen.findByText('客户档案')).toBeInTheDocument();
@@ -546,7 +546,7 @@ describe('LowCodeConfigPage', () => {
   });
 
   it('locks code on published page, handles destructive publish preview confirmation, and refreshes authApi.me()', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     renderConfigPage(<LowCodeConfigPage />);
 
     expect(await screen.findByText('采购订单')).toBeInTheDocument();
@@ -631,7 +631,7 @@ describe('LowCodeConfigPage', () => {
   });
 
   it('supports system source binding, locks system fields, marks ext_ columns, and configures detail kind/blankRow', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     renderConfigPage(<LowCodeConfigPage />);
 
     expect(await screen.findByText('采购订单')).toBeInTheDocument();

@@ -140,7 +140,7 @@ describe('LowCodeDataSourcesPage', () => {
   });
 
   it('超级管理员支持搜索、校验 @tenant_id、临时试运行与创建 SQL 数据源', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     useAuthStore.setState({
       permissions: ['*'],
       user: {
@@ -219,7 +219,7 @@ describe('LowCodeDataSourcesPage', () => {
   });
 
   it('超级管理员支持对已保存数据源执行试运行并删除', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     useAuthStore.setState({
       permissions: ['*'],
       user: {

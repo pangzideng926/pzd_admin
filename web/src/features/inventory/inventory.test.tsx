@@ -239,7 +239,7 @@ describe('Inventory Center Pages & WP7 UX Polish', () => {
   });
 
   it('1. 现存量页：展示低安全库存与待核警示徽章，支持筛选与下钻条码/锁定明细并跳转追溯', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     const balanceRow: InvBalanceDto = {
       id: '5001',
       materialId: '101',
@@ -371,7 +371,7 @@ describe('Inventory Center Pages & WP7 UX Polish', () => {
   });
 
   it('2. 库存流水页：正负方向区分、条码明细展开以及原流水与冲销流水双向互链跳转', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
 
     const origLedger: InvLedgerDto = {
       id: '1001',
@@ -465,7 +465,7 @@ describe('Inventory Center Pages & WP7 UX Polish', () => {
   });
 
   it('3. 锁定管理页：权限控制按钮显隐，支持手动加锁弹窗与解锁数量校验提交', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     const activeLock: InvLockDto = {
       id: '8001',
       materialId: '101',
@@ -576,7 +576,7 @@ describe('Inventory Center Pages & WP7 UX Polish', () => {
   });
 
   it('4. 越序记录页：渲染被跳过批次与授权人，支持导出 Excel', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     const violation: InvFifoViolationDto = {
       id: '4001',
       docPage: 'sales_outbound',
@@ -628,7 +628,7 @@ describe('Inventory Center Pages & WP7 UX Polish', () => {
   });
 
   it('5. 一致性核对页：展示差异实算值与待核标记，支持手动执行核对并更新摘要卡片', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     const mismatchRow: InvCheckResultDto = {
       id: '6001',
       runId: 'RUN-20261130-01',
@@ -685,7 +685,7 @@ describe('Inventory Center Pages & WP7 UX Polish', () => {
   });
 
   it('6. 库存追溯页：支持正向/反向追溯切换并在链路断开处高亮红色断链徽章与说明', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     const brokenTrace: InvTraceResultDto = {
       direction: 'forward',
       hasBrokenLink: true,
@@ -762,7 +762,7 @@ describe('Inventory Center Pages & WP7 UX Polish', () => {
   });
 
   it('7. WP7 UX 微调验证：ScanResolveDialog 容器卡片正文字段清晰渲染 & BarcodeGeneratePage 超100张预览打印保护', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
 
     const containerScan: ScanResolveResultDto = {
       matched: true,

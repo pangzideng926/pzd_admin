@@ -423,7 +423,7 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
   });
 
   it('按规格顺序展示全部 9 个主 Tab 并支持 SQL 数据源下拉选择', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     renderConfig(<LowCodeConfigPage />);
 
     await user.click(await screen.findByText('采购订单'));
@@ -455,7 +455,7 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
   });
 
   it('支持 Tab 4 统一 PageAction[] 配置：审核依赖提示、插件/下推动作与独立权限', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     renderConfig(<LowCodeConfigPage />);
 
     await user.click(await screen.findByText('采购订单'));
@@ -519,7 +519,7 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
   });
 
   it('支持 Tab 5 打印绑定与唯一默认模板切换', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     renderConfig(<LowCodeConfigPage />);
 
     await user.click(await screen.findByText('采购订单'));
@@ -539,7 +539,7 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
   });
 
   it('支持 Tab 6 规则编排、JSON源码切换及循环依赖实时预警', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     renderConfig(<LowCodeConfigPage />);
 
     await user.click(await screen.findByText('采购订单'));
@@ -570,7 +570,7 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
   });
 
   it('支持 Tab 7 角色×字段权限矩阵保存，并在 Tab 8 实时联动预览计算与权限隐藏', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     renderConfig(<LowCodeConfigPage />);
 
     await user.click(await screen.findByText('采购订单'));
@@ -634,7 +634,7 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
   });
 
   it('支持 Tab 1 配置默认“本页合计 / 全部合计”开关并在保存草稿时携带', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     const validCfg = makeOrderConfig();
     validCfg.header.fields[1].source = { type: 'sql', datasourceCode: 'active_suppliers' };
     mocks.page.mockResolvedValueOnce({
@@ -679,7 +679,7 @@ describe('LowCodeConfigPage Tabs 4-8 高级配置', () => {
   });
 
   it('支持 Tab 6 warn 级校验、requireLinked 规则、流转预览及系统表限制提示', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null, skipHover: true });
     renderConfig(<LowCodeConfigPage />);
 
     await user.click(await screen.findByText('采购订单'));
