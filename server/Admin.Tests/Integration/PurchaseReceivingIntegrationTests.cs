@@ -537,6 +537,47 @@ public sealed class PurchaseReceivingIntegrationTests
         }));
         blockedRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await blockedRes.Content.ReadAsStringAsync());
 
+        // 严控物料走 P2（订单 -> 送货单 -> 采购入库）也必须在最终入库前拦截
+        var (p2OrderId, p2OrderData) = await CreateDocAsync(client, token, PurchaseDocTypes.Order, new
+        {
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.StrictMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 2m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture),
+                    lot_no = "LOT-ST-P2"
+                }
+            }
+        });
+        var p2OrderLineId = long.Parse(p2OrderData.GetProperty("lines")[0].GetProperty("id").GetString()!, CultureInfo.InvariantCulture);
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Order, p2OrderId);
+
+        var p2DeliveryConvertRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Order}/{p2OrderId}/convert", token, new
+        {
+            transitionRule = "pur_order_to_delivery",
+            selectedLines = new[] { new { sourceId = p2OrderId, sourceLineId = p2OrderLineId, qty = 2m } }
+        }));
+        p2DeliveryConvertRes.StatusCode.Should().Be(HttpStatusCode.OK, await p2DeliveryConvertRes.Content.ReadAsStringAsync());
+        var p2DeliveryId = ReadLong((await p2DeliveryConvertRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("targetId"));
+        var p2DeliveryDetail = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Delivery}/{p2DeliveryId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var p2DeliveryLineId = long.Parse(p2DeliveryDetail.GetProperty("lines")[0].GetProperty("id").GetString()!, CultureInfo.InvariantCulture);
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Delivery, p2DeliveryId);
+
+        var p2BlockedRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Delivery}/{p2DeliveryId}/convert", token, new
+        {
+            transitionRule = "pur_delivery_to_receipt",
+            selectedLines = new[] { new { sourceId = p2DeliveryId, sourceLineId = p2DeliveryLineId, qty = 2m } }
+        }));
+        p2BlockedRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await p2BlockedRes.Content.ReadAsStringAsync());
+
         // 2. P5 链路：pur_order(10) -> 确认 -> 审核 -> 下推 pur_receive -> 暂收审核
         var (orderId, orderData) = await CreateDocAsync(client, token, PurchaseDocTypes.Order, new
         {
@@ -718,6 +759,123 @@ public sealed class PurchaseReceivingIntegrationTests
         var balAfterUnaudit = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.StrictMaterialId}", token)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
         balAfterUnaudit[0].GetProperty("onHand").GetDecimal().Should().Be(0m);
+    }
+
+    [Fact]
+    public async Task P2P3P4_ReceivePaths_ShouldEnforceLineLimits_AndPostInventory()
+    {
+        using var app = new PurchaseAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedTestMasterDataAsync(app);
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        async Task<(long OrderId, long OrderLineId)> CreateAuditedOrderAsync(decimal qty)
+        {
+            var (orderId, orderData) = await CreateDocAsync(client, token, PurchaseDocTypes.Order, new
+            {
+                partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+                warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                order_date = DateTime.UtcNow.ToString("O"),
+                lines = new[]
+                {
+                    new
+                    {
+                        material_id = fx.ExemptMaterialId.ToString(CultureInfo.InvariantCulture),
+                        uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                        qty,
+                        warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                        location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture)
+                    }
+                }
+            });
+            var orderLineId = long.Parse(orderData.GetProperty("lines")[0].GetProperty("id").GetString()!, CultureInfo.InvariantCulture);
+            await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Order, orderId);
+            return (orderId, orderLineId);
+        }
+
+        async Task<long> ConvertAsync(long sourceId, long sourceLineId, decimal qty, string ruleCode, bool expectSuccess = true)
+        {
+            var res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Order}/{sourceId}/convert", token, new
+            {
+                transitionRule = ruleCode,
+                selectedLines = new[] { new { sourceId, sourceLineId, qty } }
+            }));
+            if (expectSuccess)
+            {
+                res.StatusCode.Should().Be(HttpStatusCode.OK, await res.Content.ReadAsStringAsync());
+                return ReadLong((await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("targetId"));
+            }
+
+            res.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await res.Content.ReadAsStringAsync());
+            return 0;
+        }
+
+        async Task<long> ConvertFromPageAsync(string sourcePage, long sourceId, long sourceLineId, decimal qty, string ruleCode, bool expectSuccess = true)
+        {
+            var res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{sourcePage}/{sourceId}/convert", token, new
+            {
+                transitionRule = ruleCode,
+                selectedLines = new[] { new { sourceId, sourceLineId, qty } }
+            }));
+            if (expectSuccess)
+            {
+                res.StatusCode.Should().Be(HttpStatusCode.OK, await res.Content.ReadAsStringAsync());
+                return ReadLong((await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("targetId"));
+            }
+
+            res.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await res.Content.ReadAsStringAsync());
+            return 0;
+        }
+
+        async Task<long> FirstLineIdAsync(string pageCode, long id)
+        {
+            var detail = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{pageCode}/{id}", token)))
+                .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+            return long.Parse(detail.GetProperty("lines")[0].GetProperty("id").GetString()!, CultureInfo.InvariantCulture);
+        }
+
+        async Task<decimal> OnHandAsync()
+        {
+            var balRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.ExemptMaterialId}", token));
+            balRes.StatusCode.Should().Be(HttpStatusCode.OK);
+            var items = (await balRes.Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+            return items.Count == 0 ? 0m : items.Sum(x => x.GetProperty("onHand").GetDecimal());
+        }
+
+        // P2：采购订单 -> 送货单 -> 采购入库；超过送货单行剩余数量必须拒绝
+        var (p2OrderId, p2OrderLineId) = await CreateAuditedOrderAsync(20m);
+        var p2DeliveryId = await ConvertAsync(p2OrderId, p2OrderLineId, 20m, "pur_order_to_delivery");
+        var p2DeliveryLineId = await FirstLineIdAsync(PurchaseDocTypes.Delivery, p2DeliveryId);
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Delivery, p2DeliveryId);
+        await ConvertFromPageAsync(PurchaseDocTypes.Delivery, p2DeliveryId, p2DeliveryLineId, 21m, "pur_delivery_to_receipt", expectSuccess: false);
+        var p2ReceiptId = await ConvertFromPageAsync(PurchaseDocTypes.Delivery, p2DeliveryId, p2DeliveryLineId, 20m, "pur_delivery_to_receipt");
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Receipt, p2ReceiptId);
+        (await OnHandAsync()).Should().Be(20m);
+
+        // P3：采购订单 -> 送货单 -> 暂收 -> 暂收入库；超过暂收行剩余数量必须拒绝
+        var (p3OrderId, p3OrderLineId) = await CreateAuditedOrderAsync(30m);
+        var p3DeliveryId = await ConvertAsync(p3OrderId, p3OrderLineId, 30m, "pur_order_to_delivery");
+        var p3DeliveryLineId = await FirstLineIdAsync(PurchaseDocTypes.Delivery, p3DeliveryId);
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Delivery, p3DeliveryId);
+        var p3ReceiveId = await ConvertFromPageAsync(PurchaseDocTypes.Delivery, p3DeliveryId, p3DeliveryLineId, 30m, "pur_delivery_to_receive");
+        var p3ReceiveLineId = await FirstLineIdAsync(PurchaseDocTypes.Receive, p3ReceiveId);
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Receive, p3ReceiveId);
+        await ConvertFromPageAsync(PurchaseDocTypes.Receive, p3ReceiveId, p3ReceiveLineId, 31m, "pur_receive_to_temp_receipt", expectSuccess: false);
+        var p3TempReceiptId = await ConvertFromPageAsync(PurchaseDocTypes.Receive, p3ReceiveId, p3ReceiveLineId, 30m, "pur_receive_to_temp_receipt");
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.TempReceipt, p3TempReceiptId);
+        (await OnHandAsync()).Should().Be(50m);
+
+        // P4：采购订单 -> 暂收 -> 暂收入库；超过暂收行剩余数量必须拒绝
+        var (p4OrderId, p4OrderLineId) = await CreateAuditedOrderAsync(40m);
+        var p4ReceiveId = await ConvertAsync(p4OrderId, p4OrderLineId, 40m, "pur_order_to_receive");
+        var p4ReceiveLineId = await FirstLineIdAsync(PurchaseDocTypes.Receive, p4ReceiveId);
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Receive, p4ReceiveId);
+        await ConvertFromPageAsync(PurchaseDocTypes.Receive, p4ReceiveId, p4ReceiveLineId, 41m, "pur_receive_to_temp_receipt", expectSuccess: false);
+        var p4TempReceiptId = await ConvertFromPageAsync(PurchaseDocTypes.Receive, p4ReceiveId, p4ReceiveLineId, 40m, "pur_receive_to_temp_receipt");
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.TempReceipt, p4TempReceiptId);
+        (await OnHandAsync()).Should().Be(90m);
     }
 
     [Fact]
