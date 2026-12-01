@@ -734,6 +734,103 @@ public sealed class MasterDataBomQualityImportTests
     }
 
     [Fact]
+    public async Task OptionsService_PageKeywordSearch_ShouldMatchBusinessCodeWhenValueFieldIsId_AndKeepLabelSearch()
+    {
+        using var app = new MasterDataAppFactory();
+        var client = app.CreateClient();
+        await app.InitializeMasterDataAsync();
+        var token = await LoginAsync(client);
+
+        long materialId, supplierId;
+        using (var scope = app.Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            var tenantId = await GetDefaultTenantIdAsync(db);
+            using (db.WithoutTenantFilter())
+            {
+                var uom = new MdUom
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = tenantId,
+                    Code = "EA",
+                    Name = "个",
+                    Precision = 0,
+                    Status = 1
+                };
+                await db.Insertable(uom).ExecuteCommandAsync();
+
+                var material = new MdMaterial
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = tenantId,
+                    Code = "UI-ME-001",
+                    Name = "编码检索物料",
+                    StockUomId = uom.Id,
+                    Status = 1
+                };
+                var supplier = new MdPartner
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = tenantId,
+                    Code = "UI-SUP01",
+                    Name = "编码检索供应商",
+                    IsSupplier = true,
+                    IsCustomer = false,
+                    Status = 1
+                };
+                await db.Insertable<MdMaterial>(material).ExecuteCommandAsync();
+                await db.Insertable<MdPartner>(supplier).ExecuteCommandAsync();
+                materialId = material.Id;
+                supplierId = supplier.Id;
+            }
+        }
+
+        // 按完整供应商编码搜索：lookup valueField 是 id，编码不在 value 中，必须额外命中业务编码列。
+        var supplierByCodeRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/options", token, new
+        {
+            source = new { type = "page", pageCode = "md_partner", valueField = "id", labelField = "name" },
+            keyword = "UI-SUP01",
+            page = 1,
+            pageSize = 20
+        }));
+        supplierByCodeRes.StatusCode.Should().Be(HttpStatusCode.OK, await supplierByCodeRes.Content.ReadAsStringAsync());
+        var supplierByCodeItems = (await supplierByCodeRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        supplierByCodeItems.Should().ContainSingle();
+        supplierByCodeItems[0].GetProperty("value").GetString().Should().Be(supplierId.ToString());
+        supplierByCodeItems[0].GetProperty("raw").GetProperty("code").GetString().Should().Be("UI-SUP01");
+
+        // 按物料编码片段搜索：覆盖用户常见的模糊编码输入。
+        var materialByCodeRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/options", token, new
+        {
+            source = new { type = "page", pageCode = "md_material", valueField = "id", labelField = "name" },
+            keyword = "UI-ME",
+            page = 1,
+            pageSize = 20
+        }));
+        materialByCodeRes.StatusCode.Should().Be(HttpStatusCode.OK, await materialByCodeRes.Content.ReadAsStringAsync());
+        var materialByCodeItems = (await materialByCodeRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        materialByCodeItems.Should().ContainSingle();
+        materialByCodeItems[0].GetProperty("value").GetString().Should().Be(materialId.ToString());
+        materialByCodeItems[0].GetProperty("raw").GetProperty("code").GetString().Should().Be("UI-ME-001");
+
+        // 名称片段搜索保持原行为。
+        var supplierByNameRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/options", token, new
+        {
+            source = new { type = "page", pageCode = "md_partner", valueField = "id", labelField = "name" },
+            keyword = "编码检索供应",
+            page = 1,
+            pageSize = 20
+        }));
+        supplierByNameRes.StatusCode.Should().Be(HttpStatusCode.OK, await supplierByNameRes.Content.ReadAsStringAsync());
+        var supplierByNameItems = (await supplierByNameRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        supplierByNameItems.Should().ContainSingle();
+        supplierByNameItems[0].GetProperty("value").GetString().Should().Be(supplierId.ToString());
+    }
+
+    [Fact]
     public async Task ImportService_MasterDataRollbackMode_ShouldCollectAllRowErrorsAndRollbackAllRows()
     {
         using var app = new MasterDataAppFactory();

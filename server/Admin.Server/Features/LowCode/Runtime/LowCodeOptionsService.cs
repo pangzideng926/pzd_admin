@@ -296,10 +296,34 @@ public sealed class LowCodeOptionsService(
         var keyword = request.Keyword?.Trim();
         if (!string.IsNullOrEmpty(keyword))
         {
+            // lookup 的 value 通常是 id，业务编码则保存在独立的 code 列。
+            // 仅当页面配置或系统数据源元数据声明 code 且未被字段权限隐藏时加入匹配，
+            // 既避免引用不存在的历史/扩展物理列，也避免隐藏字段形成搜索侧信道。
+            var keywordColumns = new List<string>(3) { labelCol };
+            if (!string.Equals(valueCol, labelCol, StringComparison.OrdinalIgnoreCase))
+            {
+                keywordColumns.Add(valueCol);
+            }
+
+            const string businessCodeField = "code";
+            var hasBusinessCodeColumn = fieldsByCode.ContainsKey(businessCodeField)
+                || (sysHeaderSet?.Contains(businessCodeField) ?? false);
+            if (hasBusinessCodeColumn
+                && !LowCodeRuntimeValidator.IsHidden(fieldPerms, $"header.{businessCodeField}"))
+            {
+                var businessCodeCol = ToPhysCol(businessCodeField);
+                if (!keywordColumns.Contains(businessCodeCol, StringComparer.OrdinalIgnoreCase))
+                {
+                    keywordColumns.Add(businessCodeCol);
+                }
+            }
+
             var kwParam = $"%{EscapeLike(keyword)}%";
             parameters.Add(new SugarParameter("@kw", kwParam));
-            whereBuilder.Append(
-                $" AND ({CastToTextExpr(QuoteIdent(labelCol))} LIKE @kw ESCAPE '\\' OR {CastToTextExpr(QuoteIdent(valueCol))} LIKE @kw ESCAPE '\\')");
+            var keywordPredicate = string.Join(
+                " OR ",
+                keywordColumns.Select(col => $"{CastToTextExpr(QuoteIdent(col))} LIKE @kw ESCAPE '\\'"));
+            whereBuilder.Append($" AND ({keywordPredicate})");
         }
 
         var countSql = $"SELECT COUNT(1) FROM {physicalTable} WHERE {whereBuilder}";
