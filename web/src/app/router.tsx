@@ -28,7 +28,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-function PermissionGuard({
+export function PermissionGuard({
   permissionCode,
   children,
 }: {
@@ -36,6 +36,11 @@ function PermissionGuard({
   children: ReactNode;
 }) {
   const { hasPermission } = useAuth();
+  const accessToken = useAuthStore((s) => s.accessToken);
+  const meLoaded = useAuthStore((s) => s.meLoaded);
+  if (accessToken && !meLoaded) {
+    return <PageLoading />;
+  }
   if (permissionCode && !hasPermission(permissionCode)) {
     return <Navigate to="/403" replace />;
   }
