@@ -9,6 +9,7 @@ using Admin.Framework.Logging;
 using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
+using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.Extensibility;
@@ -51,7 +52,8 @@ public sealed class LowCodeCommandPipeline(
     ISystemPageSourceRegistry? systemSourceRegistry = null,
     IOutboxService? outboxService = null,
     ILowCodeChangeLogRecorder? changeLogRecorder = null,
-    IServiceProvider? serviceProvider = null)
+    IServiceProvider? serviceProvider = null,
+    IDocTypeRegistry? docTypeRegistry = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
@@ -3019,6 +3021,32 @@ public sealed class LowCodeCommandPipeline(
 
     // ==================== 落库实现（auto & system ext_*） ====================
 
+    private sealed record DocumentNumberingOverride(string RuleCode, string FallbackPattern);
+
+    /// <summary>
+    /// 识别绑定通用单据内核的系统页面，并返回与内核 <c>DocumentCommandService</c> 完全一致的单据编号规则。
+    /// 只有单头 doc_no 流水字段使用该覆盖值；其他低代码流水字段仍保持页面/字段独立命名空间。
+    /// </summary>
+    private DocumentNumberingOverride? ResolveDocumentNumberingOverride(PageConfig config)
+    {
+        if (!string.Equals(config.Basic?.Storage, "system", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(config.Basic?.SystemSource)
+            || docTypeRegistry is null
+            || !docTypeRegistry.TryGet(config.Basic.SystemSource, out var definition))
+        {
+            return null;
+        }
+
+        var ruleCode = string.IsNullOrWhiteSpace(definition.NumberRule)
+            ? $"doc_{definition.Code}"
+            : definition.NumberRule.Trim();
+        var fallbackPattern = string.IsNullOrWhiteSpace(definition.DefaultNumberPattern)
+            ? $"{definition.Code.ToUpperInvariant()}-{{yyyyMMdd}}-{{seq:4}}"
+            : definition.DefaultNumberPattern.Trim();
+
+        return new DocumentNumberingOverride(ruleCode, fallbackPattern);
+    }
+
     private async Task GenerateSerialFieldsAsync(
         string pageCode,
         PageConfig config,
@@ -3028,12 +3056,16 @@ public sealed class LowCodeCommandPipeline(
         long userId,
         CancellationToken ct)
     {
+        var documentNumberingOverride = ResolveDocumentNumberingOverride(config);
+
         foreach (var fieldCode in payload.PendingHeaderSerialFields)
         {
             var field = config.Header.Fields.First(f => f.Code == fieldCode);
             var template = ResolveSerialTemplate(field);
             var col = LowCodeTableSchemaHelper.GetPhysicalColumnName(field.Code, headerSchema.IsSystemStorage, headerSchema.SystemFieldCodes);
             var tbl = QuoteIdent(headerSchema.PhysicalTable);
+            var useDocumentNumbering = documentNumberingOverride is not null
+                && string.Equals(field.Code, "doc_no", StringComparison.OrdinalIgnoreCase);
             var generated = await serialGenerator.NextAsync(
                 tenantId,
                 pageCode,
@@ -3047,7 +3079,9 @@ public sealed class LowCodeCommandPipeline(
                         $"SELECT COUNT(1) FROM {tbl} WHERE \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 AND {QuoteIdent(col)} = @val",
                         new[] { new SugarParameter("@tenantId", tenantId), new SugarParameter("@val", candidate) });
                     return cnt > 0;
-                });
+                },
+                ruleCodeOverride: useDocumentNumbering ? documentNumberingOverride!.RuleCode : null,
+                fallbackPatternOverride: useDocumentNumbering ? documentNumberingOverride!.FallbackPattern : null);
             payload.HeaderValues[field.Code] = generated;
         }
 

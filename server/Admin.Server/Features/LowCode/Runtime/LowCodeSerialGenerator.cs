@@ -14,6 +14,8 @@ public interface ILowCodeSerialGenerator
     /// <summary>
     /// 在当前数据库事务内按租户 + 页面 + 字段 + 周期键原子递增生成流水号。
     /// 若外部事务回滚，则流水号计数一并回滚不占号。
+    /// 通用单据页面可通过 <paramref name="ruleCodeOverride"/> 改用内核 NumberRule 共享计数器；
+    /// 未提供覆盖时仍使用 <c>lc_{page}_{field}</c> 低代码独立命名空间。
     /// </summary>
     Task<string> NextAsync(
         long tenantId,
@@ -22,7 +24,9 @@ public interface ILowCodeSerialGenerator
         string? template,
         long operatorId,
         CancellationToken ct = default,
-        Func<string, CancellationToken, Task<bool>>? existsCheckAsync = null);
+        Func<string, CancellationToken, Task<bool>>? existsCheckAsync = null,
+        string? ruleCodeOverride = null,
+        string? fallbackPatternOverride = null);
 }
 
 /// <summary>
@@ -49,7 +53,9 @@ public sealed partial class LowCodeSerialGenerator(
         string? template,
         long operatorId,
         CancellationToken ct = default,
-        Func<string, CancellationToken, Task<bool>>? existsCheckAsync = null)
+        Func<string, CancellationToken, Task<bool>>? existsCheckAsync = null,
+        string? ruleCodeOverride = null,
+        string? fallbackPatternOverride = null)
     {
         var effectiveTemplate = string.IsNullOrWhiteSpace(template)
             ? DefaultTemplate
@@ -57,8 +63,13 @@ public sealed partial class LowCodeSerialGenerator(
 
         if (serialNumberGenerator is not null)
         {
-            var ruleCode = SerialRuleCodeHelper.BuildLowCodeRuleCode(pageCode, fieldCode);
-            var fallbackPattern = effectiveTemplate
+            var ruleCode = string.IsNullOrWhiteSpace(ruleCodeOverride)
+                ? SerialRuleCodeHelper.BuildLowCodeRuleCode(pageCode, fieldCode)
+                : ruleCodeOverride.Trim();
+            var effectiveFallbackTemplate = string.IsNullOrWhiteSpace(fallbackPatternOverride)
+                ? effectiveTemplate
+                : fallbackPatternOverride.Trim();
+            var fallbackPattern = effectiveFallbackTemplate
                 .Replace("{PAGE_CODE_UPPER}", pageCode.ToUpperInvariant(), StringComparison.Ordinal)
                 .Replace("{PAGE_CODE}", pageCode, StringComparison.Ordinal);
 

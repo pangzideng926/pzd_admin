@@ -3,6 +3,8 @@ using Admin.Framework.Logging;
 using Admin.Framework.Web;
 using Admin.Server.Features.Barcode;
 using Admin.Server.Features.Documents;
+using Admin.Server.Features.Documents.Abstractions;
+using Admin.Server.Features.Documents.SystemBinding;
 using Admin.Server.Features.Inventory;
 using Admin.Server.Features.LowCode;
 using Admin.Server.Features.MasterData;
@@ -62,6 +64,10 @@ using (var scope = app.Services.CreateScope())
     {
         await DatabaseSeeder.SeedAsync(db);
     }
+
+    await DocumentSerialNumberNamespaceMigrator.MigrateAsync(
+        db,
+        scope.ServiceProvider.GetRequiredService<IDocTypeRegistry>());
 
     await scope.ServiceProvider.GetRequiredService<IParamDefinitionSynchronizer>().SyncAsync();
 }
