@@ -66,6 +66,8 @@ import {
   PrintDropdownButton,
   WarningAckDialog,
 } from './RuntimeActionMenus';
+import { TransferConfirmActionDialog } from './TransferConfirmDialog';
+import { isTransferConfirmAction } from './transferConfirmUtils';
 import {
   convertDocument,
   createRecordWithPipeline,
@@ -244,6 +246,8 @@ export function RuntimeDetailView({
     lineId?: string;
     requireLinePicker?: boolean;
   } | null>(null);
+  const [pendingTransferConfirmAction, setPendingTransferConfirmAction] =
+    useState<PageAction | null>(null);
 
   const [openPageDrawer, setOpenPageDrawer] = useState<{
     open: boolean;
@@ -883,6 +887,10 @@ export function RuntimeDetailView({
         return;
       }
       void convertMutation.mutateAsync({ action });
+      return;
+    }
+    if (isTransferConfirmAction(code, action)) {
+      setPendingTransferConfirmAction(action);
       return;
     }
     const promptSpec = resolveActionPromptSpec(action.handler, action.label);
@@ -1611,6 +1619,25 @@ export function RuntimeDetailView({
           });
         }}
       />
+
+      {pendingTransferConfirmAction && recordId ? (
+        <TransferConfirmActionDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setPendingTransferConfirmAction(null);
+          }}
+          pageCode={code}
+          recordId={recordId}
+          actionLabel={pendingTransferConfirmAction.label}
+          config={config}
+          loading={singleActionMutation.isPending}
+          onSubmit={async (request) => {
+            const action = pendingTransferConfirmAction;
+            setPendingTransferConfirmAction(null);
+            await singleActionMutation.mutateAsync({ action, request });
+          }}
+        />
+      ) : null}
 
       <WarningAckDialog
         open={Boolean(pendingWarningRetry)}

@@ -107,6 +107,8 @@ import {
   WarningAckDialog,
 } from './RuntimeActionMenus';
 import { RuntimeDetailView } from './RuntimeDetailView';
+import { TransferConfirmActionDialog } from './TransferConfirmDialog';
+import { isTransferConfirmAction } from './transferConfirmUtils';
 import {
   columnsApi,
   convertDocument,
@@ -465,6 +467,11 @@ function LowCodeRuntimeView({
   const [pendingInputAction, setPendingInputAction] = useState<{
     action: PageAction;
     ids: string[];
+    forceBatch?: boolean;
+  } | null>(null);
+  const [pendingTransferConfirm, setPendingTransferConfirm] = useState<{
+    action: PageAction;
+    recordId: string;
     forceBatch?: boolean;
   } | null>(null);
   const [pendingWarningRetry, setPendingWarningRetry] = useState<{
@@ -1205,6 +1212,15 @@ function LowCodeRuntimeView({
         return;
       }
       void convertMutation.mutateAsync({ action, sourceId: ids[0] });
+      return;
+    }
+
+    if (isTransferConfirmAction(code, action)) {
+      if (ids.length !== 1) {
+        toast.warning('调入确认需要逐单录入数量，请只选择一张调拨单');
+        return;
+      }
+      setPendingTransferConfirm({ action, recordId: ids[0], forceBatch });
       return;
     }
 
@@ -2670,6 +2686,31 @@ function LowCodeRuntimeView({
           });
         }}
       />
+
+      {/* 仓间调拨调入确认逐行录入弹窗 */}
+      {pendingTransferConfirm ? (
+        <TransferConfirmActionDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setPendingTransferConfirm(null);
+          }}
+          pageCode={code}
+          recordId={pendingTransferConfirm.recordId}
+          actionLabel={pendingTransferConfirm.action.label}
+          config={config}
+          loading={actionMutation.isPending}
+          onSubmit={async (request) => {
+            const target = pendingTransferConfirm;
+            setPendingTransferConfirm(null);
+            await actionMutation.mutateAsync({
+              action: target.action,
+              ids: [target.recordId],
+              request,
+              forceBatch: target.forceBatch,
+            });
+          }}
+        />
+      ) : null}
 
       {/* warn 提示级规则二次确认弹窗 */}
       <WarningAckDialog
