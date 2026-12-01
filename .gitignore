@@ -35,3 +35,14 @@ dist-ssr/
 .idea/
 .DS_Store
 Thumbs.db
+
+# 验收隔离环境与临时目录
+.ui-acceptance/
+.tmp/
+ui-tests/.tmp-*.log
+ui-tests/*.log
+ui-tests/*-out.txt
+ui-tests/fixtures.json
+ui-tests/nul
+ui-tests/explore-*.mjs
+ui-tests/probe-*.mjs

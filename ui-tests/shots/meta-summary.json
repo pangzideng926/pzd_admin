@@ -1,0 +1,7831 @@
+{
+ "md_material": {
+  "name": "物料档案",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "code",
+    "label": "品号",
+    "control": "input",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "name",
+    "label": "品名",
+    "control": "input",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "spec",
+    "label": "规格",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "model",
+    "label": "型号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "drawing_no",
+    "label": "图号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "category_id",
+    "label": "物料分类",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "status",
+    "label": "状态",
+    "control": "select",
+    "required": false,
+    "ref": null,
+    "dataType": "int"
+   },
+   {
+    "code": "source",
+    "label": "来源",
+    "control": "select",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "control_type",
+    "label": "管控类型",
+    "control": "select",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "stock_uom_id",
+    "label": "库存单位",
+    "control": "lookup",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "purchase_uom_id",
+    "label": "采购单位",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "sales_uom_id",
+    "label": "销售单位",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "shelf_life_days",
+    "label": "有效天数",
+    "control": "int",
+    "required": false,
+    "ref": null,
+    "dataType": "int"
+   },
+   {
+    "code": "safety_stock",
+    "label": "安全库存",
+    "control": "decimal",
+    "required": false,
+    "ref": null,
+    "dataType": "decimal"
+   },
+   {
+    "code": "default_warehouse_id",
+    "label": "预设仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "default_location_id",
+    "label": "预设库位",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "inspect_mode",
+    "label": "来料检验",
+    "control": "select",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "is_backflush",
+    "label": "倒扣料",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "default_package_spec_id",
+    "label": "默认包装规格",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   }
+  ],
+  "details": {
+   "uoms": [
+    {
+     "code": "uom_id",
+     "label": "辅助单位",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "rate",
+     "label": "换算率(1辅=N库存)",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "textarea",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "partners": [
+    {
+     "code": "partner_id",
+     "label": "往来单位",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "partner_material_code",
+     "label": "往来料号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "partner_material_name",
+     "label": "往来品名",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "textarea",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "locations": [
+    {
+     "code": "scene_code",
+     "label": "适用场景",
+     "control": "select",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "priority",
+     "label": "优先级(1~5)",
+     "control": "int",
+     "required": true,
+     "ref": null,
+     "dataType": "int"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "zone_id",
+     "label": "库区ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "textarea",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "packages": [
+    {
+     "code": "package_spec_id",
+     "label": "包装规格",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_default",
+     "label": "是否默认",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "textarea",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "inspects": [
+    {
+     "code": "inspect_item_id",
+     "label": "检验项目",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "sampling_mode",
+     "label": "抽样方式",
+     "control": "select",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "sampling_value",
+     "label": "抽样值",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "textarea",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   }
+  ],
+  "statusField": null
+ },
+ "md_warehouse": {
+  "name": "仓库档案",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "code",
+    "label": "仓库编码",
+    "control": "input",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "name",
+    "label": "仓库名称",
+    "control": "input",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "type",
+    "label": "仓库类型",
+    "control": "select",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "partner_id",
+    "label": "委外供应商",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "location_required",
+    "label": "启用库位管理",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "status",
+    "label": "状态",
+    "control": "select",
+    "required": false,
+    "ref": null,
+    "dataType": "int"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   }
+  ],
+  "details": {},
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   }
+  ],
+  "statusField": null
+ },
+ "md_location": {
+  "name": "库位档案",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "warehouse_id",
+    "label": "所属仓库",
+    "control": "lookup",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "zone_id",
+    "label": "库区ID",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "zone",
+    "label": "库区",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "code",
+    "label": "库位编码",
+    "control": "input",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "name",
+    "label": "库位名称",
+    "control": "input",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "is_default",
+    "label": "默认库位",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "is_frozen",
+    "label": "是否冻结",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "status",
+    "label": "状态",
+    "control": "select",
+    "required": false,
+    "ref": null,
+    "dataType": "int"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   }
+  ],
+  "details": {},
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   }
+  ],
+  "statusField": null
+ },
+ "md_partner": {
+  "name": "往来单位",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "code",
+    "label": "单位编码",
+    "control": "input",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "name",
+    "label": "单位名称",
+    "control": "input",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "short_name",
+    "label": "简称",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "is_supplier",
+    "label": "供应商",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "is_customer",
+    "label": "客户",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "contact_name",
+    "label": "默认联系人",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "phone",
+    "label": "联系电话",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "address",
+    "label": "地址",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "tax_no",
+    "label": "税号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "status",
+    "label": "状态",
+    "control": "select",
+    "required": false,
+    "ref": null,
+    "dataType": "int"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   }
+  ],
+  "details": {
+   "contacts": [
+    {
+     "code": "name",
+     "label": "姓名",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "title",
+     "label": "职位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "phone",
+     "label": "电话",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "email",
+     "label": "邮箱",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_default",
+     "label": "默认联系人",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "textarea",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   }
+  ],
+  "statusField": null
+ },
+ "md_uom": {
+  "name": "计量单位",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "code",
+    "label": "单位编码",
+    "control": "input",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "name",
+    "label": "单位名称",
+    "control": "input",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "precision",
+    "label": "小数位精度",
+    "control": "int",
+    "required": true,
+    "ref": null,
+    "dataType": "int"
+   },
+   {
+    "code": "status",
+    "label": "状态",
+    "control": "select",
+    "required": false,
+    "ref": null,
+    "dataType": "int"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   }
+  ],
+  "details": {},
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   }
+  ],
+  "statusField": null
+ },
+ "pur_order": {
+  "name": "采购订单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "partner_id",
+    "label": "供应商",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "order_date",
+    "label": "订单日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "delivery_date",
+    "label": "预计交期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "total_amount",
+    "label": "订单总额",
+    "control": "decimal",
+    "required": false,
+    "ref": null,
+    "dataType": "decimal"
+   },
+   {
+    "code": "tax_rate",
+    "label": "税率(%)",
+    "control": "decimal",
+    "required": false,
+    "ref": null,
+    "dataType": "decimal"
+   },
+   {
+    "code": "currency",
+    "label": "币种",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "contact_name",
+    "label": "联系人",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "contact_phone",
+    "label": "联系电话",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_closed",
+    "label": "自动关闭",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "订单数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已入库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "received_qty",
+     "label": "已收货数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "returned_qty",
+     "label": "已退货数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "unit_price",
+     "label": "单价",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "tax_rate",
+     "label": "税率(%)",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "tax_amount",
+     "label": "税额",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "amount",
+     "label": "金额",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "delivery_date",
+     "label": "行交期",
+     "control": "datetime",
+     "required": false,
+     "ref": null,
+     "dataType": "datetime"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   }
+  ],
+  "statusField": null
+ },
+ "pur_delivery": {
+  "name": "送货单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "partner_id",
+    "label": "供应商",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "delivery_date",
+    "label": "送货日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "carrier",
+    "label": "承运商",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "tracking_no",
+    "label": "物流单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "送货数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已入库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "received_qty",
+     "label": "已暂收数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "produce_date",
+     "label": "生产日期",
+     "control": "datetime",
+     "required": false,
+     "ref": null,
+     "dataType": "datetime"
+    },
+    {
+     "code": "expire_date",
+     "label": "有效期至",
+     "control": "datetime",
+     "required": false,
+     "ref": null,
+     "dataType": "datetime"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   }
+  ],
+  "statusField": null
+ },
+ "pur_receive": {
+  "name": "暂收单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "partner_id",
+    "label": "供应商",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_audit",
+    "label": "保存即审核",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "receive_date",
+    "label": "暂收日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "暂收数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已入库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "received_qty",
+     "label": "已暂收数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "qualified_qty",
+     "label": "合格数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "unqualified_qty",
+     "label": "不合格数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "has_iqc",
+     "label": "已生检验单",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "iqc_id",
+     "label": "检验单ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "iqc_line_id",
+     "label": "检验单行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "iqc_conclusion",
+     "label": "检验结论",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   }
+  ],
+  "statusField": null
+ },
+ "pur_iqc": {
+  "name": "来料检验单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "partner_id",
+    "label": "供应商",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "inspect_date",
+    "label": "检验日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "inspector_id",
+    "label": "检验员",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "receive_id",
+    "label": "暂收单ID",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "recheck_count",
+    "label": "复检次数",
+    "control": "int",
+    "required": false,
+    "ref": null,
+    "dataType": "int"
+   },
+   {
+    "code": "conclusion",
+    "label": "检验结论",
+    "control": "select",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "defect_category_id",
+    "label": "不良分类",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "defect_id",
+    "label": "不良项",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "defect_desc",
+    "label": "不良说明",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "报检数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已检验入库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qualified_qty",
+     "label": "合格数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "unqualified_qty",
+     "label": "不合格数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "receive_id",
+     "label": "暂收单ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "receive_line_id",
+     "label": "暂收行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "inspect_qty",
+     "label": "抽检数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "recheck_count",
+     "label": "复检次数",
+     "control": "int",
+     "required": false,
+     "ref": null,
+     "dataType": "int"
+    },
+    {
+     "code": "conclusion",
+     "label": "检验结论",
+     "control": "select",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "defect_category_id",
+     "label": "不良分类",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "defect_id",
+     "label": "不良项",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "defect_desc",
+     "label": "不良说明",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   }
+  ],
+  "statusField": null
+ },
+ "pur_receipt": {
+  "name": "采购入库单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "partner_id",
+    "label": "供应商",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_audit",
+    "label": "保存即审核",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "receipt_date",
+    "label": "入库日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "receipt_path",
+    "label": "收货路径",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "入库数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已入库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "returned_qty",
+     "label": "已退货数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "unit_price",
+     "label": "单价",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "amount",
+     "label": "金额",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "receive_line_id",
+     "label": "暂收行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "iqc_line_id",
+     "label": "检验行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   }
+  ],
+  "statusField": null
+ },
+ "pur_temp_receipt": {
+  "name": "暂收入库单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "partner_id",
+    "label": "供应商",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_audit",
+    "label": "保存即审核",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "receipt_date",
+    "label": "入库日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "入库数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已入库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "returned_qty",
+     "label": "已退货数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "receive_line_id",
+     "label": "暂收行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   }
+  ],
+  "statusField": null
+ },
+ "pur_return": {
+  "name": "采购退货单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "partner_id",
+    "label": "供应商",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_audit",
+    "label": "保存即审核",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "return_date",
+    "label": "退货日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "return_reason",
+    "label": "退货原因",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "is_over_return",
+    "label": "是否超退",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "over_return_approved",
+    "label": "超退审批",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "退货数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已退货数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "return_reason",
+     "label": "退货原因",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_over_return",
+     "label": "是否超退",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "over_return_approved",
+     "label": "超退审批",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "unit_price",
+     "label": "单价",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "amount",
+     "label": "金额",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   },
+   {
+    "code": "execute",
+    "name": "执行出库"
+   },
+   {
+    "code": "unexecute",
+    "name": "反执行"
+   }
+  ],
+  "statusField": null
+ },
+ "sal_order": {
+  "name": "销售订单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "partner_id",
+    "label": "客户",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "order_date",
+    "label": "订单日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "delivery_date",
+    "label": "预计交期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "total_amount",
+    "label": "订单总额",
+    "control": "decimal",
+    "required": false,
+    "ref": null,
+    "dataType": "decimal"
+   },
+   {
+    "code": "auto_closed",
+    "label": "自动关闭",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "订单数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已发货数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_page",
+     "label": "来源页面",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_id",
+     "label": "来源单据ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_line_id",
+     "label": "来源明细ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "returned_qty",
+     "label": "已退货数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "unit_price",
+     "label": "单价",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "amount",
+     "label": "金额",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "delivery_date",
+     "label": "行交期",
+     "control": "datetime",
+     "required": false,
+     "ref": null,
+     "dataType": "datetime"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   }
+  ],
+  "statusField": null
+ },
+ "sal_delivery": {
+  "name": "销售发货单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "partner_id",
+    "label": "客户",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_audit",
+    "label": "保存即审核",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "delivery_date",
+    "label": "发货日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "carrier",
+    "label": "承运商",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "tracking_no",
+    "label": "物流单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "发货数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已出库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_page",
+     "label": "来源页面",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_id",
+     "label": "来源单据ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_line_id",
+     "label": "来源明细ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "returned_qty",
+     "label": "已退货数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "unit_price",
+     "label": "单价",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "amount",
+     "label": "金额",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   },
+   {
+    "code": "execute",
+    "name": "执行过账"
+   },
+   {
+    "code": "unexecute",
+    "name": "反执行"
+   }
+  ],
+  "statusField": null
+ },
+ "sal_return": {
+  "name": "销售退货单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "partner_id",
+    "label": "客户",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_audit",
+    "label": "保存即审核",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "return_date",
+    "label": "退货日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "return_reason",
+    "label": "退货原因",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "inspect_required",
+    "label": "退货需检",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "退货数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已退货入库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_page",
+     "label": "来源页面",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_id",
+     "label": "来源单据ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_line_id",
+     "label": "来源明细ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qualified_qty",
+     "label": "合格数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "unqualified_qty",
+     "label": "不合格数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "inspect_conclusion",
+     "label": "检验结论",
+     "control": "select",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "unqualified_mode",
+     "label": "不合格处理方式",
+     "control": "select",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "delivery_line_id",
+     "label": "原发货行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   },
+   {
+    "code": "execute",
+    "name": "执行过账"
+   },
+   {
+    "code": "unexecute",
+    "name": "反执行"
+   }
+  ],
+  "statusField": null
+ },
+ "oth_in_apply": {
+  "name": "其他入库申请单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "apply_date",
+    "label": "申请日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "biz_reason",
+    "label": "业务原因",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "dept_id",
+    "label": "申请部门",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_closed",
+    "label": "自动关闭",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "申请数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已入库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_page",
+     "label": "来源页面",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_id",
+     "label": "来源单据ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_line_id",
+     "label": "来源明细ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   }
+  ],
+  "statusField": null
+ },
+ "oth_in": {
+  "name": "其他入库单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_audit",
+    "label": "保存即审核",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "biz_date",
+    "label": "入库日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "biz_reason",
+    "label": "入库原因",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "dept_id",
+    "label": "业务部门",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "入库数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已入库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_page",
+     "label": "来源页面",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_id",
+     "label": "来源单据ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_line_id",
+     "label": "来源明细ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   },
+   {
+    "code": "execute",
+    "name": "执行"
+   },
+   {
+    "code": "unexecute",
+    "name": "反执行"
+   }
+  ],
+  "statusField": null
+ },
+ "oth_out_apply": {
+  "name": "其他出库申请单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "apply_date",
+    "label": "申请日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "biz_reason",
+    "label": "业务原因",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "dept_id",
+    "label": "申请部门",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_closed",
+    "label": "自动关闭",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "申请数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已出库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_page",
+     "label": "来源页面",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_id",
+     "label": "来源单据ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_line_id",
+     "label": "来源明细ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   }
+  ],
+  "statusField": null
+ },
+ "oth_out": {
+  "name": "其他出库单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_audit",
+    "label": "保存即审核",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "biz_date",
+    "label": "出库日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "biz_reason",
+    "label": "出库原因",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "dept_id",
+    "label": "领用部门",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "出库数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已出库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_page",
+     "label": "来源页面",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_id",
+     "label": "来源单据ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_line_id",
+     "label": "来源明细ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   },
+   {
+    "code": "execute",
+    "name": "执行"
+   },
+   {
+    "code": "unexecute",
+    "name": "反执行"
+   }
+  ],
+  "statusField": null
+ },
+ "inv_scrap": {
+  "name": "报废单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_audit",
+    "label": "保存即审核",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "to_warehouse_id",
+    "label": "目标仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "scrap_date",
+    "label": "报废日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "scrap_type",
+    "label": "报废类型",
+    "control": "select",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "scrap_reason",
+    "label": "报废原因",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "dept_id",
+    "label": "责任部门",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "disposal_mode",
+    "label": "处置方式",
+    "control": "select",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "lock_posting_id",
+    "label": "锁定过账ID",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "报废数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已处置数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_page",
+     "label": "来源页面",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_id",
+     "label": "来源单据ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "source_line_id",
+     "label": "来源明细ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "scrap_reason",
+     "label": "报废原因",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   },
+   {
+    "code": "execute",
+    "name": "执行"
+   },
+   {
+    "code": "unexecute",
+    "name": "反执行"
+   }
+  ],
+  "statusField": null
+ },
+ "inv_move": {
+  "name": "同仓移库单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "to_warehouse_id",
+    "label": "调入仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "auto_audit",
+    "label": "保存即审核",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "move_date",
+    "label": "移库日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "move_reason",
+    "label": "移库原因",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "移库数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已移库数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   },
+   {
+    "code": "execute",
+    "name": "执行移库"
+   },
+   {
+    "code": "unexecute",
+    "name": "反执行"
+   }
+  ],
+  "statusField": null
+ },
+ "inv_transfer": {
+  "name": "仓间调拨单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "to_warehouse_id",
+    "label": "调入仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "transfer_date",
+    "label": "调拨日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "receiver_user_id",
+    "label": "调入接收人",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "receiver_role_id",
+    "label": "调入接收角色",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "transfer_status",
+    "label": "调拨状态",
+    "control": "select",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "out_posting_id",
+    "label": "调出过账ID",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "in_posting_id",
+    "label": "调入过账ID",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "short_reason",
+    "label": "少收差异原因",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "调拨数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已执行数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_warehouse_id",
+     "label": "目标仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "to_location_id",
+     "label": "目标库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "out_qty",
+     "label": "已调出数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "in_qty",
+     "label": "已调入数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "short_reason",
+     "label": "少收差异原因",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   },
+   {
+    "code": "execute",
+    "name": "调入确认"
+   }
+  ],
+  "statusField": null
+ },
+ "stk_plan": {
+  "name": "盘点计划单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "scope",
+    "label": "盘点范围",
+    "control": "select",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "freeze_enabled",
+    "label": "启用盘点冻结",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "location_ids_json",
+    "label": "盘点库位",
+    "control": "multiSelect",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "plan_date",
+    "label": "计划盘点日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "snapshot_at",
+    "label": "账面快照时间",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   },
+   {
+    "code": "diff_doc_id",
+    "label": "差异单ID",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "is_frozen",
+    "label": "是否已冻结",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "账面数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已执行数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "book_qty",
+     "label": "账面数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "first_count_qty",
+     "label": "初盘数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "recount_qty",
+     "label": "复盘数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "final_count_qty",
+     "label": "终盘数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "diff_qty",
+     "label": "差异数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   },
+   {
+    "code": "execute",
+    "name": "提交盘点"
+   }
+  ],
+  "statusField": null
+ },
+ "stk_diff": {
+  "name": "盘点差异单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "stocktake_id",
+    "label": "盘点计划单ID",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "stocktake_no",
+    "label": "盘点计划单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "recount_threshold",
+    "label": "复盘差异阈值",
+    "control": "decimal",
+    "required": false,
+    "ref": null,
+    "dataType": "decimal"
+   },
+   {
+    "code": "has_recount_required",
+    "label": "存在需复盘项",
+    "control": "switch",
+    "required": false,
+    "ref": null,
+    "dataType": "bool"
+   },
+   {
+    "code": "adjust_doc_id",
+    "label": "调整单ID",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "差异数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已调整数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "book_qty",
+     "label": "账面数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "first_count_qty",
+     "label": "初盘数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "recount_qty",
+     "label": "复盘数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "final_count_qty",
+     "label": "终盘数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "diff_qty",
+     "label": "差异数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "diff_type",
+     "label": "差异类型",
+     "control": "select",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "recount_required",
+     "label": "需复盘",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "diff_reason",
+     "label": "差异原因",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   }
+  ],
+  "statusField": null
+ },
+ "stk_adjust": {
+  "name": "盘点调整单",
+  "headerKeys": [
+   "basic",
+   "header",
+   "details",
+   "statusFields",
+   "actions",
+   "prints",
+   "rules",
+   "menu"
+  ],
+  "header": [
+   {
+    "code": "doc_no",
+    "label": "单号",
+    "control": "serial",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "warehouse_id",
+    "label": "仓库",
+    "control": "lookup",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "source_doc_no",
+    "label": "来源单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "remark",
+    "label": "备注",
+    "control": "textarea",
+    "required": false,
+    "ref": null,
+    "dataType": "text"
+   },
+   {
+    "code": "stocktake_id",
+    "label": "盘点计划单ID",
+    "control": "input",
+    "required": true,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "stocktake_no",
+    "label": "盘点计划单号",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "diff_doc_id",
+    "label": "差异单ID",
+    "control": "input",
+    "required": false,
+    "ref": null,
+    "dataType": "string"
+   },
+   {
+    "code": "adjust_date",
+    "label": "调整日期",
+    "control": "datetime",
+    "required": false,
+    "ref": null,
+    "dataType": "datetime"
+   }
+  ],
+  "details": {
+   "lines": [
+    {
+     "code": "material_id",
+     "label": "物料",
+     "control": "lookup",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "uom_id",
+     "label": "单位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "调整数量",
+     "control": "decimal",
+     "required": true,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "executed_qty",
+     "label": "已调整数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "lookup",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "diff_type",
+     "label": "差异类型",
+     "control": "select",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "diff_reason",
+     "label": "差异原因",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ],
+   "barcodes": [
+    {
+     "code": "line_id",
+     "label": "明细行ID",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "barcode_code",
+     "label": "条码编号",
+     "control": "input",
+     "required": true,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "qty",
+     "label": "数量",
+     "control": "decimal",
+     "required": false,
+     "ref": null,
+     "dataType": "decimal"
+    },
+    {
+     "code": "lot_no",
+     "label": "批次号",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "warehouse_id",
+     "label": "仓库",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "location_id",
+     "label": "库位",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "action",
+     "label": "动作",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    },
+    {
+     "code": "is_reversed",
+     "label": "已冲销",
+     "control": "switch",
+     "required": false,
+     "ref": null,
+     "dataType": "bool"
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "control": "input",
+     "required": false,
+     "ref": null,
+     "dataType": "string"
+    }
+   ]
+  },
+  "actions": [
+   {
+    "code": "new",
+    "name": "新增"
+   },
+   {
+    "code": "edit",
+    "name": "编辑"
+   },
+   {
+    "code": "view",
+    "name": "查看"
+   },
+   {
+    "code": "delete",
+    "name": "删除"
+   },
+   {
+    "code": "import",
+    "name": "导入"
+   },
+   {
+    "code": "export",
+    "name": "导出"
+   },
+   {
+    "code": "print",
+    "name": "打印"
+   },
+   {
+    "code": "trace",
+    "name": "单据追溯"
+   },
+   {
+    "code": "confirm",
+    "name": "确认"
+   },
+   {
+    "code": "unconfirm",
+    "name": "取消确认"
+   },
+   {
+    "code": "audit",
+    "name": "审核"
+   },
+   {
+    "code": "unaudit",
+    "name": "反审核"
+   },
+   {
+    "code": "reject",
+    "name": "驳回"
+   },
+   {
+    "code": "close",
+    "name": "关闭"
+   },
+   {
+    "code": "reopen",
+    "name": "重开"
+   },
+   {
+    "code": "execute",
+    "name": "执行调整"
+   },
+   {
+    "code": "unexecute",
+    "name": "反执行"
+   }
+  ],
+  "statusField": null
+ }
+}

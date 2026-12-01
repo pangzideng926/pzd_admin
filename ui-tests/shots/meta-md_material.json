@@ -1,0 +1,1665 @@
+{
+ "pageId": "2127583150212255744",
+ "code": "md_material",
+ "name": "物料档案",
+ "version": 1,
+ "config": {
+  "basic": {
+   "code": "md_material",
+   "name": "物料档案",
+   "category": "master",
+   "storage": "system",
+   "systemSource": "md_material",
+   "layout": "masterDetail",
+   "audit": "none",
+   "autoAudit": null,
+   "openMode": "drawer",
+   "drawer": {
+    "placement": "right",
+    "size": 70
+   },
+   "progress": null,
+   "description": null,
+   "showPageSummary": false,
+   "showTotalSummary": false
+  },
+  "header": {
+   "columns": 3,
+   "groups": [
+    {
+     "code": "basic",
+     "title": "基本信息"
+    },
+    {
+     "code": "control",
+     "title": "管控与单位"
+    },
+    {
+     "code": "storage",
+     "title": "仓储与检验"
+    }
+   ],
+   "fields": [
+    {
+     "code": "code",
+     "label": "品号",
+     "dataType": "string",
+     "length": 64,
+     "precision": null,
+     "scale": null,
+     "control": "input",
+     "required": true,
+     "unique": true,
+     "help": null,
+     "default": null,
+     "source": null,
+     "form": {
+      "span": null,
+      "group": "basic",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": true,
+      "width": null,
+      "sortable": true,
+      "quickFilter": true,
+      "condition": null,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "name",
+     "label": "品名",
+     "dataType": "string",
+     "length": 200,
+     "precision": null,
+     "scale": null,
+     "control": "input",
+     "required": true,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": null,
+     "form": {
+      "span": null,
+      "group": "basic",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": true,
+      "width": null,
+      "sortable": true,
+      "quickFilter": true,
+      "condition": null,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "spec",
+     "label": "规格",
+     "dataType": "string",
+     "length": 200,
+     "precision": null,
+     "scale": null,
+     "control": "input",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": null,
+     "form": {
+      "span": null,
+      "group": "basic",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": true,
+      "width": null,
+      "sortable": null,
+      "quickFilter": true,
+      "condition": null,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "model",
+     "label": "型号",
+     "dataType": "string",
+     "length": 120,
+     "precision": null,
+     "scale": null,
+     "control": "input",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": null,
+     "form": {
+      "span": null,
+      "group": "basic",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": false,
+      "width": null,
+      "sortable": null,
+      "quickFilter": null,
+      "condition": null,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "drawing_no",
+     "label": "图号",
+     "dataType": "string",
+     "length": 120,
+     "precision": null,
+     "scale": null,
+     "control": "input",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": null,
+     "form": {
+      "span": null,
+      "group": "basic",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": false,
+      "width": null,
+      "sortable": null,
+      "quickFilter": null,
+      "condition": null,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "category_id",
+     "label": "物料分类",
+     "dataType": "string",
+     "length": null,
+     "precision": null,
+     "scale": null,
+     "control": "lookup",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": {
+      "type": "page",
+      "dictCode": null,
+      "options": null,
+      "pageCode": "md_material_category",
+      "valueField": "id",
+      "labelField": "name",
+      "entity": null,
+      "datasourceCode": null,
+      "params": null,
+      "fill": null
+     },
+     "form": {
+      "span": null,
+      "group": "basic",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": true,
+      "width": null,
+      "sortable": true,
+      "quickFilter": null,
+      "condition": true,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "status",
+     "label": "状态",
+     "dataType": "int",
+     "length": null,
+     "precision": null,
+     "scale": null,
+     "control": "select",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": {
+      "type": "const",
+      "value": 1
+     },
+     "source": {
+      "type": "options",
+      "dictCode": null,
+      "options": [
+       {
+        "value": 1,
+        "label": "启用"
+       },
+       {
+        "value": 0,
+        "label": "停用"
+       }
+      ],
+      "pageCode": null,
+      "valueField": null,
+      "labelField": null,
+      "entity": null,
+      "datasourceCode": null,
+      "params": null,
+      "fill": null
+     },
+     "form": {
+      "span": null,
+      "group": "basic",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": true,
+      "width": 100,
+      "sortable": true,
+      "quickFilter": null,
+      "condition": true,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "source",
+     "label": "来源",
+     "dataType": "string",
+     "length": 32,
+     "precision": null,
+     "scale": null,
+     "control": "select",
+     "required": true,
+     "unique": false,
+     "help": null,
+     "default": {
+      "type": "const",
+      "value": "purchase"
+     },
+     "source": {
+      "type": "options",
+      "dictCode": null,
+      "options": [
+       {
+        "value": "self_made",
+        "label": "自制"
+       },
+       {
+        "value": "purchase",
+        "label": "采购"
+       },
+       {
+        "value": "outsource",
+        "label": "委外"
+       }
+      ],
+      "pageCode": null,
+      "valueField": null,
+      "labelField": null,
+      "entity": null,
+      "datasourceCode": null,
+      "params": null,
+      "fill": null
+     },
+     "form": {
+      "span": null,
+      "group": "control",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": true,
+      "width": null,
+      "sortable": true,
+      "quickFilter": null,
+      "condition": true,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "control_type",
+     "label": "管控类型",
+     "dataType": "string",
+     "length": 16,
+     "precision": null,
+     "scale": null,
+     "control": "select",
+     "required": true,
+     "unique": false,
+     "help": null,
+     "default": {
+      "type": "const",
+      "value": "lot"
+     },
+     "source": {
+      "type": "options",
+      "dictCode": null,
+      "options": [
+       {
+        "value": "unit",
+        "label": "单品"
+       },
+       {
+        "value": "item",
+        "label": "品号"
+       },
+       {
+        "value": "lot",
+        "label": "批号"
+       }
+      ],
+      "pageCode": null,
+      "valueField": null,
+      "labelField": null,
+      "entity": null,
+      "datasourceCode": null,
+      "params": null,
+      "fill": null
+     },
+     "form": {
+      "span": null,
+      "group": "control",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": true,
+      "width": null,
+      "sortable": true,
+      "quickFilter": null,
+      "condition": true,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "stock_uom_id",
+     "label": "库存单位",
+     "dataType": "string",
+     "length": null,
+     "precision": null,
+     "scale": null,
+     "control": "lookup",
+     "required": true,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": {
+      "type": "page",
+      "dictCode": null,
+      "options": null,
+      "pageCode": "md_uom",
+      "valueField": "id",
+      "labelField": "name",
+      "entity": null,
+      "datasourceCode": null,
+      "params": null,
+      "fill": null
+     },
+     "form": {
+      "span": null,
+      "group": "control",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": true,
+      "width": null,
+      "sortable": true,
+      "quickFilter": null,
+      "condition": false,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "purchase_uom_id",
+     "label": "采购单位",
+     "dataType": "string",
+     "length": null,
+     "precision": null,
+     "scale": null,
+     "control": "lookup",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": {
+      "type": "page",
+      "dictCode": null,
+      "options": null,
+      "pageCode": "md_uom",
+      "valueField": "id",
+      "labelField": "name",
+      "entity": null,
+      "datasourceCode": null,
+      "params": null,
+      "fill": null
+     },
+     "form": {
+      "span": null,
+      "group": "control",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": false,
+      "width": null,
+      "sortable": true,
+      "quickFilter": null,
+      "condition": false,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "sales_uom_id",
+     "label": "销售单位",
+     "dataType": "string",
+     "length": null,
+     "precision": null,
+     "scale": null,
+     "control": "lookup",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": {
+      "type": "page",
+      "dictCode": null,
+      "options": null,
+      "pageCode": "md_uom",
+      "valueField": "id",
+      "labelField": "name",
+      "entity": null,
+      "datasourceCode": null,
+      "params": null,
+      "fill": null
+     },
+     "form": {
+      "span": null,
+      "group": "control",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": false,
+      "width": null,
+      "sortable": true,
+      "quickFilter": null,
+      "condition": false,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "shelf_life_days",
+     "label": "有效天数",
+     "dataType": "int",
+     "length": null,
+     "precision": null,
+     "scale": null,
+     "control": "int",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": null,
+     "form": {
+      "span": null,
+      "group": "control",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": false,
+      "width": null,
+      "sortable": null,
+      "quickFilter": null,
+      "condition": null,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "safety_stock",
+     "label": "安全库存",
+     "dataType": "decimal",
+     "length": null,
+     "precision": 18,
+     "scale": 4,
+     "control": "decimal",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": {
+      "type": "const",
+      "value": 0
+     },
+     "source": null,
+     "form": {
+      "span": null,
+      "group": "storage",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": false,
+      "width": null,
+      "sortable": null,
+      "quickFilter": null,
+      "condition": null,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "default_warehouse_id",
+     "label": "预设仓库",
+     "dataType": "string",
+     "length": null,
+     "precision": null,
+     "scale": null,
+     "control": "lookup",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": {
+      "type": "page",
+      "dictCode": null,
+      "options": null,
+      "pageCode": "md_warehouse",
+      "valueField": "id",
+      "labelField": "name",
+      "entity": null,
+      "datasourceCode": null,
+      "params": null,
+      "fill": null
+     },
+     "form": {
+      "span": null,
+      "group": "storage",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": false,
+      "width": null,
+      "sortable": true,
+      "quickFilter": null,
+      "condition": false,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "default_location_id",
+     "label": "预设库位",
+     "dataType": "string",
+     "length": null,
+     "precision": null,
+     "scale": null,
+     "control": "lookup",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": {
+      "type": "page",
+      "dictCode": null,
+      "options": null,
+      "pageCode": "md_location",
+      "valueField": "id",
+      "labelField": "name",
+      "entity": null,
+      "datasourceCode": null,
+      "params": null,
+      "fill": null
+     },
+     "form": {
+      "span": null,
+      "group": "storage",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": false,
+      "width": null,
+      "sortable": true,
+      "quickFilter": null,
+      "condition": false,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "inspect_mode",
+     "label": "来料检验",
+     "dataType": "string",
+     "length": 16,
+     "precision": null,
+     "scale": null,
+     "control": "select",
+     "required": true,
+     "unique": false,
+     "help": null,
+     "default": {
+      "type": "const",
+      "value": "exempt"
+     },
+     "source": {
+      "type": "options",
+      "dictCode": null,
+      "options": [
+       {
+        "value": "exempt",
+        "label": "免检"
+       },
+       {
+        "value": "required",
+        "label": "需检"
+       },
+       {
+        "value": "strict",
+        "label": "严控"
+       }
+      ],
+      "pageCode": null,
+      "valueField": null,
+      "labelField": null,
+      "entity": null,
+      "datasourceCode": null,
+      "params": null,
+      "fill": null
+     },
+     "form": {
+      "span": null,
+      "group": "storage",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": true,
+      "width": null,
+      "sortable": null,
+      "quickFilter": null,
+      "condition": true,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "is_backflush",
+     "label": "倒扣料",
+     "dataType": "bool",
+     "length": null,
+     "precision": null,
+     "scale": null,
+     "control": "switch",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": {
+      "type": "const",
+      "value": false
+     },
+     "source": null,
+     "form": {
+      "span": null,
+      "group": "storage",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": false,
+      "width": 100,
+      "sortable": true,
+      "quickFilter": null,
+      "condition": null,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "default_package_spec_id",
+     "label": "默认包装规格",
+     "dataType": "string",
+     "length": null,
+     "precision": null,
+     "scale": null,
+     "control": "lookup",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": {
+      "type": "page",
+      "dictCode": null,
+      "options": null,
+      "pageCode": "md_package_spec",
+      "valueField": "id",
+      "labelField": "name",
+      "entity": null,
+      "datasourceCode": null,
+      "params": null,
+      "fill": null
+     },
+     "form": {
+      "span": null,
+      "group": "storage",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": false,
+      "width": null,
+      "sortable": true,
+      "quickFilter": null,
+      "condition": false,
+      "columnFilter": null,
+      "summary": null
+     }
+    },
+    {
+     "code": "remark",
+     "label": "备注",
+     "dataType": "text",
+     "length": 500,
+     "precision": null,
+     "scale": null,
+     "control": "textarea",
+     "required": false,
+     "unique": false,
+     "help": null,
+     "default": null,
+     "source": null,
+     "form": {
+      "span": 3,
+      "group": "storage",
+      "readonly": null,
+      "readonlyWhen": null,
+      "hiddenWhen": null
+     },
+     "slot": null,
+     "list": {
+      "show": false,
+      "width": null,
+      "sortable": null,
+      "quickFilter": null,
+      "condition": null,
+      "columnFilter": null,
+      "summary": null
+     }
+    }
+   ]
+  },
+  "details": [
+   {
+    "code": "uoms",
+    "title": "单位换算",
+    "fields": [
+     {
+      "code": "uom_id",
+      "label": "辅助单位",
+      "dataType": "string",
+      "length": null,
+      "precision": null,
+      "scale": null,
+      "control": "lookup",
+      "required": true,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": {
+       "type": "page",
+       "dictCode": null,
+       "options": null,
+       "pageCode": "md_uom",
+       "valueField": "id",
+       "labelField": "name",
+       "entity": null,
+       "datasourceCode": null,
+       "params": null,
+       "fill": null
+      },
+      "form": null,
+      "slot": null,
+      "list": {
+       "show": true,
+       "width": null,
+       "sortable": true,
+       "quickFilter": null,
+       "condition": false,
+       "columnFilter": null,
+       "summary": null
+      }
+     },
+     {
+      "code": "rate",
+      "label": "换算率(1辅=N库存)",
+      "dataType": "decimal",
+      "length": null,
+      "precision": 18,
+      "scale": 6,
+      "control": "decimal",
+      "required": true,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": null,
+      "form": null,
+      "slot": null,
+      "list": null
+     },
+     {
+      "code": "remark",
+      "label": "备注",
+      "dataType": "string",
+      "length": 255,
+      "precision": null,
+      "scale": null,
+      "control": "textarea",
+      "required": false,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": null,
+      "form": {
+       "span": 2,
+       "group": null,
+       "readonly": null,
+       "readonlyWhen": null,
+       "hiddenWhen": null
+      },
+      "slot": null,
+      "list": {
+       "show": false,
+       "width": null,
+       "sortable": null,
+       "quickFilter": null,
+       "condition": null,
+       "columnFilter": null,
+       "summary": null
+      }
+     }
+    ],
+    "kind": "edit",
+    "minRows": null,
+    "allowAdd": true,
+    "allowDelete": true,
+    "uniqueBy": null,
+    "blankRow": false
+   },
+   {
+    "code": "partners",
+    "title": "往来料号",
+    "fields": [
+     {
+      "code": "partner_id",
+      "label": "往来单位",
+      "dataType": "string",
+      "length": null,
+      "precision": null,
+      "scale": null,
+      "control": "lookup",
+      "required": true,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": {
+       "type": "page",
+       "dictCode": null,
+       "options": null,
+       "pageCode": "md_partner",
+       "valueField": "id",
+       "labelField": "name",
+       "entity": null,
+       "datasourceCode": null,
+       "params": null,
+       "fill": null
+      },
+      "form": null,
+      "slot": null,
+      "list": {
+       "show": true,
+       "width": null,
+       "sortable": true,
+       "quickFilter": null,
+       "condition": false,
+       "columnFilter": null,
+       "summary": null
+      }
+     },
+     {
+      "code": "partner_material_code",
+      "label": "往来料号",
+      "dataType": "string",
+      "length": 64,
+      "precision": null,
+      "scale": null,
+      "control": "input",
+      "required": true,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": null,
+      "form": null,
+      "slot": null,
+      "list": null
+     },
+     {
+      "code": "partner_material_name",
+      "label": "往来品名",
+      "dataType": "string",
+      "length": 200,
+      "precision": null,
+      "scale": null,
+      "control": "input",
+      "required": false,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": null,
+      "form": null,
+      "slot": null,
+      "list": null
+     },
+     {
+      "code": "remark",
+      "label": "备注",
+      "dataType": "string",
+      "length": 255,
+      "precision": null,
+      "scale": null,
+      "control": "textarea",
+      "required": false,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": null,
+      "form": {
+       "span": 2,
+       "group": null,
+       "readonly": null,
+       "readonlyWhen": null,
+       "hiddenWhen": null
+      },
+      "slot": null,
+      "list": {
+       "show": false,
+       "width": null,
+       "sortable": null,
+       "quickFilter": null,
+       "condition": null,
+       "columnFilter": null,
+       "summary": null
+      }
+     }
+    ],
+    "kind": "edit",
+    "minRows": null,
+    "allowAdd": true,
+    "allowDelete": true,
+    "uniqueBy": null,
+    "blankRow": false
+   },
+   {
+    "code": "locations",
+    "title": "场景默认仓位",
+    "fields": [
+     {
+      "code": "scene_code",
+      "label": "适用场景",
+      "dataType": "string",
+      "length": 32,
+      "precision": null,
+      "scale": null,
+      "control": "select",
+      "required": true,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": {
+       "type": "options",
+       "dictCode": null,
+       "options": [
+        {
+         "value": "inbound",
+         "label": "入库推荐"
+        },
+        {
+         "value": "issue",
+         "label": "发料"
+        },
+        {
+         "value": "return",
+         "label": "退料"
+        },
+        {
+         "value": "transfer_out",
+         "label": "调出"
+        },
+        {
+         "value": "transfer_in",
+         "label": "调入"
+        },
+        {
+         "value": "scrap",
+         "label": "报废"
+        },
+        {
+         "value": "backflush",
+         "label": "倒扣"
+        }
+       ],
+       "pageCode": null,
+       "valueField": null,
+       "labelField": null,
+       "entity": null,
+       "datasourceCode": null,
+       "params": null,
+       "fill": null
+      },
+      "form": null,
+      "slot": null,
+      "list": null
+     },
+     {
+      "code": "priority",
+      "label": "优先级(1~5)",
+      "dataType": "int",
+      "length": null,
+      "precision": null,
+      "scale": null,
+      "control": "int",
+      "required": true,
+      "unique": false,
+      "help": null,
+      "default": {
+       "type": "const",
+       "value": 1
+      },
+      "source": null,
+      "form": null,
+      "slot": null,
+      "list": null
+     },
+     {
+      "code": "warehouse_id",
+      "label": "仓库",
+      "dataType": "string",
+      "length": null,
+      "precision": null,
+      "scale": null,
+      "control": "lookup",
+      "required": true,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": {
+       "type": "page",
+       "dictCode": null,
+       "options": null,
+       "pageCode": "md_warehouse",
+       "valueField": "id",
+       "labelField": "name",
+       "entity": null,
+       "datasourceCode": null,
+       "params": null,
+       "fill": null
+      },
+      "form": null,
+      "slot": null,
+      "list": {
+       "show": true,
+       "width": null,
+       "sortable": true,
+       "quickFilter": null,
+       "condition": false,
+       "columnFilter": null,
+       "summary": null
+      }
+     },
+     {
+      "code": "zone_id",
+      "label": "库区ID",
+      "dataType": "string",
+      "length": null,
+      "precision": null,
+      "scale": null,
+      "control": "input",
+      "required": false,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": null,
+      "form": null,
+      "slot": null,
+      "list": null
+     },
+     {
+      "code": "location_id",
+      "label": "库位",
+      "dataType": "string",
+      "length": null,
+      "precision": null,
+      "scale": null,
+      "control": "lookup",
+      "required": false,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": {
+       "type": "page",
+       "dictCode": null,
+       "options": null,
+       "pageCode": "md_location",
+       "valueField": "id",
+       "labelField": "name",
+       "entity": null,
+       "datasourceCode": null,
+       "params": null,
+       "fill": null
+      },
+      "form": null,
+      "slot": null,
+      "list": {
+       "show": true,
+       "width": null,
+       "sortable": true,
+       "quickFilter": null,
+       "condition": false,
+       "columnFilter": null,
+       "summary": null
+      }
+     },
+     {
+      "code": "remark",
+      "label": "备注",
+      "dataType": "string",
+      "length": 255,
+      "precision": null,
+      "scale": null,
+      "control": "textarea",
+      "required": false,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": null,
+      "form": {
+       "span": 2,
+       "group": null,
+       "readonly": null,
+       "readonlyWhen": null,
+       "hiddenWhen": null
+      },
+      "slot": null,
+      "list": {
+       "show": false,
+       "width": null,
+       "sortable": null,
+       "quickFilter": null,
+       "condition": null,
+       "columnFilter": null,
+       "summary": null
+      }
+     }
+    ],
+    "kind": "edit",
+    "minRows": null,
+    "allowAdd": true,
+    "allowDelete": true,
+    "uniqueBy": null,
+    "blankRow": false
+   },
+   {
+    "code": "packages",
+    "title": "包装规格",
+    "fields": [
+     {
+      "code": "package_spec_id",
+      "label": "包装规格",
+      "dataType": "string",
+      "length": null,
+      "precision": null,
+      "scale": null,
+      "control": "lookup",
+      "required": true,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": {
+       "type": "page",
+       "dictCode": null,
+       "options": null,
+       "pageCode": "md_package_spec",
+       "valueField": "id",
+       "labelField": "name",
+       "entity": null,
+       "datasourceCode": null,
+       "params": null,
+       "fill": null
+      },
+      "form": null,
+      "slot": null,
+      "list": {
+       "show": true,
+       "width": null,
+       "sortable": true,
+       "quickFilter": null,
+       "condition": false,
+       "columnFilter": null,
+       "summary": null
+      }
+     },
+     {
+      "code": "is_default",
+      "label": "是否默认",
+      "dataType": "bool",
+      "length": null,
+      "precision": null,
+      "scale": null,
+      "control": "switch",
+      "required": false,
+      "unique": false,
+      "help": null,
+      "default": {
+       "type": "const",
+       "value": false
+      },
+      "source": null,
+      "form": null,
+      "slot": null,
+      "list": {
+       "show": true,
+       "width": 100,
+       "sortable": true,
+       "quickFilter": null,
+       "condition": null,
+       "columnFilter": null,
+       "summary": null
+      }
+     },
+     {
+      "code": "remark",
+      "label": "备注",
+      "dataType": "string",
+      "length": 255,
+      "precision": null,
+      "scale": null,
+      "control": "textarea",
+      "required": false,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": null,
+      "form": {
+       "span": 2,
+       "group": null,
+       "readonly": null,
+       "readonlyWhen": null,
+       "hiddenWhen": null
+      },
+      "slot": null,
+      "list": {
+       "show": false,
+       "width": null,
+       "sortable": null,
+       "quickFilter": null,
+       "condition": null,
+       "columnFilter": null,
+       "summary": null
+      }
+     }
+    ],
+    "kind": "edit",
+    "minRows": null,
+    "allowAdd": true,
+    "allowDelete": true,
+    "uniqueBy": null,
+    "blankRow": false
+   },
+   {
+    "code": "inspects",
+    "title": "检验配置",
+    "fields": [
+     {
+      "code": "inspect_item_id",
+      "label": "检验项目",
+      "dataType": "string",
+      "length": null,
+      "precision": null,
+      "scale": null,
+      "control": "lookup",
+      "required": true,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": {
+       "type": "page",
+       "dictCode": null,
+       "options": null,
+       "pageCode": "qm_inspect_item",
+       "valueField": "id",
+       "labelField": "name",
+       "entity": null,
+       "datasourceCode": null,
+       "params": null,
+       "fill": null
+      },
+      "form": null,
+      "slot": null,
+      "list": {
+       "show": true,
+       "width": null,
+       "sortable": true,
+       "quickFilter": null,
+       "condition": false,
+       "columnFilter": null,
+       "summary": null
+      }
+     },
+     {
+      "code": "sampling_mode",
+      "label": "抽样方式",
+      "dataType": "string",
+      "length": 16,
+      "precision": null,
+      "scale": null,
+      "control": "select",
+      "required": true,
+      "unique": false,
+      "help": null,
+      "default": {
+       "type": "const",
+       "value": "fixed"
+      },
+      "source": {
+       "type": "options",
+       "dictCode": null,
+       "options": [
+        {
+         "value": "fixed",
+         "label": "固定数量"
+        },
+        {
+         "value": "percent",
+         "label": "百分比"
+        }
+       ],
+       "pageCode": null,
+       "valueField": null,
+       "labelField": null,
+       "entity": null,
+       "datasourceCode": null,
+       "params": null,
+       "fill": null
+      },
+      "form": null,
+      "slot": null,
+      "list": null
+     },
+     {
+      "code": "sampling_value",
+      "label": "抽样值",
+      "dataType": "decimal",
+      "length": null,
+      "precision": 18,
+      "scale": 4,
+      "control": "decimal",
+      "required": true,
+      "unique": false,
+      "help": null,
+      "default": {
+       "type": "const",
+       "value": 1
+      },
+      "source": null,
+      "form": null,
+      "slot": null,
+      "list": null
+     },
+     {
+      "code": "remark",
+      "label": "备注",
+      "dataType": "string",
+      "length": 255,
+      "precision": null,
+      "scale": null,
+      "control": "textarea",
+      "required": false,
+      "unique": false,
+      "help": null,
+      "default": null,
+      "source": null,
+      "form": {
+       "span": 2,
+       "group": null,
+       "readonly": null,
+       "readonlyWhen": null,
+       "hiddenWhen": null
+      },
+      "slot": null,
+      "list": {
+       "show": false,
+       "width": null,
+       "sortable": null,
+       "quickFilter": null,
+       "condition": null,
+       "columnFilter": null,
+       "summary": null
+      }
+     }
+    ],
+    "kind": "edit",
+    "minRows": null,
+    "allowAdd": true,
+    "allowDelete": true,
+    "uniqueBy": null,
+    "blankRow": false
+   }
+  ],
+  "statusFields": null,
+  "actions": [
+   {
+    "code": "new",
+    "label": "新增",
+    "sort": 1,
+    "scope": "toolbar",
+    "handler": "builtin.new",
+    "permission": "create",
+    "standalone": false,
+    "enabled": true,
+    "blockedWhenHeld": null,
+    "targetPage": null,
+    "transitionRule": null,
+    "fieldMap": null,
+    "params": null,
+    "visibleWhen": null,
+    "enabledWhen": null,
+    "disabledReason": null,
+    "confirmText": null,
+    "icon": null,
+    "style": null
+   },
+   {
+    "code": "edit",
+    "label": "编辑",
+    "sort": 2,
+    "scope": "row",
+    "handler": "builtin.edit",
+    "permission": "update",
+    "standalone": false,
+    "enabled": true,
+    "blockedWhenHeld": null,
+    "targetPage": null,
+    "transitionRule": null,
+    "fieldMap": null,
+    "params": null,
+    "visibleWhen": null,
+    "enabledWhen": null,
+    "disabledReason": null,
+    "confirmText": null,
+    "icon": null,
+    "style": null
+   },
+   {
+    "code": "view",
+    "label": "查看",
+    "sort": 3,
+    "scope": "row",
+    "handler": "builtin.view",
+    "permission": "select",
+    "standalone": false,
+    "enabled": true,
+    "blockedWhenHeld": null,
+    "targetPage": null,
+    "transitionRule": null,
+    "fieldMap": null,
+    "params": null,
+    "visibleWhen": null,
+    "enabledWhen": null,
+    "disabledReason": null,
+    "confirmText": null,
+    "icon": null,
+    "style": null
+   },
+   {
+    "code": "delete",
+    "label": "删除",
+    "sort": 4,
+    "scope": "batch",
+    "handler": "builtin.delete",
+    "permission": "delete",
+    "standalone": false,
+    "enabled": true,
+    "blockedWhenHeld": null,
+    "targetPage": null,
+    "transitionRule": null,
+    "fieldMap": null,
+    "params": null,
+    "visibleWhen": null,
+    "enabledWhen": null,
+    "disabledReason": null,
+    "confirmText": "确认删除选中的记录吗？",
+    "icon": null,
+    "style": null
+   },
+   {
+    "code": "import",
+    "label": "导入",
+    "sort": 5,
+    "scope": "toolbar",
+    "handler": "builtin.import",
+    "permission": "import",
+    "standalone": false,
+    "enabled": true,
+    "blockedWhenHeld": null,
+    "targetPage": null,
+    "transitionRule": null,
+    "fieldMap": null,
+    "params": null,
+    "visibleWhen": null,
+    "enabledWhen": null,
+    "disabledReason": null,
+    "confirmText": null,
+    "icon": null,
+    "style": null
+   },
+   {
+    "code": "export",
+    "label": "导出",
+    "sort": 6,
+    "scope": "toolbar",
+    "handler": "builtin.export",
+    "permission": "export",
+    "standalone": false,
+    "enabled": true,
+    "blockedWhenHeld": null,
+    "targetPage": null,
+    "transitionRule": null,
+    "fieldMap": null,
+    "params": null,
+    "visibleWhen": null,
+    "enabledWhen": null,
+    "disabledReason": null,
+    "confirmText": null,
+    "icon": null,
+    "style": null
+   }
+  ],
+  "prints": null,
+  "rules": null,
+  "menu": {
+   "parentId": "2127583149549555712",
+   "icon": "AppstoreOutlined",
+   "sort": 2,
+   "client": "All"
+  }
+ },
+ "fieldPermissions": {},
+ "permissions": [
+  "lc:md_material:create",
+  "lc:md_material:delete",
+  "lc:md_material:export",
+  "lc:md_material:import",
+  "lc:md_material:select",
+  "lc:md_material:update"
+ ]
+}
