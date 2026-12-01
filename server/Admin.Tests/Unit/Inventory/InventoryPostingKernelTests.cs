@@ -698,10 +698,13 @@ public sealed class InventoryPostingKernelTests
         inRes.CommandResults[0].BarcodeResults.Should().HaveCount(2);
         (await db.Queryable<InvLedgerBarcode>().CountAsync()).Should().Be(2);
 
-        // 装箱到容器并执行全移：容器跟随到 Loc2
-        var containers = await scope.ContainerService.GenerateAsync(new ContainerGenerateRequest { ContainerTypeId = ctType.Id, Count = 1 });
+        // 装箱到容器并执行全移：容器跟随到 Loc2；纯容器操作不得产生库存流水
+        var containers = await scope.ContainerService.GenerateAsync(new ContainerGenerateRequest { ContainerTypeId = ctType.Id, Count = 2 });
         var container = containers[0];
+        var transferTargetContainer = containers[1];
+        var ledgerCountBeforePack = await db.Queryable<InvLedger>().CountAsync();
         await scope.ContainerService.PackAsync(container.Code, new ContainerPackRequest { TargetCodes = [bc20.Code, bc10.Code] });
+        (await db.Queryable<InvLedger>().CountAsync()).Should().Be(ledgerCountBeforePack);
 
         await scope.Kernel.PostAsync(new PostingBatchRequest
         {
@@ -720,7 +723,22 @@ public sealed class InventoryPostingKernelTests
         containerAfterMove.Container.LocationId.Should().Be(md.Loc2.Id);
         containerAfterMove.Container.Status.Should().Be(ContainerStatuses.InUse);
 
-        // 3. 对 bc20 部分出库 6（自动拆出新码 6 已出库，bc20 保留 14 在库仍在容器内）
+        // 转箱与拆箱只改变容器归属/状态，不写 inv_ledger
+        var ledgerCountAfterMove = await db.Queryable<InvLedger>().CountAsync();
+        await scope.ContainerService.TransferAsync(container.Code, new ContainerTransferRequest
+        {
+            ToContainerCode = transferTargetContainer.Code,
+            TransferAll = true,
+            IdempotencyKey = "container-transfer-no-ledger"
+        });
+        await scope.ContainerService.UnpackAsync(transferTargetContainer.Code, new ContainerUnpackRequest
+        {
+            UnpackAll = true,
+            IdempotencyKey = "container-unpack-no-ledger"
+        });
+        (await db.Queryable<InvLedger>().CountAsync()).Should().Be(ledgerCountAfterMove);
+
+        // 3. 对 bc20 部分出库 6（自动拆出新码 6 已出库，bc20 保留 14 在库）
         var splitOutRes = await scope.Kernel.PostAsync(new PostingBatchRequest
         {
             IdempotencyKey = "bc-out-split-6",
