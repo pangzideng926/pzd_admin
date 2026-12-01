@@ -804,6 +804,7 @@ public sealed class InventoryCenterIntegrationTests
 
         await SetParamValueAsync(app.Factory.Services, fx.TenantId, InventoryParamKeys.FifoOrder, ParamScopeTypes.Material, fx.MatLot.Id, "in_date,lot_no");
 
+        long noOverrideUserId;
         using (var scope = app.Factory.Services.CreateScope())
         {
             var sp = scope.ServiceProvider;
@@ -860,6 +861,7 @@ public sealed class InventoryCenterIntegrationTests
                     UpdatedAt = DateTime.UtcNow
                 };
                 await db.Insertable(noOverrideUser).ExecuteCommandAsync();
+                noOverrideUserId = noOverrideUser.Id;
             }
         }
 
@@ -929,8 +931,39 @@ public sealed class InventoryCenterIntegrationTests
             }));
         }
 
-        // 3. strict 级：需 allowFifoOverride + overrideReason + 有权限授权人
+        // 3. strict 级：需 allowFifoOverride + overrideReason + 授权人；操作人与授权人均无独立权限时必须拦截
         await SetParamValueAsync(app.Factory.Services, fx.TenantId, InventoryParamKeys.FifoLevel, ParamScopeTypes.Material, fx.MatLot.Id, InventoryFifoLevels.Strict);
+        using (var scope = app.Factory.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            using var _ = ActAs(sp, fx.TenantId, noOverrideUserId);
+            var stockExec = sp.GetRequiredService<IStockExecution>();
+
+            var noPermissionAct = () => stockExec.OutboundAsync(new StockOutboundRequest
+            {
+                IdempotencyKey = "fifo-strict-no-permission-fail",
+                SourcePage = "sales_outbound",
+                SourceId = 3015,
+                Lines =
+                [
+                    new StockOutboundLine
+                    {
+                        MaterialId = fx.MatLot.Id,
+                        WarehouseId = fx.Wh1.Id,
+                        LocationId = fx.Loc1.Id,
+                        LotNo = "LOT-F-03",
+                        Qty = 5m,
+                        AllowFifoOverride = true,
+                        OverrideReason = "无权限越序测试",
+                        AuthorizedByUserId = noOverrideUserId
+                    }
+                ]
+            });
+            var noPermissionEx = await noPermissionAct.Should().ThrowAsync<BizException>();
+            noPermissionEx.Which.HttpStatusCode.Should().Be(422);
+            noPermissionEx.Which.Message.Should().Contain(FifoService.FifoOverridePermission);
+        }
+
         using (var scope = app.Factory.Services.CreateScope())
         {
             var sp = scope.ServiceProvider;
@@ -960,7 +993,24 @@ public sealed class InventoryCenterIntegrationTests
             });
         }
 
-        // 查询越序记录与导出 Excel (.xlsx)
+        // 4. none 级：不做先进先出管控，越序无需原因也不写越序记录
+        await SetParamValueAsync(app.Factory.Services, fx.TenantId, InventoryParamKeys.FifoLevel, ParamScopeTypes.Material, fx.MatLot.Id, InventoryFifoLevels.None);
+        using (var scope = app.Factory.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            using var _ = ActAs(sp, fx.TenantId, fx.AdminUserId);
+            var stockExec = sp.GetRequiredService<IStockExecution>();
+            await stockExec.OutboundAsync(new StockOutboundRequest
+            {
+                IdempotencyKey = "fifo-none-override-not-required",
+                SourcePage = "sales_outbound",
+                SourceId = 3016,
+                SourceNo = "SO-NONE-1",
+                Lines = [new StockOutboundLine { MaterialId = fx.MatLot.Id, WarehouseId = fx.Wh1.Id, LocationId = fx.Loc1.Id, LotNo = "LOT-F-03", Qty = 5m }]
+            });
+        }
+
+        // 查询越序记录与导出 Excel (.xlsx)：none 级出库不新增记录，仍为 warn 与 strict 各 1 条
         var vioRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/inventory/fifo/violations?page=1&pageSize=20", token));
         vioRes.StatusCode.Should().Be(HttpStatusCode.OK);
         var vioItems = (await vioRes.Content.ReadFromJsonAsync<JsonElement>())
@@ -977,7 +1027,7 @@ public sealed class InventoryCenterIntegrationTests
     }
 
     [Fact]
-    public async Task ConsistencyCheck_ShouldDetectC01AndC02Mismatches_MarkNeedsCheck_And_BlockOutbound()
+    public async Task ConsistencyCheck_ShouldDetectC01ToC04Mismatches_MarkNeedsCheck_And_BlockOutbound()
     {
         using var app = new InventoryAppFactory();
         var client = app.CreateClient();
@@ -1012,14 +1062,39 @@ public sealed class InventoryCenterIntegrationTests
                 Lines = [new StockInboundLine { MaterialId = fx.MatLot.Id, WarehouseId = fx.Wh1.Id, LocationId = fx.Loc1.Id, LotNo = "LOT-CHK-01", Qty = 40m, BarcodeIds = [bcId] }]
             });
 
-            // 人为向 inv_balance 造账实不一致：40 -> 99
+            // 人为向 inv_balance 造账实不一致（C-01/C-02），并同时违反 Locked <= OnHand（C-03）
             using (db.WithoutTenantFilter())
             {
                 await db.Updateable<InvBalance>()
-                    .SetColumns(b => new InvBalance { OnHand = 99m })
+                    .SetColumns(b => new InvBalance { OnHand = 99m, Locked = 100m })
                     .Where(b => b.MaterialId == fx.MatLot.Id && b.LotNo == "LOT-CHK-01")
                     .ExecuteCommandAsync();
             }
+
+            // 人为插入无对应调拨流水且 ConfirmedQty > Qty 的在途记录（C-04）
+            var now = DateTime.UtcNow;
+            await db.Insertable(new InvInTransit
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = fx.TenantId,
+                CreatedBy = fx.AdminUserId,
+                CreatedAt = now,
+                UpdatedBy = fx.AdminUserId,
+                UpdatedAt = now,
+                IsDeleted = false,
+                SourcePage = "test_corrupt",
+                SourceId = 4999,
+                SourceNo = "CHK-C04-1",
+                MaterialId = fx.MatItem.Id,
+                LotNo = string.Empty,
+                FromWarehouseId = fx.Wh1.Id,
+                FromLocationId = fx.Loc1.Id,
+                ToWarehouseId = fx.Wh2.Id,
+                Qty = 10m,
+                ConfirmedQty = 12m,
+                Status = InventoryInTransitStatuses.Open,
+                DispatchedAt = now
+            }).ExecuteCommandAsync();
         }
 
         // 手动触发核对
@@ -1032,6 +1107,13 @@ public sealed class InventoryCenterIntegrationTests
         var results = runData.GetProperty("results").EnumerateArray().ToList();
         results.Should().Contain(r => r.GetProperty("ruleCode").GetString() == "C-01" && r.GetProperty("status").GetString() == "mismatch");
         results.Should().Contain(r => r.GetProperty("ruleCode").GetString() == "C-02" && r.GetProperty("status").GetString() == "mismatch");
+        results.Should().Contain(r => r.GetProperty("ruleCode").GetString() == "C-03" && r.GetProperty("status").GetString() == "mismatch");
+        var c04DiffTypes = results
+            .Where(r => r.GetProperty("ruleCode").GetString() == "C-04" && r.GetProperty("status").GetString() == "mismatch")
+            .Select(r => r.TryGetProperty("direction", out var direction) ? direction.GetString() : null)
+            .ToList();
+        c04DiffTypes.Should().Contain("transit_invalid");
+        c04DiffTypes.Should().Contain("transit_short");
 
         // 现存量不应被静默修正，仍为 99 且 NeedsCheck=true
         var balRes = await client.SendAsync(Authorized(
