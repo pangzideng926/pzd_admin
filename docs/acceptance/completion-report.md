@@ -7,8 +7,8 @@
 
 | 范围 | 命令 / 检查 | 最终结果 |
 |---|---|---|
-| 后端测试 | `dotnet test server/Admin.Tests -c Release` | 307 / 307 通过，0 失败，0 跳过 |
-| Web 测试 | `cd web; npm run test` | 34 个测试文件、220 / 220 通过 |
+| 后端测试 | `dotnet test server/Admin.Tests -c Release` | 309 / 309 通过，0 失败，0 跳过 |
+| Web 测试 | `cd web; npm run test` | 34 个测试文件、221 / 221 通过 |
 | Web lint | `cd web; npm run lint` | exit 0 |
 | Web 构建 | `cd web; npm run build` | exit 0 |
 | PDA 测试 | `cd pda; npm run test` | 3 个测试文件、19 / 19 通过 |
@@ -40,7 +40,10 @@
 9. **出库执行锁语义补齐后的两项用户确认改进**：
    - **lookup 关键字搜索纳入业务编码**：page 类型 lookup 的 valueField 通常是雪花 id、labelField 是名称，按业务编码（如 `UI-SUP01`）搜索永远命中为空。修复后在原有 label/value 匹配上追加 code 列（以页面配置/系统元数据为准且未被字段权限隐藏），行为完全 additive；后端 307/307，验收环境实测编码/名称搜索均正确。
    - **Web 调入确认支持部分调入**：仓间调拨「调入确认」原按剩余在途全额静默确认，现弹出逐行录入对话框——数量默认填满剩余在途可改、填 0 跳过该行、可按目标仓库选库位、部分调入强制少收原因；后端契约无需改动（本就支持 lineQtys/lineLocations/reason）。web 220/220（新增 3 个组件测试），端到端 18/18 验证两行部分调入、跳过、二次调入默认量刷新与单据自动关闭。
-10. 库存一致性、FIFO、条码容器、采购 P2～P4 等测试在补强过程中发现的边界问题已按小步提交修复，详见 Git 历史。
+10. **系统绑定单据列表不投影 noSource**（用户确认修复）：`no_source` 投影/筛选门控此前仅覆盖非系统存储页面，而全部 WMS 单据页面均为系统绑定存储，导致列表接口从不返回 `noSource`，「无源」徽标与来源筛选在生产上永不生效。门控改为按系统源声明的头字段数据驱动判定（无 `no_source` 的主数据系统源不受影响），前端来源筛选不再排除系统存储页面。新增集成测试覆盖投影与正/反向过滤（修复前失败、修复后通过），前端新增系统存储场景测试。
+11. **库存一致性核对差异类型字段改名 diffType**（用户确认改名）：`inv_check_result.direction` 实际承载差异分类（`balance_over`、`invariant_violation`、`transit_invalid` 等）而非单纯方向，字段名不副实。实体/服务/DTO/前端统一改名 `diffType`（流水 in/out 方向与追溯 forward/backward 等正确用法保持不动）；`InventorySchemaMigrator` 新增幂等数据迁移——CodeFirst 补齐 `diff_type` 列后把旧 `direction` 数据拷入，旧列保留不再读写，可重复执行。迁移路径以手工构造旧版结构的集成测试验证（含幂等重跑），并在验收库上以合成旧数据实测：迁移后 API 返回 `diffType` 且不再含 `direction`。
+12. **条码幂等重放时钟不一致（时间炸弹）**：`TryReplayIdempotentAsync` 用墙钟 `DateTime.UtcNow` 判断幂等记录过期，保存侧却按注入 TimeProvider 计算 ExpireAt；测试冻结时间 +24h 的真实时刻一到（2026-12-01 16:00 起），重放必然判过期，同一测试上午通过下午失败。重放改用与保存一致的注入时钟（条码生成/操作/容器 10 处调用点），生产行为不变，BarcodeDomainTests 17/17。
+13. 库存一致性、FIFO、条码容器、采购 P2～P4 等测试在补强过程中发现的边界问题已按小步提交修复，详见 Git 历史。
 
 ### 关键测试证据
 
@@ -104,10 +107,11 @@
 1. ~~采购退货执行出库只能动用质量不合格锁~~：**已修复**（见第 2 节第 8 条），出库执行现在先消耗允许动用的锁、不足部分动可用库存；正常库存退货已可执行。
 2. ~~Web 端「调入确认」没有数量、库位或少收原因输入入口~~：**已补齐**（见第 2 节第 9 条），逐行数量/库位/少收原因录入对话框已实现并验证。遗留设计限制：批量多选调拨单时改为提示只选一张（行级数量无法套用多单），详情页因 action seed 为 batch scope 主入口仍在列表页业务操作。
 3. ~~lookup 关键字搜索不匹配业务编码~~：**已修复**（见第 2 节第 9 条），page 类型 lookup 按编码/名称均可命中。
-4. **无源退货 UX 小问题**（第 11 期发现）：列表接口不返回 `no_source` 字段导致前端「无源」徽标永不显示；新建抽屉没有无源入口提示。功能本身正常。
-5. `InvCheckResultDto` 没有 `diffType` 字段，库存核对差异类型当前通过 `direction` 字段返回（如 `balance_over`、`invariant_violation`、`transit_invalid`）。如 Spec 希望字段名为 `diffType`，需要单独决定是否改 API 并写兼容迁移。
+4. ~~无源退货徽标永不显示~~：**已修复**（见第 2 节第 10 条），系统绑定单据列表现在投影 `noSource` 并支持来源筛选；新建抽屉没有无源入口提示仍属已知 UX 限制，不影响功能。
+5. ~~库存核对差异类型字段名~~：**已改名**（见第 2 节第 11 条），`direction` 已改为 `diffType` 并含幂等数据迁移。
 6. Web 测试稳定性依赖 `maxWorkers: 4`。这是环境资源竞争下的工程折中，不代表业务缺陷；在更高性能 CI 上可重新评估。
-7. 验收环境（5100/5273/5274 + `.ui-acceptance/`）为隔离实例，与开发实例互不影响；`.ui-acceptance/` 与 `.tmp/` 已加入 `.gitignore` 不提交。vite dev server 需加 `--host 127.0.0.1` 才能被 playwright 以 127.0.0.1 访问（默认只绑 IPv6 `::1`）。
+7. 低代码命令管线（`LowCodeCommandPipeline`）与单据命令服务（`DocumentCommandService`）的幂等重放仍用 `DateTime.UtcNow` 墙钟判断记录过期，与条码服务修复前同款设计不一致；生产环境（TimeProvider.System）行为不受影响，当前亦无测试失败，但若未来测试冻结历史时间重放幂等会复现同类时间炸弹，建议择机对齐注入时钟。
+8. 验收环境（5100/5273/5274 + `.ui-acceptance/`）为隔离实例，与开发实例互不影响；`.ui-acceptance/` 与 `.tmp/` 已加入 `.gitignore` 不提交。vite dev server 需加 `--host 127.0.0.1` 才能被 playwright 以 127.0.0.1 访问（默认只绑 IPv6 `::1`）。验收后端若直接从 `bin/Release` 输出目录运行会锁住后续构建，应从拷贝目录启动。
 
 ## 7. 交付位置
 
