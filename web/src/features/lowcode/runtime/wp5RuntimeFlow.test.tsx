@@ -842,4 +842,47 @@ describe('WP5 Wave 5B Runtime Flow (Pull / Convert / Trace / Override / NoSource
     );
     expect(writebackCellInput).toBeDisabled();
   }, 15000);
+
+  it('shows noSource badge & filter for system-storage document pages', async () => {
+    const user = userEvent.setup();
+    const systemConfig = buildDeliveryConfig();
+    systemConfig.basic.storage = 'system';
+    systemConfig.basic.systemSource = 'delivery_order';
+    mocks.getMeta.mockImplementation(async () => ({
+      pageId: 'p-del',
+      code: 'delivery_order',
+      name: '发货单',
+      version: 1,
+      config: systemConfig,
+      fieldPermissions: {},
+      permissions: [
+        'lc:delivery_order:select',
+        'lc:delivery_order:create',
+        'lc:delivery_order:update',
+        'lc:delivery_order:action:override',
+      ],
+    }));
+
+    renderApp('/lc/delivery_order');
+
+    expect(await screen.findByText('DEL-001')).toBeInTheDocument();
+
+    // 系统存储（单据系统绑定）页面同样展示“无源”徽标
+    const row1 = screen.getByText('DEL-001').closest('tr')!;
+    expect(within(row1).getByText('无源')).toBeInTheDocument();
+
+    // 来源筛选下拉在系统存储页面同样可用，且按 noSource 传参
+    await user.click(screen.getByLabelText('来源筛选'));
+    await user.click(await screen.findByRole('option', { name: '仅无源' }));
+    await waitFor(() => {
+      expect(mocks.pageWithSummary).toHaveBeenLastCalledWith(
+        'delivery_order',
+        expect.objectContaining({
+          conditions: expect.arrayContaining([
+            { field: 'noSource', op: 'eq', value: true },
+          ]),
+        }),
+      );
+    });
+  }, 15000);
 });

@@ -165,7 +165,10 @@ public sealed class LowCodeRuntimeService(
         var headerFields = config.Header?.Fields ?? [];
         var headerSchema = LowCodeTableSchemaHelper.ResolveHeaderSchema(page.Code, config, systemSourceRegistry);
         var hasDocStatus = LowCodeTableSchemaHelper.HasDocStatusColumn(config, headerSchema.SystemSource);
-        var hasNoSource = !headerSchema.IsSystemStorage && LowCodeTableSchemaHelper.IsAuditEnabled(config);
+        // no_source 投影与筛选：自定义存储在启用审核时带 no_source 系统列；
+        // 系统存储（单据系统绑定）则以系统源声明的 no_source 头字段为准，二者都必须启用审核。
+        var hasNoSource = LowCodeTableSchemaHelper.IsAuditEnabled(config)
+            && (!headerSchema.IsSystemStorage || headerSchema.SystemFieldCodes.Contains("no_source"));
 
         var parameters = new List<SugarParameter>();
         var whereBuilder = new StringBuilder("\"is_deleted\" = 0 AND \"tenant_id\" = @sys_tenant_id");

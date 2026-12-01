@@ -2390,7 +2390,7 @@ function LowCodeRuntimeView({
                   onOpenSaveScheme={() => setSchemeDialogOpen(true)}
                 />
               </div>
-              {isAuditEnabled && config?.basic.storage !== 'system' ? (
+              {isAuditEnabled ? (
                 <SimpleSelect
                   aria-label="来源筛选"
                   value={noSourceFilter}

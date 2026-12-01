@@ -846,6 +846,90 @@ public sealed class SalesFlowTests
     }
 
     [Fact]
+    public async Task SalesReturn_ListPage_ProjectsNoSourceFlag_AndSupportsNoSourceFilter()
+    {
+        using var app = new SalesAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedTestMasterDataAsync(app, initialStockQty: 100m);
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        // 1. 无源退货单（显式 no_source=true）
+        var (noSrcId, _) = await CreateDocAsync(client, token, SalesDocTypes.Return, new
+        {
+            partner_id = fx.CustomerId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            no_source = true,
+            return_reason = "无源退货徽标列表投影测试",
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.MaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 2m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture)
+                }
+            }
+        });
+
+        // 2. 有源退货单（订单 -> 发货 -> 拉单退货）
+        var (orderId, orderLineId) = await CreateAndAuditOrderAsync(client, token, fx, 10m);
+        var (deliveryId, deliveryLineId) = await ConvertOrderToDeliveryAsync(client, token, orderId, orderLineId, 10m);
+        await ConfirmAndAuditAsync(client, token, SalesDocTypes.Delivery, deliveryId);
+        var execDlvRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}/actions/execute", token, new { }));
+        execDlvRes.StatusCode.Should().Be(HttpStatusCode.OK, await execDlvRes.Content.ReadAsStringAsync());
+        var convRetRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}/convert", token, new
+        {
+            transitionRule = "sal_delivery_to_return",
+            selectedLines = new[] { new { sourceId = deliveryId, sourceLineId = deliveryLineId, qty = 3m } }
+        }));
+        convRetRes.StatusCode.Should().Be(HttpStatusCode.OK, await convRetRes.Content.ReadAsStringAsync());
+        var srcRetId = ReadLong((await convRetRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("targetId"));
+
+        // 3. 列表投影：无源行 noSource=true，有源行 noSource=false（徽标数据源）
+        var pageRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Return}/page", token, new { page = 1, pageSize = 50 }));
+        pageRes.StatusCode.Should().Be(HttpStatusCode.OK, await pageRes.Content.ReadAsStringAsync());
+        var items = (await pageRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items");
+
+        var noSrcRow = items.EnumerateArray().FirstOrDefault(r => ReadLong(r.GetProperty("id")) == noSrcId);
+        var srcRow = items.EnumerateArray().FirstOrDefault(r => ReadLong(r.GetProperty("id")) == srcRetId);
+        noSrcRow.ValueKind.Should().NotBe(JsonValueKind.Undefined, "无源退货单应出现在列表中");
+        srcRow.ValueKind.Should().NotBe(JsonValueKind.Undefined, "有源退货单应出现在列表中");
+        noSrcRow.TryGetProperty("noSource", out var noSrcFlag).Should().BeTrue("列表行必须投影 noSource 字段以供徽标展示");
+        noSrcFlag.GetBoolean().Should().BeTrue("无源退货单 noSource 应为 true");
+        srcRow.TryGetProperty("noSource", out var srcFlag).Should().BeTrue("列表行必须投影 noSource 字段");
+        srcFlag.GetBoolean().Should().BeFalse("有源退货单 noSource 应为 false");
+
+        // 4. noSource eq true 过滤：仅命中无源单
+        var filterTrueRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Return}/page", token, new
+        {
+            page = 1,
+            pageSize = 50,
+            conditions = new[] { new { field = "noSource", op = "eq", value = true } }
+        }));
+        filterTrueRes.StatusCode.Should().Be(HttpStatusCode.OK, await filterTrueRes.Content.ReadAsStringAsync());
+        var trueItems = (await filterTrueRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items");
+        var trueIds = trueItems.EnumerateArray().Select(r => ReadLong(r.GetProperty("id"))).ToList();
+        trueIds.Should().Contain(noSrcId, "noSource=true 过滤应命中无源退货单");
+        trueIds.Should().NotContain(srcRetId, "noSource=true 过滤不应命中有源退货单");
+
+        // 5. noSource eq false 过滤：排除无源单
+        var filterFalseRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Return}/page", token, new
+        {
+            page = 1,
+            pageSize = 50,
+            conditions = new[] { new { field = "noSource", op = "eq", value = false } }
+        }));
+        filterFalseRes.StatusCode.Should().Be(HttpStatusCode.OK, await filterFalseRes.Content.ReadAsStringAsync());
+        var falseItems = (await filterFalseRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items");
+        var falseIds = falseItems.EnumerateArray().Select(r => ReadLong(r.GetProperty("id"))).ToList();
+        falseIds.Should().NotContain(noSrcId, "noSource=false 过滤不应命中无源退货单");
+        falseIds.Should().Contain(srcRetId, "noSource=false 过滤应命中有源退货单");
+    }
+
+    [Fact]
     public async Task SalesReturn_InspectionModes_QualifiedAvailable_QcUnqualifiedLock_AndDefectiveWarehouse()
     {
         using var app = new SalesAppFactory();
