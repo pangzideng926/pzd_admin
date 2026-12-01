@@ -46,3 +46,6 @@ ui-tests/fixtures.json
 ui-tests/nul
 ui-tests/explore-*.mjs
 ui-tests/probe-*.mjs
+
+# 验收环境运行目录（拷贝运行模式）
+.run/
