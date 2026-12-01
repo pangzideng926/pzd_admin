@@ -235,10 +235,11 @@ await section('采购退货', async () => {
   const rtStatus = await searchConfirmAudit(page, ret.docNo);
   check('RT-02 退货单审核', rtStatus?.includes('已审核'));
 
-  // 退货执行出库设计为动用“质量不合格”锁：先锁 2 件，再走 UI 执行出库。
+  // 退货执行出库语义（内核修复后）：先消耗允许动用的质量不合格锁、不足部分动可用库存；
+  // 正常可用库存的退货无需加锁即可执行。本段验证正常库存退货主路径，
+  // 锁消耗与混合消耗路径由后端内核单元测试覆盖。
   // 注意：库存/单据 id 为雪花 id，超出 JS 安全整数范围，必须原样传字符串，禁止 Number() 转换。
   // 退货单行物料取决于来源入库单（可能非 UI-MEL01），因此按退货单明细行实际物料断言。
-  const { rawRequest } = await import('./helpers/lc-api.mjs');
   const retDetail = await getRecord('pur_return', ret.id);
   const rl = retDetail?.lines?.[0] ?? {};
   const matId = rl.material_id ?? rl.materialId;
@@ -248,16 +249,6 @@ await section('采购退货', async () => {
   };
   const beforeMat = await onHandOf();
   info(`退货行物料 matId=${matId} lot=${rl.lot_no ?? '-'} 执行前库存=${beforeMat}`);
-  const lockRes = await rawRequest('POST', '/api/v1/inventory/locks', {
-    materialId: String(matId),
-    warehouseId: String(rl.warehouse_id ?? rl.warehouseId),
-    locationId: String(rl.location_id ?? rl.locationId),
-    lotNo: rl.lot_no ?? null,
-    qty: 2,
-    reason: 'qc_unqualified',
-    detailReason: 'UI验收退货锁定',
-  });
-  info('锁定结果: ' + lockRes.status + ' ' + JSON.stringify(lockRes.json).slice(0, 200));
 
   await searchList(page, ret.docNo);
   const rtRow = findRow(page, ret.docNo);
