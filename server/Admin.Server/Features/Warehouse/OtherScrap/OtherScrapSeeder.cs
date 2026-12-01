@@ -18,7 +18,7 @@ namespace Admin.Server.Features.Warehouse.OtherScrap;
 
 /// <summary>
 /// 其他出入库与报废模块幂等初始化种子数据：
-/// 1) 「其他与报废」目录菜单（<c>/oth</c>，sort 47）与 5 个已发布系统绑定低代码页面及标准 8 权限按钮；
+/// 1) 「其他与报废」目录菜单（<c>/oth</c>，sort 47）与 5 个已发布系统绑定低代码页面及标准 8 权限按钮，另为可执行的 oth_in/oth_out/inv_scrap 种子无源终审独立权限；
 /// 2) 5 条单据编号规则（<see cref="SysSerialRule"/>）；
 /// 3) 2 条单据流转规则（<c>oth_in_apply_to_in</c> / <c>oth_out_apply_to_out</c>，<c>Writebacks = []</c>）；
 /// 4) 面向全部活跃租户与管理员角色的菜单/按钮授权。
@@ -37,25 +37,26 @@ public static class OtherScrapSeeder
         string SerialRuleCode,
         string SerialRuleName,
         string SerialPattern,
+        IReadOnlyList<(string PermCode, string Label)> ExtraButtons,
         Func<PageSeedSpec, long, PageConfig> ConfigBuilder);
 
     private static readonly IReadOnlyList<PageSeedSpec> PageSpecs =
     [
         new(OtherScrapDocTypes.OthInApply, "其他入库申请单", "FileAddOutlined", 1,
             OtherScrapNumberRules.OthInApply, "其他入库申请单编号", OtherScrapNumberRules.DefaultOthInApplyPattern,
-            BuildOthInApplyPageConfig),
+            [], BuildOthInApplyPageConfig),
         new(OtherScrapDocTypes.OthIn, "其他入库单", "ImportOutlined", 2,
             OtherScrapNumberRules.OthIn, "其他入库单编号", OtherScrapNumberRules.DefaultOthInPattern,
-            BuildOthInPageConfig),
+            [(OtherScrapPermissions.OthInAuditNoSource, "无源审核")], BuildOthInPageConfig),
         new(OtherScrapDocTypes.OthOutApply, "其他出库申请单", "FileExclamationOutlined", 3,
             OtherScrapNumberRules.OthOutApply, "其他出库申请单编号", OtherScrapNumberRules.DefaultOthOutApplyPattern,
-            BuildOthOutApplyPageConfig),
+            [], BuildOthOutApplyPageConfig),
         new(OtherScrapDocTypes.OthOut, "其他出库单", "ExportOutlined", 4,
             OtherScrapNumberRules.OthOut, "其他出库单编号", OtherScrapNumberRules.DefaultOthOutPattern,
-            BuildOthOutPageConfig),
+            [(OtherScrapPermissions.OthOutAuditNoSource, "无源审核")], BuildOthOutPageConfig),
         new(OtherScrapDocTypes.Scrap, "报废单", "DeleteOutlined", 5,
             OtherScrapNumberRules.Scrap, "报废单编号", OtherScrapNumberRules.DefaultScrapPattern,
-            BuildScrapPageConfig)
+            [(OtherScrapPermissions.ScrapAuditNoSource, "无源审核")], BuildScrapPageConfig)
     ];
 
     private static readonly (string Suffix, string Label)[] StandardButtons =
@@ -304,11 +305,15 @@ public static class OtherScrapSeeder
         DateTime now,
         CancellationToken ct)
     {
-        var desired = new List<(string PermCode, string Label, int Sort)>(StandardButtons.Length);
+        var desired = new List<(string PermCode, string Label, int Sort)>(StandardButtons.Length + spec.ExtraButtons.Count);
         var sort = 1;
         foreach (var (suffix, label) in StandardButtons)
         {
             desired.Add(($"lc:{spec.PageCode}:{suffix}", label, sort++));
+        }
+        foreach (var (permCode, label) in spec.ExtraButtons)
+        {
+            desired.Add((permCode, label, sort++));
         }
 
         var desiredCodes = desired.Select(d => d.PermCode).ToList();

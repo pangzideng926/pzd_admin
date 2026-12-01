@@ -48,6 +48,16 @@ public static class OtherScrapTables
 }
 
 /// <summary>
+/// 其他出入库与报废领域独立权限码。
+/// </summary>
+public static class OtherScrapPermissions
+{
+    public const string OthInAuditNoSource = "lc:oth_in:action:audit_no_source";
+    public const string OthOutAuditNoSource = "lc:oth_out:action:audit_no_source";
+    public const string ScrapAuditNoSource = "lc:inv_scrap:action:audit_no_source";
+}
+
+/// <summary>
 /// 其他出入库与报废编号规则编码与模板。
 /// </summary>
 public static class OtherScrapNumberRules
