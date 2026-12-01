@@ -106,9 +106,6 @@ export default function StocktakeWorkPage() {
         const val = Number(counts[line.id]);
         return {
           lineId: line.id,
-          materialId: line.materialId,
-          locationId: line.locationId,
-          lotNo: line.lotNo,
           firstCountQty: isRecount ? undefined : val,
           recountQty: isRecount ? val : undefined,
         };
@@ -123,9 +120,9 @@ export default function StocktakeWorkPage() {
       const res = await pdaApi.submitStocktakeCount(
         selectedPlan.id,
         {
-          counts: items,
+          ...(selectedPlan.version !== undefined ? { expectedVersion: selectedPlan.version } : {}),
+          lines: items,
           submit: true,
-          isRecount,
         },
         key,
       );

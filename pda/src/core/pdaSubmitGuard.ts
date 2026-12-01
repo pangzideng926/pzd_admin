@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { ApiClientError } from '@shared/api/client';
@@ -174,11 +174,32 @@ export function usePdaSubmit<T = unknown>(options?: UsePdaSubmitOptions) {
   const [confirmedFromQuery, setConfirmedFromQuery] = useState(false);
 
   const globalPending = usePdaPendingSubmitStore((s) => s.pending);
+  const globalLastConfirmedResult = usePdaPendingSubmitStore((s) => s.lastConfirmedResult);
   const setGlobalPending = usePdaPendingSubmitStore((s) => s.setPending);
   const markGlobalNotFound = usePdaPendingSubmitStore((s) => s.markNotFound);
   const markGlobalSuccess = usePdaPendingSubmitStore((s) => s.markConfirmedSuccess);
   const clearGlobalPending = usePdaPendingSubmitStore((s) => s.clearPending);
   const setGlobalQuerying = usePdaPendingSubmitStore((s) => s.setQuerying);
+
+  // 顶部全局横幅也能触发“查询提交结果”。该路径只写全局 store；
+  // 这里把全局完成/重置结果同步回当前作业页的本地 footer 状态，避免横幅已成功而按钮仍锁定。
+  useEffect(() => {
+    if (globalPending || status !== 'pending_confirm') {
+      return;
+    }
+    if (globalLastConfirmedResult !== null) {
+      setResult(globalLastConfirmedResult as T);
+      setStatus('success');
+      setConfirmedFromQuery(true);
+      setNotFoundConfirmed(false);
+      setQueryMessage('服务端已成功处理该笔作业，已呈现首次提交结果');
+      return;
+    }
+    setStatus('idle');
+    setIdempotencyKey(null);
+    setError(null);
+    setNotFoundConfirmed(false);
+  }, [globalPending, globalLastConfirmedResult, status]);
 
   const effectiveStatus: PdaSubmitPhase =
     globalPending && status !== 'submitting' ? 'pending_confirm' : status;

@@ -173,6 +173,7 @@ export function buildSubmitPayloadFromEntries(
   },
 ): { lines: PdaDocumentSubmitLineInput[]; barcodes: PdaDocBarcodeDto[] } {
   const groupMap = new Map<string, PdaDocumentSubmitLineInput>();
+  const groupSortByKey = new Map<string, number>();
 
   for (const item of entries) {
     const key = `${item.materialId}::${item.lotNo ?? ''}::${item.sourceLineId ?? ''}`;
@@ -180,6 +181,7 @@ export function buildSubmitPayloadFromEntries(
     if (existing) {
       existing.qty += item.qty;
     } else {
+      groupSortByKey.set(key, groupMap.size + 1);
       groupMap.set(key, {
         materialId: item.materialId,
         qty: item.qty,
@@ -196,7 +198,9 @@ export function buildSubmitPayloadFromEntries(
   }
 
   const barcodes: PdaDocBarcodeDto[] = entries.map((item) => ({
-    lineId: item.lineId ?? undefined,
+    // item.lineId 是来源单据行 ID，不是本次新建目标单据行 ID；
+    // 提交条码必须按 lineSort 映射到本次 lines，否则后端会报“条码记录关联的明细行不存在”。
+    lineSort: groupSortByKey.get(`${item.materialId}::${item.lotNo ?? ''}::${item.sourceLineId ?? ''}`),
     barcodeId: item.barcodeId ?? undefined,
     barcodeCode: item.barcodeCode,
     containerId: item.containerId ?? undefined,

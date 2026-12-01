@@ -4,6 +4,7 @@ import { ApiClientError } from '@shared/api/client';
 import { pdaApi, pdaHttpClient } from '@/core/pdaHttp';
 import {
   isTimeoutOrNetworkError,
+  queryGlobalPendingSubmit,
   usePdaPendingSubmitStore,
   usePdaSubmit,
 } from '@/core/pdaSubmitGuard';
@@ -183,5 +184,135 @@ describe('pdaSubmitGuard & pdaHttp', () => {
         '   ',
       ),
     ).toThrow('Idempotency-Key');
+  });
+
+  it('unwraps paged todo responses and maps backend lineCount to linesCount', async () => {
+    const getSpy = vi.spyOn(pdaHttpClient, 'get').mockResolvedValue({
+      items: [
+        {
+          id: '88',
+          docNo: 'PO-1',
+          docType: 'pur_order',
+          docStatus: 2,
+          progress: 0,
+          lineCount: 2,
+          remainingQty: 5,
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    });
+
+    const todos = await pdaApi.getTodos('pur_order');
+
+    expect(getSpy).toHaveBeenCalledWith('/pda/documents/pur_order/todos', { params: undefined });
+    expect(todos).toHaveLength(1);
+    expect(todos[0]).toMatchObject({
+      id: '88',
+      docNo: 'PO-1',
+      lineCount: 2,
+      linesCount: 2,
+    });
+  });
+
+  it('unwraps backend document detail wrappers and flattens line display fields/extraFields', async () => {
+    vi.spyOn(pdaHttpClient, 'get').mockResolvedValue({
+      document: {
+        id: '700',
+        docNo: 'STK-1',
+        docType: 'stk_plan',
+        docStatus: 2,
+        progress: 0,
+        version: 3,
+        warehouseId: '1',
+        lines: [],
+        barcodes: [],
+      },
+      docTypeName: '盘点计划单',
+      partnerName: null,
+      warehouseName: '主仓',
+      lines: [
+        {
+          line: {
+            id: '7001',
+            headerId: '700',
+            sort: 1,
+            version: 1,
+            progress: 0,
+            materialId: '101',
+            uomId: '201',
+            qty: 6,
+            executedQty: 0,
+            warehouseId: '1',
+            locationId: '10',
+            lotNo: 'L-1',
+            extraFields: {
+              book_qty: '6',
+              first_count_qty: null,
+              diff_qty: '0',
+            },
+          },
+          materialCode: 'M-001',
+          materialName: '铝板',
+          uomName: '件',
+          warehouseName: '主仓',
+          locationCode: 'A-01',
+          locationName: 'A区01',
+        },
+      ],
+    });
+
+    const detail = await pdaApi.getDocument('stk_plan', '700');
+
+    expect(detail).toMatchObject({
+      id: '700',
+      docNo: 'STK-1',
+      version: 3,
+      warehouseName: '主仓',
+      linesCount: 1,
+      barcodes: [],
+    });
+    expect(detail.lines).toHaveLength(1);
+    expect(detail.lines[0]).toMatchObject({
+      id: '7001',
+      materialId: '101',
+      materialCode: 'M-001',
+      materialName: '铝板',
+      uomName: '件',
+      locationCode: 'A-01',
+      bookQty: 6,
+      firstCountQty: null,
+      diffQty: 0,
+    });
+  });
+
+  it('synchronizes global pending-query success back into the local submit footer state', async () => {
+    const timeoutErr = new ApiClientError('Network Error', -1, undefined, {
+      code: 'ERR_NETWORK',
+    });
+    const submitFn = vi.fn().mockRejectedValue(timeoutErr);
+    vi.spyOn(pdaApi, 'getRequestStatus').mockResolvedValueOnce({
+      found: true,
+      status: 'completed',
+      idempotencyKey: 'k',
+      result: { docNo: 'OIN-1' },
+    });
+
+    const { result } = renderHook(() => usePdaSubmit<{ docNo: string }>());
+
+    await act(async () => {
+      await result.current.submit(submitFn);
+    });
+    expect(result.current.status).toBe('pending_confirm');
+
+    await act(async () => {
+      await queryGlobalPendingSubmit();
+    });
+
+    expect(result.current.status).toBe('success');
+    expect(result.current.confirmedFromQuery).toBe(true);
+    expect(result.current.result).toEqual({ docNo: 'OIN-1' });
+    expect(result.current.isLocked).toBe(false);
   });
 });

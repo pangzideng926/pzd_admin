@@ -12,8 +12,11 @@ import type {
   PagedResponse,
   PdaBootstrapDto,
   PdaCommandResponseDto,
+  PdaDocLineDto,
   PdaDocumentActionRequest,
   PdaDocumentDetailDto,
+  PdaDocumentDetailWireDto,
+  PdaDocumentLineDetailWireDto,
   PdaDocumentSubmitRequest,
   PdaRequestStatusDto,
   PdaScanCheckResultDto,
@@ -61,6 +64,100 @@ function requireIdempotencyHeaders(idempotencyKey: string): Record<string, strin
   return { 'Idempotency-Key': key };
 }
 
+type PdaTodoDocWireDto = PdaTodoDocDto & { lineCount?: number };
+
+function normalizeTodoDoc(doc: PdaTodoDocWireDto): PdaTodoDocDto {
+  return {
+    ...doc,
+    linesCount: doc.linesCount ?? doc.lineCount,
+  };
+}
+
+function numericField(...values: unknown[]): number | null | undefined {
+  for (const value of values) {
+    if (value === undefined) {
+      continue;
+    }
+    if (value === null || value === '') {
+      return null;
+    }
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? value : undefined;
+    }
+    if (typeof value === 'string' && value.trim() !== '') {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed : undefined;
+    }
+  }
+  return undefined;
+}
+
+function normalizeDocumentLine(
+  item: PdaDocumentLineDetailWireDto | PdaDocLineDto,
+): PdaDocLineDto {
+  const wire = item as PdaDocumentLineDetailWireDto;
+  const line = wire.line ?? (item as PdaDocLineDto);
+  const extraFields = line.extraFields ?? {};
+  const normalized: PdaDocLineDto = {
+    ...line,
+    materialCode: wire.materialCode ?? line.materialCode,
+    materialName: wire.materialName ?? line.materialName,
+    materialSpec: wire.materialSpec ?? line.materialSpec,
+    uomCode: wire.uomCode ?? line.uomCode,
+    uomName: wire.uomName ?? line.uomName,
+    warehouseCode: wire.warehouseCode ?? line.warehouseCode,
+    warehouseName: wire.warehouseName ?? line.warehouseName,
+    locationCode: wire.locationCode ?? line.locationCode,
+    locationName: wire.locationName ?? line.locationName,
+    toWarehouseCode: wire.toWarehouseCode ?? line.toWarehouseCode,
+    toWarehouseName: wire.toWarehouseName ?? line.toWarehouseName,
+    toLocationCode: wire.toLocationCode ?? line.toLocationCode,
+    toLocationName: wire.toLocationName ?? line.toLocationName,
+  };
+
+  const bookQty = numericField(line.bookQty, extraFields.bookQty, extraFields.book_qty);
+  if (bookQty !== undefined) normalized.bookQty = bookQty;
+  const firstCountQty = numericField(
+    line.firstCountQty,
+    extraFields.firstCountQty,
+    extraFields.first_count_qty,
+  );
+  if (firstCountQty !== undefined) normalized.firstCountQty = firstCountQty;
+  const recountQty = numericField(line.recountQty, extraFields.recountQty, extraFields.recount_qty);
+  if (recountQty !== undefined) normalized.recountQty = recountQty;
+  const finalCountQty = numericField(
+    line.finalCountQty,
+    extraFields.finalCountQty,
+    extraFields.final_count_qty,
+  );
+  if (finalCountQty !== undefined) normalized.finalCountQty = finalCountQty;
+  const diffQty = numericField(line.diffQty, extraFields.diffQty, extraFields.diff_qty);
+  if (diffQty !== undefined) normalized.diffQty = diffQty;
+
+  return normalized;
+}
+
+/** 将后端 { document, lines: [{ line, ...names }] } 详情结构归一化为页面使用的平铺单据。 */
+export function normalizePdaDocumentDetail(
+  payload: PdaDocumentDetailDto | PdaDocumentDetailWireDto,
+): PdaDocumentDetailDto {
+  if (!('document' in payload) || !payload.document) {
+    return payload as PdaDocumentDetailDto;
+  }
+
+  const detailRows = Array.isArray(payload.lines) ? payload.lines : [];
+  const lines = detailRows.map((row) => normalizeDocumentLine(row));
+  return {
+    ...payload.document,
+    partnerName: payload.partnerName ?? payload.document.partnerName ?? null,
+    warehouseName: payload.warehouseName ?? payload.document.warehouseName ?? null,
+    toWarehouseName: payload.toWarehouseName ?? payload.document.toWarehouseName ?? null,
+    lines,
+    barcodes: payload.document.barcodes ?? [],
+    linesCount: lines.length,
+  };
+}
+
 export const pdaApi = {
   login(data: Omit<LoginRequest, 'client'>): Promise<TokenPair> {
     return baseAuthApi.login({
@@ -98,20 +195,23 @@ export const pdaApi = {
     return pdaHttpClient.post<PdaScanCheckResultDto>('/pda/scan', req);
   },
 
-  getTodos(
+  async getTodos(
     docType: string,
     params?: { keyword?: string; mode?: string; warehouseId?: string },
   ): Promise<PdaTodoDocDto[]> {
-    return pdaHttpClient.get<PdaTodoDocDto[]>(
+    const response = await pdaHttpClient.get<PdaTodoDocWireDto[] | PagedResponse<PdaTodoDocWireDto>>(
       `/pda/documents/${encodeURIComponent(docType)}/todos`,
       { params },
     );
+    const items = Array.isArray(response) ? response : (response.items ?? []);
+    return items.map((item) => normalizeTodoDoc(item));
   },
 
-  getDocument(docType: string, id: string): Promise<PdaDocumentDetailDto> {
-    return pdaHttpClient.get<PdaDocumentDetailDto>(
+  async getDocument(docType: string, id: string): Promise<PdaDocumentDetailDto> {
+    const response = await pdaHttpClient.get<PdaDocumentDetailDto | PdaDocumentDetailWireDto>(
       `/pda/documents/${encodeURIComponent(docType)}/${encodeURIComponent(id)}`,
     );
+    return normalizePdaDocumentDetail(response);
   },
 
   submitDocument(

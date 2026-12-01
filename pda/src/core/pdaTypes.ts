@@ -214,6 +214,7 @@ export interface PdaDocLineDto {
   materialName?: string | null;
   materialSpec?: string | null;
   uomId?: string | null;
+  uomCode?: string | null;
   uomName?: string | null;
   qty: number;
   executedQty: number;
@@ -222,18 +223,23 @@ export interface PdaDocLineDto {
   unqualifiedQty?: number;
   returnedQty?: number;
   remainingQty?: number;
-  bookQty?: number;
+  bookQty?: number | null;
   firstCountQty?: number | null;
   recountQty?: number | null;
   finalCountQty?: number | null;
-  diffQty?: number;
+  diffQty?: number | null;
   warehouseId?: string | null;
+  warehouseCode?: string | null;
   warehouseName?: string | null;
   locationId?: string | null;
   locationCode?: string | null;
   locationName?: string | null;
   toWarehouseId?: string | null;
+  toWarehouseCode?: string | null;
+  toWarehouseName?: string | null;
   toLocationId?: string | null;
+  toLocationCode?: string | null;
+  toLocationName?: string | null;
   lotNo?: string | null;
   sourcePage?: string | null;
   sourceId?: string | null;
@@ -246,6 +252,7 @@ export interface PdaDocLineDto {
 export interface PdaDocBarcodeDto {
   id?: string;
   lineId?: string | null;
+  lineSort?: number;
   barcodeId?: string | null;
   barcodeCode: string;
   containerId?: string | null;
@@ -277,6 +284,8 @@ export interface PdaTodoDocDto {
   sourceDocNo?: string | null;
   remark?: string | null;
   createdAt?: string | null;
+  /** 后端 PDA 待办 DTO 使用 lineCount；历史前端使用 linesCount，两者兼容保留。 */
+  lineCount?: number;
   linesCount?: number;
   totalQty?: number;
   executedQty?: number;
@@ -288,6 +297,38 @@ export interface PdaTodoDocDto {
 export interface PdaDocumentDetailDto extends PdaTodoDocDto {
   lines: PdaDocLineDto[];
   barcodes: PdaDocBarcodeDto[];
+}
+
+/** 后端 PDA 详情接口中单行明细的包装结构：业务行在 line 内，外侧为可读名称补充。 */
+export interface PdaDocumentLineDetailWireDto {
+  line?: PdaDocLineDto;
+  materialCode?: string | null;
+  materialName?: string | null;
+  materialSpec?: string | null;
+  controlType?: string | null;
+  uomCode?: string | null;
+  uomName?: string | null;
+  warehouseCode?: string | null;
+  warehouseName?: string | null;
+  locationCode?: string | null;
+  locationName?: string | null;
+  toWarehouseCode?: string | null;
+  toWarehouseName?: string | null;
+  toLocationCode?: string | null;
+  toLocationName?: string | null;
+}
+
+/** 后端 PDA 单据详情的真实响应结构（document 聚合 + 包装行集合）。 */
+export interface PdaDocumentDetailWireDto {
+  document: PdaTodoDocDto & {
+    lines?: PdaDocLineDto[];
+    barcodes?: PdaDocBarcodeDto[];
+  };
+  docTypeName?: string;
+  partnerName?: string | null;
+  warehouseName?: string | null;
+  toWarehouseName?: string | null;
+  lines?: Array<PdaDocumentLineDetailWireDto | PdaDocLineDto>;
 }
 
 export interface PdaDocumentSubmitLineInput {
@@ -337,19 +378,17 @@ export interface PdaDocumentActionRequest {
 
 export interface PdaStocktakeCountItem {
   lineId: string;
-  materialId?: string;
-  locationId?: string | null;
-  lotNo?: string | null;
   firstCountQty?: number | null;
   recountQty?: number | null;
-  barcodeCode?: string | null;
   remark?: string;
 }
 
+/** 与后端 PdaStocktakeCountRequest 对齐：服务端只读取 lines/submit/remark/expectedVersion。 */
 export interface PdaStocktakeCountRequest {
-  counts: PdaStocktakeCountItem[];
+  expectedVersion?: number;
+  lines: PdaStocktakeCountItem[];
   submit: boolean;
-  isRecount?: boolean;
+  remark?: string;
 }
 
 export interface InvBalanceDto {

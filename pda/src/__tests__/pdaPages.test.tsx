@@ -320,18 +320,14 @@ describe('PDA pages integration flows', () => {
     });
     expect(countSpy.mock.calls[0][0]).toBe('700');
     expect(countSpy.mock.calls[0][1]).toEqual({
-      counts: [
+      lines: [
         {
           lineId: '7001',
-          materialId: '101',
-          locationId: '10',
-          lotNo: undefined,
           firstCountQty: 18,
           recountQty: undefined,
         },
       ],
       submit: true,
-      isRecount: false,
     });
     expect(countSpy.mock.calls[0][2]).toBeTruthy();
   });
