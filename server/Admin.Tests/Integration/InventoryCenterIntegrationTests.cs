@@ -1027,6 +1027,74 @@ public sealed class InventoryCenterIntegrationTests
     }
 
     [Fact]
+    public void InvCheckResult_LegacyDirectionColumn_IsCopiedToDiffType_Idempotently()
+    {
+        // 共享缓存内存库：SqlSugar 自建连接期间由 keepAlive 连接保活
+        var cs = $"Data Source=inv-check-mig-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        using var keepAlive = new Microsoft.Data.Sqlite.SqliteConnection(cs);
+        keepAlive.Open();
+
+        using var db = new SqlSugarClient(new ConnectionConfig
+        {
+            DbType = DbType.Sqlite,
+            ConnectionString = cs,
+            IsAutoCloseConnection = true
+        });
+
+        // 1. 手工创建改名前的旧版 inv_check_result（带 direction、无 diff_type）与历史数据
+        db.Ado.ExecuteCommand("""
+            CREATE TABLE inv_check_result (
+                id INTEGER PRIMARY KEY NOT NULL,
+                run_id TEXT NULL,
+                check_date TEXT NULL,
+                rule_code TEXT NULL,
+                status TEXT NULL,
+                material_id INTEGER NULL,
+                warehouse_id INTEGER NULL,
+                location_id INTEGER NULL,
+                lot_no TEXT NULL,
+                balance_qty REAL NULL,
+                actual_qty REAL NULL,
+                diff_qty REAL NULL,
+                direction TEXT NULL,
+                marked_needs_check INTEGER NULL,
+                checked_at TEXT NULL,
+                trace_id TEXT NULL,
+                detail_message TEXT NULL,
+                tenant_id INTEGER NULL,
+                created_by INTEGER NULL,
+                created_at TEXT NULL,
+                updated_by INTEGER NULL,
+                updated_at TEXT NULL,
+                is_deleted INTEGER NULL
+            )
+            """);
+        db.Ado.ExecuteCommand(
+            "INSERT INTO inv_check_result (id, run_id, rule_code, status, direction, tenant_id, is_deleted) VALUES (1, 'RUN-A', 'C-01', 'mismatch', 'balance_over', 1, 0)");
+        db.Ado.ExecuteCommand(
+            "INSERT INTO inv_check_result (id, run_id, rule_code, status, direction, tenant_id, is_deleted) VALUES (2, 'RUN-A', 'C-02', 'pass', NULL, 1, 0)");
+
+        // 2. 执行迁移：diff_type 列被补齐，direction 历史值拷入 diff_type
+        InventorySchemaMigrator.InitializeTables(db);
+
+        db.DbMaintenance.IsAnyColumn("inv_check_result", "diff_type", false)
+            .Should().BeTrue("迁移后必须存在 diff_type 列");
+        db.Ado.GetString("SELECT diff_type FROM inv_check_result WHERE id = 1")
+            .Should().Be("balance_over", "旧 direction 值必须迁入 diff_type");
+        var nullRow = db.Ado.GetScalar("SELECT diff_type FROM inv_check_result WHERE id = 2");
+        (nullRow is null or DBNull).Should().BeTrue("原本无差异类型的行不应被填充");
+        db.Ado.GetInt("SELECT COUNT(1) FROM inv_check_result")
+            .Should().Be(2, "迁移不得丢失历史行");
+
+        // 3. 幂等：重复执行不报错、数据不变
+        InventorySchemaMigrator.InitializeTables(db);
+        db.Ado.GetString("SELECT diff_type FROM inv_check_result WHERE id = 1")
+            .Should().Be("balance_over");
+        db.Ado.GetInt("SELECT COUNT(1) FROM inv_check_result")
+            .Should().Be(2);
+    }
+
+    [Fact]
     public async Task ConsistencyCheck_ShouldDetectC01ToC04Mismatches_MarkNeedsCheck_And_BlockOutbound()
     {
         using var app = new InventoryAppFactory();
@@ -1110,7 +1178,7 @@ public sealed class InventoryCenterIntegrationTests
         results.Should().Contain(r => r.GetProperty("ruleCode").GetString() == "C-03" && r.GetProperty("status").GetString() == "mismatch");
         var c04DiffTypes = results
             .Where(r => r.GetProperty("ruleCode").GetString() == "C-04" && r.GetProperty("status").GetString() == "mismatch")
-            .Select(r => r.TryGetProperty("direction", out var direction) ? direction.GetString() : null)
+            .Select(r => r.TryGetProperty("diffType", out var diffType) ? diffType.GetString() : null)
             .ToList();
         c04DiffTypes.Should().Contain("transit_invalid");
         c04DiffTypes.Should().Contain("transit_short");

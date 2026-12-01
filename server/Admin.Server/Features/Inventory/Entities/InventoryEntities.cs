@@ -430,8 +430,9 @@ public class InvCheckResult : EntityBase
     [SugarColumn(ColumnName = "diff_qty", Length = 18, DecimalDigits = 6)]
     public decimal DiffQty { get; set; }
 
-    [SugarColumn(ColumnName = "direction", Length = 32, IsNullable = true)]
-    public string? Direction { get; set; }
+    /// <summary>差异类型：matched / balance_over / balance_short / invariant_violation / transit_over / transit_short / transit_invalid。</summary>
+    [SugarColumn(ColumnName = "diff_type", Length = 32, IsNullable = true)]
+    public string? DiffType { get; set; }
 
     [SugarColumn(ColumnName = "marked_needs_check")]
     public bool MarkedNeedsCheck { get; set; }

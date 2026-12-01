@@ -51,7 +51,25 @@ public static class InventorySchemaMigrator
     {
         ArgumentNullException.ThrowIfNull(db);
         db.CodeFirst.InitTables(AllEntityTypes);
+        MigrateLegacyCheckResultDirection(db);
         EnsureIndexes(db);
+    }
+
+    /// <summary>
+    /// 幂等迁移：<c>inv_check_result.direction</c> 改名为 <c>diff_type</c>（2026-12）。
+    /// CodeFirst 已确保 <c>diff_type</c> 列存在；旧库若仍带 <c>direction</c> 列，
+    /// 把遗留数据拷贝进新列，旧列保留但不再读写，迁移可重复执行。
+    /// </summary>
+    private static void MigrateLegacyCheckResultDirection(ISqlSugarClient db)
+    {
+        if (!db.DbMaintenance.IsAnyTable("inv_check_result", false)
+            || !db.DbMaintenance.IsAnyColumn("inv_check_result", "direction", false))
+        {
+            return;
+        }
+
+        db.Ado.ExecuteCommand(
+            "UPDATE inv_check_result SET diff_type = direction WHERE diff_type IS NULL AND direction IS NOT NULL");
     }
 
     public static void EnsureIndexes(ISqlSugarClient db)

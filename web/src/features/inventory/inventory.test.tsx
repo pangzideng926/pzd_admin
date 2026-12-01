@@ -643,7 +643,7 @@ describe('Inventory Center Pages & WP7 UX Polish', () => {
       balanceQty: 100,
       actualQty: 95,
       diffQty: -5,
-      direction: '条码少于账面',
+      diffType: '条码少于账面',
       markedNeedsCheck: true,
       checkedAt: '2026-11-30T12:00:00Z',
       traceId: 'trace-chk-1',

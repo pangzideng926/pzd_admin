@@ -361,7 +361,8 @@ public sealed class InvCheckResultDto
     public decimal BalanceQty { get; init; }
     public decimal ActualQty { get; init; }
     public decimal DiffQty { get; init; }
-    public string? Direction { get; init; }
+    /// <summary>差异类型：matched / balance_over / balance_short / invariant_violation / transit_over / transit_short / transit_invalid。</summary>
+    public string? DiffType { get; init; }
     public bool MarkedNeedsCheck { get; init; }
     public DateTime CheckedAt { get; init; }
     public string? TraceId { get; init; }

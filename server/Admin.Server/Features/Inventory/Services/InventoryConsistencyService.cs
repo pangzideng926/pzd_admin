@@ -361,7 +361,7 @@ public sealed class InventoryConsistencyService(
                     BalanceQty = r.BalanceQty,
                     ActualQty = r.ActualQty,
                     DiffQty = r.DiffQty,
-                    Direction = r.Direction,
+                    DiffType = r.DiffType,
                     MarkedNeedsCheck = r.MarkedNeedsCheck,
                     CheckedAt = r.CheckedAt,
                     TraceId = r.TraceId,
@@ -397,7 +397,7 @@ public sealed class InventoryConsistencyService(
         decimal balanceQty,
         decimal actualQty,
         decimal diffQty,
-        string? direction,
+        string? diffType,
         bool markedNeedsCheck,
         string detailMessage)
         => new()
@@ -420,7 +420,7 @@ public sealed class InventoryConsistencyService(
             BalanceQty = balanceQty,
             ActualQty = actualQty,
             DiffQty = diffQty,
-            Direction = direction,
+            DiffType = diffType,
             MarkedNeedsCheck = markedNeedsCheck,
             CheckedAt = now,
             TraceId = traceId,

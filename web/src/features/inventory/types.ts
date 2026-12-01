@@ -227,7 +227,7 @@ export interface InvCheckResultDto {
   balanceQty: number;
   actualQty: number;
   diffQty: number;
-  direction?: string | null;
+  diffType?: string | null;
   markedNeedsCheck: boolean;
   checkedAt: string;
   traceId?: string | null;

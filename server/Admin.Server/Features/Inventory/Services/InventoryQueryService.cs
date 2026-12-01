@@ -1403,7 +1403,7 @@ public sealed partial class InventoryQueryService(
                 BalanceQty = r.BalanceQty,
                 ActualQty = r.ActualQty,
                 DiffQty = r.DiffQty,
-                Direction = r.Direction,
+                DiffType = r.DiffType,
                 MarkedNeedsCheck = r.MarkedNeedsCheck,
                 CheckedAt = r.CheckedAt,
                 TraceId = r.TraceId,

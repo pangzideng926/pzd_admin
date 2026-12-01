@@ -222,7 +222,7 @@ export default function InventoryChecksPage() {
     },
     {
       id: 'diff',
-      header: '差额 / 方向',
+      header: '差额 / 差异类型',
       cell: ({ row }) => {
         const r = row.original;
         const hasDiff = r.diffQty !== 0 || r.status === 'mismatch';
@@ -237,9 +237,9 @@ export default function InventoryChecksPage() {
             >
               {r.diffQty > 0 ? `+${formatQty(r.diffQty)}` : formatQty(r.diffQty)}
             </span>
-            {r.direction ? (
+            {r.diffType ? (
               <span className="ml-1.5 text-muted-foreground">
-                ({r.direction})
+                ({r.diffType})
               </span>
             ) : null}
           </div>
