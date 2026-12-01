@@ -1235,6 +1235,7 @@ public sealed class BarcodeOperationService(
             commandType,
             idempotencyKey,
             bizDedupKey,
+            _timeProvider.GetUtcNow().UtcDateTime,
             ct);
         if (preReplay is not null)
         {
@@ -1257,6 +1258,7 @@ public sealed class BarcodeOperationService(
                 commandType,
                 idempotencyKey,
                 bizDedupKey,
+                _timeProvider.GetUtcNow().UtcDateTime,
                 ct);
             if (lockedReplay is not null)
             {
@@ -1360,6 +1362,7 @@ internal static class BarcodeServiceHelper
         string commandType,
         string? idempotencyKey,
         string? bizDedupKey,
+        DateTime now,
         CancellationToken ct)
         where T : class
     {
@@ -1371,7 +1374,6 @@ internal static class BarcodeServiceHelper
             return null;
         }
 
-        var now = DateTime.UtcNow;
         LcCommandRequest? existing = null;
         if (!string.IsNullOrEmpty(key))
         {

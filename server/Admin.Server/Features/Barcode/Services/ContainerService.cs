@@ -271,7 +271,7 @@ public sealed class ContainerService(
         var (tenantId, userId) = ResolveActor();
 
         var preReplay = await BarcodeServiceHelper.TryReplayIdempotentAsync<ContainerDetailDto>(
-            db, tenantId, userId, BarcodePageCodes.Container, "pack", request.IdempotencyKey, null, ct);
+            db, tenantId, userId, BarcodePageCodes.Container, "pack", request.IdempotencyKey, null, _timeProvider.GetUtcNow().UtcDateTime, ct);
         if (preReplay is not null)
         {
             return preReplay;
@@ -280,7 +280,7 @@ public sealed class ContainerService(
         return await dbLockManager.ExecuteImmediateAsync(db, async () =>
         {
             var lockedReplay = await BarcodeServiceHelper.TryReplayIdempotentAsync<ContainerDetailDto>(
-                db, tenantId, userId, BarcodePageCodes.Container, "pack", request.IdempotencyKey, null, ct);
+                db, tenantId, userId, BarcodePageCodes.Container, "pack", request.IdempotencyKey, null, _timeProvider.GetUtcNow().UtcDateTime, ct);
             if (lockedReplay is not null)
             {
                 return lockedReplay;
@@ -335,7 +335,7 @@ public sealed class ContainerService(
         var (tenantId, userId) = ResolveActor();
 
         var preReplay = await BarcodeServiceHelper.TryReplayIdempotentAsync<ContainerDetailDto>(
-            db, tenantId, userId, BarcodePageCodes.Container, "unpack", request.IdempotencyKey, null, ct);
+            db, tenantId, userId, BarcodePageCodes.Container, "unpack", request.IdempotencyKey, null, _timeProvider.GetUtcNow().UtcDateTime, ct);
         if (preReplay is not null)
         {
             return preReplay;
@@ -344,7 +344,7 @@ public sealed class ContainerService(
         return await dbLockManager.ExecuteImmediateAsync(db, async () =>
         {
             var lockedReplay = await BarcodeServiceHelper.TryReplayIdempotentAsync<ContainerDetailDto>(
-                db, tenantId, userId, BarcodePageCodes.Container, "unpack", request.IdempotencyKey, null, ct);
+                db, tenantId, userId, BarcodePageCodes.Container, "unpack", request.IdempotencyKey, null, _timeProvider.GetUtcNow().UtcDateTime, ct);
             if (lockedReplay is not null)
             {
                 return lockedReplay;
@@ -417,7 +417,7 @@ public sealed class ContainerService(
         var (tenantId, userId) = ResolveActor();
 
         var preReplay = await BarcodeServiceHelper.TryReplayIdempotentAsync<ContainerTransferResultDto>(
-            db, tenantId, userId, BarcodePageCodes.Container, "transfer", request.IdempotencyKey, null, ct);
+            db, tenantId, userId, BarcodePageCodes.Container, "transfer", request.IdempotencyKey, null, _timeProvider.GetUtcNow().UtcDateTime, ct);
         if (preReplay is not null)
         {
             return preReplay;
@@ -426,7 +426,7 @@ public sealed class ContainerService(
         return await dbLockManager.ExecuteImmediateAsync(db, async () =>
         {
             var lockedReplay = await BarcodeServiceHelper.TryReplayIdempotentAsync<ContainerTransferResultDto>(
-                db, tenantId, userId, BarcodePageCodes.Container, "transfer", request.IdempotencyKey, null, ct);
+                db, tenantId, userId, BarcodePageCodes.Container, "transfer", request.IdempotencyKey, null, _timeProvider.GetUtcNow().UtcDateTime, ct);
             if (lockedReplay is not null)
             {
                 return lockedReplay;

@@ -199,6 +199,7 @@ public sealed class BarcodeGenerationService(
             "generate",
             request.IdempotencyKey,
             request.BizDedupKey,
+            _timeProvider.GetUtcNow().UtcDateTime,
             ct);
         if (preReplay is not null)
         {
@@ -226,6 +227,7 @@ public sealed class BarcodeGenerationService(
                 "generate",
                 request.IdempotencyKey,
                 request.BizDedupKey,
+                _timeProvider.GetUtcNow().UtcDateTime,
                 ct);
             if (lockedReplay is not null)
             {
