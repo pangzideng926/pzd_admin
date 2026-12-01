@@ -359,7 +359,7 @@ public sealed class InventoryPostingKernelTests
         lk.ReleasedQty.Should().Be(25m);
 
         // 3. 手动管理锁：对可用 25 中的 10 加 admin_freeze 锁 -> OnHand=40, Locked=25, Available=15
-        await scope.Kernel.PostAsync(new PostingBatchRequest
+        var adminLockRes = await scope.Kernel.PostAsync(new PostingBatchRequest
         {
             IdempotencyKey = "k-admin-lock",
             SourcePage = "inv_lock",
@@ -367,38 +367,370 @@ public sealed class InventoryPostingKernelTests
             Action = "lock",
             Commands = [PostingCommand.Lock(key, 10m, InventoryLockReasons.AdminFreeze, "客服要求冻结")]
         });
+        var adminLockId = adminLockRes.CommandResults[0].LockId!.Value;
 
         bal = await db.Queryable<InvBalance>().Where(b => b.Id == bal.Id).FirstAsync();
         bal!.OnHand.Should().Be(40m);
         bal.Locked.Should().Be(25m);
         bal.Available.Should().Be(15m);
 
-        // 4. 报废出库动用 qc_pending 锁 15（不能动用 admin_freeze 锁）：超出 15 应被拦截，刚好 15 成功
-        var overScrapAct = () => scope.Kernel.PostAsync(new PostingBatchRequest
+        // 4. 报废出库动用 qc_pending 锁（Spec §11.6 混合消耗）：出库 18 = qc_pending 锁 15 + 可用库存 3
+        //    admin_freeze 锁不属于允许原因不得动用；消耗后 OnHand=22, Locked=10, Available=12
+        var scrapRes = await scope.Kernel.PostAsync(new PostingBatchRequest
         {
-            IdempotencyKey = "k-scrap-over",
+            IdempotencyKey = "k-scrap-mixed",
             SourcePage = "scrap_outbound",
             SourceId = 305,
             Action = "execute",
             Commands = [PostingCommand.Out(key, 18m, InventoryChangeTypes.ScrapOutbound, fromLockReasons: [InventoryLockReasons.QcPending])]
         });
-        (await overScrapAct.Should().ThrowAsync<BizException>()).Which.HttpStatusCode.Should().Be(422);
+        scrapRes.CommandResults[0].ConsumedLocks.Should().ContainSingle()
+            .Which.Should().BeEquivalentTo(new PostingLockConsumption(lockId, 15m));
+
+        bal = await db.Queryable<InvBalance>().Where(b => b.Id == bal.Id).FirstAsync();
+        bal!.OnHand.Should().Be(22m);
+        bal.Locked.Should().Be(10m);
+        bal.Available.Should().Be(12m);
+        lk = await db.Queryable<InvLock>().Where(l => l.Id == lockId).FirstAsync();
+        lk!.Status.Should().Be(InventoryLockStatuses.Released);
+
+        // admin_freeze 锁全程未被动用
+        var adminLock = await db.Queryable<InvLock>().Where(l => l.Id == adminLockId).FirstAsync();
+        adminLock!.ReleasedQty.Should().Be(0m);
+        adminLock.Status.Should().Be(InventoryLockStatuses.Active);
+    }
+
+    [Fact]
+    public async Task Outbound_FromLockReasons_WithPureAvailableStock_ShouldSucceedFromAvailable()
+    {
+        using var scope = new InventoryTestScope();
+        var db = scope.Db;
+        var md = await SeedMasterDataAsync(db);
+        var key = new InventoryDimensionKey(md.Material.Id, md.Wh1.Id, md.Loc1.Id, "LOT-FL-01");
 
         await scope.Kernel.PostAsync(new PostingBatchRequest
         {
-            IdempotencyKey = "k-scrap-ok",
-            SourcePage = "scrap_outbound",
-            SourceId = 306,
+            IdempotencyKey = "fl-in-10",
+            SourcePage = "purchase_inbound",
+            SourceId = 810,
             Action = "execute",
-            Commands = [PostingCommand.Out(key, 15m, InventoryChangeTypes.ScrapOutbound, fromLockReasons: [InventoryLockReasons.QcPending])]
+            Commands = [PostingCommand.In(key, 10m, InventoryChangeTypes.PurchaseInbound)]
         });
 
-        bal = await db.Queryable<InvBalance>().Where(b => b.Id == bal.Id).FirstAsync();
-        bal!.OnHand.Should().Be(25m);
-        bal.Locked.Should().Be(10m);
-        bal.Available.Should().Be(15m);
-        lk = await db.Queryable<InvLock>().Where(l => l.Id == lockId).FirstAsync();
-        lk!.Status.Should().Be(InventoryLockStatuses.Released);
+        // 无任何锁：退供出库声明可动用 qc_unqualified 锁，锁可消耗为 0，应全部改从可用库存出（Spec §11.6 混合消耗）
+        var outRes = await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl-out-6",
+            SourcePage = "pur_return",
+            SourceId = 811,
+            Action = "execute",
+            Commands = [PostingCommand.Out(key, 6m, InventoryChangeTypes.PurchaseReturnOutbound, fromLockReasons: [InventoryLockReasons.QcUnqualified])]
+        });
+
+        outRes.CommandResults[0].ConsumedLocks.Should().BeEmpty();
+        outRes.CommandResults[0].AffectedLockIds.Should().BeEmpty();
+        outRes.CommandResults[0].BalanceAfter.Should().Be(4m);
+        outRes.CommandResults[0].LockedAfter.Should().Be(0m);
+
+        var bal = await db.Queryable<InvBalance>().Where(b => b.MaterialId == md.Material.Id).FirstAsync();
+        bal!.OnHand.Should().Be(4m);
+        bal.Locked.Should().Be(0m);
+        bal.Available.Should().Be(4m);
+    }
+
+    [Fact]
+    public async Task Outbound_FromLockReasons_MixedConsumption_ShouldConsumeLocksFirstThenAvailable()
+    {
+        using var scope = new InventoryTestScope();
+        var db = scope.Db;
+        var md = await SeedMasterDataAsync(db);
+        var key = new InventoryDimensionKey(md.Material.Id, md.Wh1.Id, md.Loc1.Id, "LOT-FL-02");
+
+        // 在库 10，其中 qc_unqualified 锁 4（Available=6）
+        await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl2-in-10",
+            SourcePage = "purchase_inbound",
+            SourceId = 820,
+            Action = "execute",
+            Commands = [PostingCommand.In(key, 10m, InventoryChangeTypes.PurchaseInbound)]
+        });
+        var lockRes = await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl2-lock-4",
+            SourcePage = "pur_iqc",
+            SourceId = 821,
+            Action = "lock",
+            Commands = [PostingCommand.Lock(key, 4m, InventoryLockReasons.QcUnqualified, "复检不合格")]
+        });
+        var lockId = lockRes.CommandResults[0].LockId!.Value;
+
+        // 出库 7 = 锁消耗 4 + 可用消耗 3 -> OnHand=3, Locked=0，锁全部释放
+        var outRes = await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl2-out-7",
+            SourcePage = "pur_return",
+            SourceId = 822,
+            Action = "execute",
+            Commands = [PostingCommand.Out(key, 7m, InventoryChangeTypes.PurchaseReturnOutbound, fromLockReasons: [InventoryLockReasons.QcUnqualified])]
+        });
+
+        outRes.CommandResults[0].ConsumedLocks.Should().ContainSingle()
+            .Which.Should().BeEquivalentTo(new PostingLockConsumption(lockId, 4m));
+        outRes.CommandResults[0].BalanceAfter.Should().Be(3m);
+        outRes.CommandResults[0].LockedAfter.Should().Be(0m);
+
+        var bal = await db.Queryable<InvBalance>().Where(b => b.MaterialId == md.Material.Id).FirstAsync();
+        bal!.OnHand.Should().Be(3m);
+        bal.Locked.Should().Be(0m);
+        bal.Available.Should().Be(3m);
+
+        var lk = await db.Queryable<InvLock>().Where(l => l.Id == lockId).FirstAsync();
+        lk!.ReleasedQty.Should().Be(4m);
+        lk.Status.Should().Be(InventoryLockStatuses.Released);
+        lk.ReleasedBy.Should().Be(scope.User.UserId);
+        lk.ReleasedAt.Should().NotBeNull();
+
+        // 流水只追加一条，数量为整单 7
+        var ledgers = await db.Queryable<InvLedger>().Where(l => l.PostingId == outRes.PostingId).ToListAsync();
+        ledgers.Should().ContainSingle();
+        ledgers[0].Qty.Should().Be(7m);
+        ledgers[0].Direction.Should().Be(InventoryDirections.Out);
+    }
+
+    [Fact]
+    public async Task Outbound_FromLockReasons_LockSufficient_ShouldConsumeOnlyLocks()
+    {
+        using var scope = new InventoryTestScope();
+        var db = scope.Db;
+        var md = await SeedMasterDataAsync(db);
+        var key = new InventoryDimensionKey(md.Material.Id, md.Wh1.Id, md.Loc1.Id, "LOT-FL-03");
+
+        // 在库 10、锁 8（Available=2），出库 5 -> 全部走锁（回归旧路径）
+        await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl3-in-10",
+            SourcePage = "purchase_inbound",
+            SourceId = 830,
+            Action = "execute",
+            Commands = [PostingCommand.In(key, 10m, InventoryChangeTypes.PurchaseInbound)]
+        });
+        var lockRes = await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl3-lock-8",
+            SourcePage = "pur_iqc",
+            SourceId = 831,
+            Action = "lock",
+            Commands = [PostingCommand.Lock(key, 8m, InventoryLockReasons.QcUnqualified, "抽检不合格")]
+        });
+        var lockId = lockRes.CommandResults[0].LockId!.Value;
+
+        var outRes = await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl3-out-5",
+            SourcePage = "pur_return",
+            SourceId = 832,
+            Action = "execute",
+            Commands = [PostingCommand.Out(key, 5m, InventoryChangeTypes.PurchaseReturnOutbound, fromLockReasons: [InventoryLockReasons.QcUnqualified])]
+        });
+
+        outRes.CommandResults[0].ConsumedLocks.Should().ContainSingle()
+            .Which.Should().BeEquivalentTo(new PostingLockConsumption(lockId, 5m));
+
+        var bal = await db.Queryable<InvBalance>().Where(b => b.MaterialId == md.Material.Id).FirstAsync();
+        bal!.OnHand.Should().Be(5m);
+        bal.Locked.Should().Be(3m);
+        bal.Available.Should().Be(2m);
+
+        var lk = await db.Queryable<InvLock>().Where(l => l.Id == lockId).FirstAsync();
+        lk!.ReleasedQty.Should().Be(5m);
+        lk.Status.Should().Be(InventoryLockStatuses.Partial);
+    }
+
+    [Fact]
+    public async Task Outbound_FromLockReasons_InsufficientTotal_ShouldFailAtomically()
+    {
+        using var scope = new InventoryTestScope();
+        var db = scope.Db;
+        var md = await SeedMasterDataAsync(db);
+        var key = new InventoryDimensionKey(md.Material.Id, md.Wh1.Id, md.Loc1.Id, "LOT-FL-04");
+
+        // 在库 10、qc_unqualified 锁 2、admin_freeze 锁 5 -> Locked=7, Available=3
+        // 出库 6：可动用锁 2 + 可用 3 = 5 < 6，整单失败且原子不变
+        await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl4-in-10",
+            SourcePage = "purchase_inbound",
+            SourceId = 840,
+            Action = "execute",
+            Commands = [PostingCommand.In(key, 10m, InventoryChangeTypes.PurchaseInbound)]
+        });
+        var qcLockRes = await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl4-lock-qc-2",
+            SourcePage = "pur_iqc",
+            SourceId = 841,
+            Action = "lock",
+            Commands = [PostingCommand.Lock(key, 2m, InventoryLockReasons.QcUnqualified, "复检不合格")]
+        });
+        var qcLockId = qcLockRes.CommandResults[0].LockId!.Value;
+        await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl4-lock-admin-5",
+            SourcePage = "inv_lock",
+            SourceId = 842,
+            Action = "lock",
+            Commands = [PostingCommand.Lock(key, 5m, InventoryLockReasons.AdminFreeze, "客服冻结")]
+        });
+
+        var ledgerCountBefore = await db.Queryable<InvLedger>().CountAsync();
+        var outAct = () => scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl4-out-6",
+            SourcePage = "pur_return",
+            SourceId = 843,
+            Action = "execute",
+            Commands = [PostingCommand.Out(key, 6m, InventoryChangeTypes.PurchaseReturnOutbound, fromLockReasons: [InventoryLockReasons.QcUnqualified])]
+        });
+
+        var ex = await outAct.Should().ThrowAsync<BizException>();
+        ex.Which.HttpStatusCode.Should().Be(422);
+        // 提示信息同时携带两个口径：可动用锁定与可用
+        ex.Which.Message.Should().Contain("可动用锁定 2");
+        ex.Which.Message.Should().Contain("可用 3");
+
+        // 原子性：库存、锁、流水均不变
+        var bal = await db.Queryable<InvBalance>().Where(b => b.MaterialId == md.Material.Id).FirstAsync();
+        bal!.OnHand.Should().Be(10m);
+        bal.Locked.Should().Be(7m);
+        bal.Available.Should().Be(3m);
+
+        var qcLock = await db.Queryable<InvLock>().Where(l => l.Id == qcLockId).FirstAsync();
+        qcLock!.ReleasedQty.Should().Be(0m);
+        qcLock.Status.Should().Be(InventoryLockStatuses.Active);
+        (await db.Queryable<InvLedger>().CountAsync()).Should().Be(ledgerCountBefore);
+    }
+
+    [Fact]
+    public async Task Outbound_FromLockReasons_ShouldNotConsumeDisallowedLockReasons()
+    {
+        using var scope = new InventoryTestScope();
+        var db = scope.Db;
+        var md = await SeedMasterDataAsync(db);
+        var key = new InventoryDimensionKey(md.Material.Id, md.Wh1.Id, md.Loc1.Id, "LOT-FL-05");
+
+        // 在库 10、admin_freeze 锁 8 -> Available=2；退货声明 qc_unqualified 不得动用 admin_freeze 锁
+        await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl5-in-10",
+            SourcePage = "purchase_inbound",
+            SourceId = 850,
+            Action = "execute",
+            Commands = [PostingCommand.In(key, 10m, InventoryChangeTypes.PurchaseInbound)]
+        });
+        var adminLockRes = await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl5-lock-admin-8",
+            SourcePage = "inv_lock",
+            SourceId = 851,
+            Action = "lock",
+            Commands = [PostingCommand.Lock(key, 8m, InventoryLockReasons.AdminFreeze, "纠纷冻结")]
+        });
+        var adminLockId = adminLockRes.CommandResults[0].LockId!.Value;
+
+        // 出库 4：可动用锁 0 + 可用 2 < 4 -> 失败
+        var overAct = () => scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl5-out-4",
+            SourcePage = "pur_return",
+            SourceId = 852,
+            Action = "execute",
+            Commands = [PostingCommand.Out(key, 4m, InventoryChangeTypes.PurchaseReturnOutbound, fromLockReasons: [InventoryLockReasons.QcUnqualified])]
+        });
+        var ex = await overAct.Should().ThrowAsync<BizException>();
+        ex.Which.HttpStatusCode.Should().Be(422);
+        ex.Which.Message.Should().Contain("可动用锁定 0");
+        ex.Which.Message.Should().Contain("可用 2");
+
+        // 出库 2：全部从可用出，admin_freeze 锁保持原样
+        var outRes = await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl5-out-2",
+            SourcePage = "pur_return",
+            SourceId = 853,
+            Action = "execute",
+            Commands = [PostingCommand.Out(key, 2m, InventoryChangeTypes.PurchaseReturnOutbound, fromLockReasons: [InventoryLockReasons.QcUnqualified])]
+        });
+        outRes.CommandResults[0].ConsumedLocks.Should().BeEmpty();
+
+        var bal = await db.Queryable<InvBalance>().Where(b => b.MaterialId == md.Material.Id).FirstAsync();
+        bal!.OnHand.Should().Be(8m);
+        bal.Locked.Should().Be(8m);
+        bal.Available.Should().Be(0m);
+
+        var adminLock = await db.Queryable<InvLock>().Where(l => l.Id == adminLockId).FirstAsync();
+        adminLock!.ReleasedQty.Should().Be(0m);
+        adminLock.Status.Should().Be(InventoryLockStatuses.Active);
+        adminLock.ReleasedBy.Should().BeNull();
+        adminLock.ReleasedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Outbound_FromLockReasons_NeedsCheck_ShouldBlockAvailablePart_ButAllowPureLockConsumption()
+    {
+        using var scope = new InventoryTestScope();
+        var db = scope.Db;
+        var md = await SeedMasterDataAsync(db);
+        var key = new InventoryDimensionKey(md.Material.Id, md.Wh1.Id, md.Loc1.Id, "LOT-FL-06");
+
+        // 在库 10、qc_unqualified 锁 4 -> Available=6；随后整维度标待核
+        await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl6-in-10",
+            SourcePage = "purchase_inbound",
+            SourceId = 860,
+            Action = "execute",
+            Commands = [PostingCommand.In(key, 10m, InventoryChangeTypes.PurchaseInbound)]
+        });
+        await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl6-lock-4",
+            SourcePage = "pur_iqc",
+            SourceId = 861,
+            Action = "lock",
+            Commands = [PostingCommand.Lock(key, 4m, InventoryLockReasons.QcUnqualified, "复检不合格")]
+        });
+        await db.Updateable<InvBalance>()
+            .SetColumns(b => b.NeedsCheck == true)
+            .Where(b => b.MaterialId == md.Material.Id)
+            .ExecuteCommandAsync();
+
+        // 混合消耗出库 7（锁 4 + 可用 3）：涉及可用库存消耗，待核拦截
+        var mixedAct = () => scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl6-out-7",
+            SourcePage = "pur_return",
+            SourceId = 862,
+            Action = "execute",
+            Commands = [PostingCommand.Out(key, 7m, InventoryChangeTypes.PurchaseReturnOutbound, fromLockReasons: [InventoryLockReasons.QcUnqualified])]
+        });
+        var ex = await mixedAct.Should().ThrowAsync<BizException>();
+        ex.Which.HttpStatusCode.Should().Be(422);
+        ex.Which.Message.Should().Contain("当前维度库存待核，可用量为 0");
+
+        // 纯锁消耗出库 4（R=0）：保持既有行为不拦截
+        await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "fl6-out-4",
+            SourcePage = "pur_return",
+            SourceId = 863,
+            Action = "execute",
+            Commands = [PostingCommand.Out(key, 4m, InventoryChangeTypes.PurchaseReturnOutbound, fromLockReasons: [InventoryLockReasons.QcUnqualified])]
+        });
+
+        var bal = await db.Queryable<InvBalance>().Where(b => b.MaterialId == md.Material.Id).FirstAsync();
+        bal!.OnHand.Should().Be(6m);
+        bal.Locked.Should().Be(0m);
     }
 
     [Fact]

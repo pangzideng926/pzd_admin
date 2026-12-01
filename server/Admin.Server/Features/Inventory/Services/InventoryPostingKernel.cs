@@ -585,17 +585,36 @@ public sealed class InventoryPostingKernel(
                 })
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+            // Spec §11.6 混合消耗：先按既有顺序消耗允许动用的锁，不足部分改从可用库存出；
+            // 锁消耗使 OnHand 与 Locked 同步减少、可用量不变，故可用量校验按消耗前取值即可。
             var availableLocks = state.GetActiveLocks(key, allowedReasons);
             var releasable = availableLocks.Sum(l => l.Qty - l.ReleasedQty);
             var currentLocked = balance?.Locked ?? 0m;
-            var maxUsable = Math.Min(releasable, currentLocked);
+            var maxLockUsable = Math.Min(releasable, currentLocked);
 
-            if (balance is null || maxUsable < cmd.Qty || balance.OnHand < cmd.Qty)
+            var lockConsume = Math.Min(cmd.Qty, maxLockUsable);
+            var availableConsume = cmd.Qty - lockConsume;
+
+            if (balance is null)
             {
-                throw new BizException($"指定锁定库存不足，当前可动用锁定 {FormatQty(maxUsable)}", 422, 422);
+                throw new BizException($"库存不足：可动用锁定 {FormatQty(0m)}，可用 {FormatQty(0m)}", 422, 422);
             }
 
-            var remaining = cmd.Qty;
+            if (availableConsume > 0m)
+            {
+                // 涉及可用库存消耗时与非锁出库一致：待核维度可用量按 0 拦截；纯锁消耗（R=0）保持不拦截
+                if (balance.NeedsCheck)
+                {
+                    throw new BizException("当前维度库存待核，可用量为 0，请等待一致性核对或盘点调整处理", 422, 422);
+                }
+
+                if (balance.Available < availableConsume)
+                {
+                    throw new BizException($"库存不足：可动用锁定 {FormatQty(lockConsume)}，可用 {FormatQty(balance.Available)}", 422, 422);
+                }
+            }
+
+            var remaining = lockConsume;
             foreach (var lk in availableLocks)
             {
                 if (remaining <= 0m) break;
@@ -613,7 +632,7 @@ public sealed class InventoryPostingKernel(
                 remaining -= take;
             }
 
-            balance.Locked -= cmd.Qty;
+            balance.Locked -= lockConsume;
             balance.OnHand -= cmd.Qty;
         }
         else
