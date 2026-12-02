@@ -101,7 +101,7 @@ public sealed class TransitionExecutionService(
 
         var paramSnapshot = await paramResolver.CreateSnapshotAsync(ct);
         var keyword = request.Keyword?.Trim();
-        var candidates = new List<PullCandidateItemDto>();
+        var candidates = new List<(PullCandidateItemDto Item, IReadOnlyList<FieldConfig> SrcFields)>();
 
         foreach (var rule in pullRules)
         {
@@ -187,7 +187,7 @@ public sealed class TransitionExecutionService(
                             ? $"来源余量 {effective.SourceCalculation.Remaining:0.####}，叠加 limits[] 约束最小值 {effective.EffectiveRemaining:0.####}"
                             : null;
 
-                        candidates.Add(new PullCandidateItemDto
+                        var candidate = new PullCandidateItemDto
                         {
                             RuleCode = rule.Code,
                             RuleName = rule.Name,
@@ -206,25 +206,165 @@ public sealed class TransitionExecutionService(
                             LimitSummary = limitSummary,
                             PreviewHead = previewHead,
                             PreviewLine = previewLine
-                        });
+                        };
+                        candidates.Add((candidate, srcFields));
                     }
                 }
             }
         }
 
         var total = candidates.Count;
-        var paged = candidates
+        var pagedWithMeta = candidates
             .Skip((request.Page - 1) * request.PageSize)
             .Take(request.PageSize)
             .ToList();
 
+        await EnrichPullCandidateLabelsAsync(pagedWithMeta, ct);
+
         return new PullCandidatesResponse
         {
-            Items = paged,
+            Items = pagedWithMeta.Select(x => x.Item).ToList(),
             Total = total,
             Page = request.Page,
             PageSize = request.PageSize
         };
+    }
+
+    private static readonly Dictionary<string, string> StandardLineFieldTitleFallbacks = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["material_id"] = "品号",
+        ["uom_id"] = "单位",
+        ["warehouse_id"] = "仓库",
+        ["location_id"] = "库位",
+        ["to_warehouse_id"] = "调入仓库",
+        ["to_location_id"] = "调入库位",
+        ["lot_no"] = "批号",
+        ["qty"] = "数量",
+        ["unit_price"] = "单价",
+        ["amount"] = "金额",
+        ["remark"] = "备注",
+        ["delivery_date"] = "交期",
+    };
+
+    private async Task EnrichPullCandidateLabelsAsync(
+        IReadOnlyList<(PullCandidateItemDto Item, IReadOnlyList<FieldConfig> SrcFields)> items,
+        CancellationToken ct)
+    {
+        if (items.Count == 0)
+            return;
+
+        // 1. 填充字段中文标题
+        foreach (var (item, srcFields) in items)
+        {
+            foreach (var f in srcFields)
+            {
+                if (!string.IsNullOrWhiteSpace(f.Code) && !string.IsNullOrWhiteSpace(f.Label))
+                {
+                    item.SourceFieldTitles[f.Code] = f.Label;
+                }
+            }
+
+            foreach (var key in item.SourceLine.Keys)
+            {
+                if (!item.SourceFieldTitles.ContainsKey(key)
+                    && StandardLineFieldTitleFallbacks.TryGetValue(key, out var fallbackLabel))
+                {
+                    item.SourceFieldTitles[key] = fallbackLabel;
+                }
+            }
+        }
+
+        // 2. 按来源字段数据源批量回显枚举/关联名称
+        var optionsService = serviceProvider.GetService<ILowCodeOptionsService>();
+        if (optionsService is null)
+            return;
+
+        var lookupBuckets = new Dictionary<string, (DataSourceRef Source, HashSet<string> RawValues, List<(PullCandidateItemDto Item, string FieldCode, string RawKey)> Targets)>(StringComparer.Ordinal);
+        foreach (var (item, srcFields) in items)
+        {
+            var fieldMap = srcFields
+                .Where(f => !string.IsNullOrWhiteSpace(f.Code) && f.Source is not null)
+                .ToDictionary(f => f.Code, f => f, StringComparer.OrdinalIgnoreCase);
+
+            foreach (var (fieldCode, rawVal) in item.SourceLine)
+            {
+                if (rawVal is null || !fieldMap.TryGetValue(fieldCode, out var field) || field.Source is null)
+                    continue;
+
+                var rawStr = rawVal switch
+                {
+                    DateTime dt => dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    _ => Convert.ToString(rawVal, CultureInfo.InvariantCulture)?.Trim()
+                };
+                if (string.IsNullOrEmpty(rawStr))
+                    continue;
+
+                var sanitizedSource = new DataSourceRef
+                {
+                    Type = field.Source.Type,
+                    DictCode = field.Source.DictCode,
+                    Options = field.Source.Options,
+                    PageCode = field.Source.PageCode,
+                    ValueField = field.Source.ValueField,
+                    LabelField = field.Source.LabelField,
+                    Entity = field.Source.Entity,
+                    DatasourceCode = field.Source.DatasourceCode,
+                };
+                var sourceKey = JsonSerializer.Serialize(sanitizedSource, AdminJsonOptions.Default);
+                if (!lookupBuckets.TryGetValue(sourceKey, out var bucket))
+                {
+                    bucket = (sanitizedSource, new HashSet<string>(StringComparer.Ordinal), []);
+                    lookupBuckets[sourceKey] = bucket;
+                }
+                bucket.RawValues.Add(rawStr);
+                bucket.Targets.Add((item, fieldCode, rawStr));
+            }
+        }
+
+        foreach (var bucket in lookupBuckets.Values)
+        {
+            if (bucket.RawValues.Count == 0)
+                continue;
+
+            try
+            {
+                var valueJsonList = bucket.RawValues
+                    .Select(v => JsonDocument.Parse(JsonSerializer.Serialize(v, AdminJsonOptions.Default)).RootElement)
+                    .ToList();
+                var resp = await optionsService.QueryOptionsAsync(
+                    new RuntimeOptionsQueryRequest
+                    {
+                        Source = bucket.Source,
+                        Values = valueJsonList,
+                        Page = 1,
+                        PageSize = Math.Min(200, Math.Max(20, valueJsonList.Count))
+                    },
+                    ct);
+
+                var labelByValue = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var opt in resp.Items)
+                {
+                    var optVal = Convert.ToString(opt.Value, CultureInfo.InvariantCulture)?.Trim();
+                    if (!string.IsNullOrEmpty(optVal) && !string.IsNullOrWhiteSpace(opt.Label))
+                    {
+                        labelByValue[optVal] = opt.Label;
+                    }
+                }
+
+                foreach (var (item, fieldCode, rawKey) in bucket.Targets)
+                {
+                    if (labelByValue.TryGetValue(rawKey, out var resolvedLabel))
+                    {
+                        item.SourceLineLabels[fieldCode] = resolvedLabel;
+                    }
+                }
+            }
+            catch
+            {
+                // 单一数据源解析失败不影响拉单候选清单返回，回退原始值显示
+            }
+        }
     }
 
     public async Task<TransitionConvertResponse> ConvertAsync(

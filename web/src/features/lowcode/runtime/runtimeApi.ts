@@ -171,6 +171,8 @@ export interface PullCandidateItemDto {
   docStatus: number;
   sourceHeader: Record<string, unknown>;
   sourceLine: Record<string, unknown>;
+  sourceLineLabels?: Record<string, string>;
+  sourceFieldTitles?: Record<string, string>;
   baseRemaining: number;
   limitValues: number[];
   effectiveRemaining: number;

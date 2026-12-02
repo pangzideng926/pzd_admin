@@ -45,6 +45,8 @@ public sealed class PullCandidateItemDto
     public int DocStatus { get; init; }
     public Dictionary<string, object?> SourceHeader { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, object?> SourceLine { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> SourceLineLabels { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> SourceFieldTitles { get; init; } = new(StringComparer.Ordinal);
     public decimal BaseRemaining { get; init; }
     public IReadOnlyList<decimal> LimitValues { get; init; } = [];
     public decimal EffectiveRemaining { get; init; }

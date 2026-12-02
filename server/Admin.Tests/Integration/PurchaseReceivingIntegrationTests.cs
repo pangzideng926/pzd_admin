@@ -452,6 +452,8 @@ public sealed class PurchaseReceivingIntegrationTests
         var pullItem = pullJson.GetProperty("data").GetProperty("items").EnumerateArray()
             .First(x => ReadLong(x.GetProperty("sourceId")) == orderId);
         pullItem.GetProperty("effectiveRemaining").GetDecimal().Should().Be(50m);
+        pullItem.GetProperty("sourceFieldTitles").GetProperty("material_id").GetString().Should().NotBeNullOrWhiteSpace();
+        pullItem.GetProperty("sourceLineLabels").GetProperty("material_id").GetString().Should().NotBeNullOrWhiteSpace();
 
         var convertRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Order}/{orderId}/convert", token, new
         {

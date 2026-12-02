@@ -73,21 +73,41 @@ const IGNORED_LINE_KEYS = new Set([
   'sort',
   'version',
   'rowVersion',
+  'source_page',
+  'source_id',
+  'source_line_id',
 ]);
+
+const LINE_FIELD_TITLE_FALLBACKS: Record<string, string> = {
+  material_id: '品号',
+  uom_id: '单位',
+  warehouse_id: '仓库',
+  location_id: '库位',
+  to_warehouse_id: '调入仓库',
+  to_location_id: '调入库位',
+  lot_no: '批号',
+  qty: '数量',
+  unit_price: '单价',
+  amount: '金额',
+  remark: '备注',
+  delivery_date: '交期',
+};
 
 function getCandidateKey(item: PullCandidateItemDto): string {
   return `${item.ruleCode}:${item.sourcePage}:${item.sourceId}:${item.sourceLineId ?? 'head'}`;
 }
 
 function summarizeSourceLineFields(
-  sourceLine: Record<string, unknown>,
-): Array<{ key: string; value: string }> {
-  const entries: Array<{ key: string; value: string }> = [];
-  for (const [key, val] of Object.entries(sourceLine ?? {})) {
+  item: PullCandidateItemDto,
+): Array<{ key: string; title: string; value: string }> {
+  const entries: Array<{ key: string; title: string; value: string }> = [];
+  for (const [key, val] of Object.entries(item.sourceLine ?? {})) {
     if (IGNORED_LINE_KEYS.has(key) || val === null || val === undefined || val === '') {
       continue;
     }
-    entries.push({ key, value: String(val) });
+    const title = item.sourceFieldTitles?.[key] ?? LINE_FIELD_TITLE_FALLBACKS[key] ?? key;
+    const displayValue = item.sourceLineLabels?.[key] ?? String(val);
+    entries.push({ key, title, value: displayValue });
   }
   return entries.slice(0, 6);
 }
@@ -428,9 +448,7 @@ export function PullCandidatesDialog({
                       qtyMap[key] !== undefined ? qtyMap[key] : remainingQty;
                     const rowExceeded = checked && currentQty > remainingQty;
                     const statusMeta = getDocStatusMeta(item.docStatus);
-                    const lineFields = summarizeSourceLineFields(
-                      item.sourceLine,
-                    );
+                    const lineFields = summarizeSourceLineFields(item);
 
                     return (
                       <TableRow
@@ -493,7 +511,7 @@ export function PullCandidatesDialog({
                                   variant="secondary"
                                   className="text-[11px] font-normal"
                                 >
-                                  {lf.key}: {lf.value}
+                                  {lf.title}: {lf.value}
                                 </Badge>
                               ))}
                             </div>

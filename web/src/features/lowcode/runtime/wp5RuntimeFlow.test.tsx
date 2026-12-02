@@ -382,7 +382,9 @@ describe('WP5 Wave 5B Runtime Flow (Pull / Convert / Trace / Override / NoSource
         sourceDocNo: 'SO-2026-001',
         docStatus: 2,
         sourceHeader: { customer_name: '华科精密' },
-        sourceLine: { id: 'sol-1', sku: 'MAT-A', order_qty: 10, delivered_qty: 4 },
+        sourceLine: { id: 'sol-1', sku: 'MAT-A', material_id: '1990011223344556601', order_qty: 10, delivered_qty: 4 },
+        sourceFieldTitles: { sku: '料号', material_id: '品号', order_qty: '订单数量', delivered_qty: '已发数量' },
+        sourceLineLabels: { material_id: '磷酸铁锂电芯' },
         baseRemaining: 6,
         limitValues: [6],
         effectiveRemaining: 6,
@@ -552,6 +554,8 @@ describe('WP5 Wave 5B Runtime Flow (Pull / Convert / Trace / Override / NoSource
     await user.click(pullBtns[0]);
     const pullDialog = await screen.findByRole('dialog', { name: '选单带入' });
     expect(await within(pullDialog).findByText('SO-2026-001')).toBeInTheDocument();
+    expect(within(pullDialog).getByText('品号: 磷酸铁锂电芯')).toBeInTheDocument();
+    expect(within(pullDialog).queryByText(/1990011223344556601/)).not.toBeInTheDocument();
     expect(within(pullDialog).getByText('SO-2026-002')).toBeInTheDocument();
     expect(
       within(pullDialog).getByText(/来源余量 6，叠加 limits\[\] 约束最小值 6/),
