@@ -870,4 +870,30 @@ describe('Inventory Center Pages & WP7 UX Polish', () => {
       '共 100 条标签',
     );
   });
+
+  it('initializes balance filter state from URL query params for dashboard drilldown', async () => {
+    setAuthPermissions([INVENTORY_PERMISSIONS.BalanceSelect]);
+    invApiMocks.listBalances.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 10,
+    });
+    invApiMocks.listMaterials.mockResolvedValue([]);
+    invApiMocks.listWarehouses.mockResolvedValue([]);
+    invApiMocks.listLocations.mockResolvedValue([]);
+
+    renderWithProviders(<InventoryBalancesPage />, [
+      '/inventory/balances?belowSafetyOnly=true&materialId=201',
+    ]);
+
+    await waitFor(() => {
+      expect(invApiMocks.listBalances).toHaveBeenCalledWith(
+        expect.objectContaining({
+          belowSafetyOnly: true,
+          materialId: '201',
+        }),
+      );
+    });
+  });
 });

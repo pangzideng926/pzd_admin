@@ -39,7 +39,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuthStore } from '@/app/stores/authStore';
 import { useAuth } from '@/components/Auth';
@@ -460,6 +460,32 @@ export default function LowCodeRuntimePage({
   );
 }
 
+function parseInitialRuntimeSearchFromParams(sp: URLSearchParams): {
+  keyword: string;
+  conditions: RuntimeCondition[];
+} | null {
+  const keyword = sp.get('keyword')?.trim() ?? '';
+  const conditions: RuntimeCondition[] = [];
+  const docStatusRaw = sp.get('docStatus')?.trim();
+  if (docStatusRaw !== undefined && docStatusRaw !== '') {
+    const parsed = Number(docStatusRaw);
+    if (Number.isInteger(parsed)) {
+      conditions.push({ field: 'docStatus', op: 'eq', value: parsed });
+    }
+  }
+  const progressRaw = sp.get('progress')?.trim();
+  if (progressRaw !== undefined && progressRaw !== '') {
+    const parsed = Number(progressRaw);
+    if (Number.isInteger(parsed)) {
+      conditions.push({ field: 'progress', op: 'eq', value: parsed });
+    }
+  }
+  if (!keyword && conditions.length === 0) {
+    return null;
+  }
+  return { keyword, conditions };
+}
+
 function LowCodeRuntimeView({
   code,
   routeMode,
@@ -473,6 +499,7 @@ function LowCodeRuntimeView({
 }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { hasPermission, isSuperAdmin } = useAuth();
   const addTab = useAuthStore((s) => s.addTab);
@@ -482,14 +509,19 @@ function LowCodeRuntimeView({
   const [sortBy, setSortBy] = useState<string | undefined>(undefined);
   const [sortDesc, setSortDesc] = useState(false);
 
-  const [draftKeyword, setDraftKeyword] = useState<string | null>(null);
+  const [draftKeyword, setDraftKeyword] = useState<string | null>(
+    () => parseInitialRuntimeSearchFromParams(searchParams)?.keyword ?? null,
+  );
   const [draftFilterRows, setDraftFilterRows] = useState<
     QuickFilterDraftRow[] | null
-  >(null);
+  >(() => {
+    const initial = parseInitialRuntimeSearchFromParams(searchParams);
+    return initial ? deserializeConditionsToRows(initial.conditions) : null;
+  });
   const [appliedSearch, setAppliedSearch] = useState<{
     keyword: string;
     conditions: RuntimeCondition[];
-  } | null>(null);
+  } | null>(() => parseInitialRuntimeSearchFromParams(searchParams));
   const [noSourceFilter, setNoSourceFilter] = useState<'all' | 'true' | 'false'>(
     'all',
   );
@@ -1387,6 +1419,17 @@ function LowCodeRuntimeView({
     setNoSourceFilter('all');
     setAppliedSearch({ keyword: '', conditions: [] });
     setPage(1);
+    if (
+      searchParams.has('keyword') ||
+      searchParams.has('docStatus') ||
+      searchParams.has('progress')
+    ) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('keyword');
+      next.delete('docStatus');
+      next.delete('progress');
+      setSearchParams(next, { replace: true });
+    }
   };
 
   const handleSelectBuiltinScheme = (key: BuiltinSchemeKey) => {

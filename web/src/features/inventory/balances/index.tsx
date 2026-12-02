@@ -12,7 +12,7 @@ import {
   Search,
   ShieldAlert,
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/components/Auth';
 import { DataTable, type ColumnDef } from '@/components/data-table/DataTable';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -77,16 +77,35 @@ const EMPTY_FILTER: BalanceFilterDraft = {
   needsCheckOnly: false,
 };
 
+function parseBalanceFilterFromSearchParams(sp: URLSearchParams): BalanceFilterDraft {
+  const below = sp.get('belowSafetyOnly')?.trim().toLowerCase();
+  const needsCheck = sp.get('needsCheckOnly')?.trim().toLowerCase();
+  return {
+    keyword: sp.get('keyword') ?? '',
+    materialId: sp.get('materialId') ?? '',
+    warehouseId: sp.get('warehouseId') ?? '',
+    locationId: sp.get('locationId') ?? '',
+    lotNo: sp.get('lotNo') ?? '',
+    belowSafetyOnly: below === 'true' || below === '1',
+    needsCheckOnly: needsCheck === 'true' || needsCheck === '1',
+  };
+}
+
 export default function InventoryBalancesPage() {
   const auth = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const canSelect = auth.hasPermission(INVENTORY_PERMISSIONS.BalanceSelect);
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const [draft, setDraft] = useState<BalanceFilterDraft>(EMPTY_FILTER);
-  const [applied, setApplied] = useState<BalanceFilterDraft>(EMPTY_FILTER);
+  const [draft, setDraft] = useState<BalanceFilterDraft>(() =>
+    parseBalanceFilterFromSearchParams(searchParams),
+  );
+  const [applied, setApplied] = useState<BalanceFilterDraft>(() =>
+    parseBalanceFilterFromSearchParams(searchParams),
+  );
   const [drilldownId, setDrilldownId] = useState<string | null>(null);
 
   const materialsQuery = useQuery({
@@ -151,6 +170,9 @@ export default function InventoryBalancesPage() {
     setPage(1);
     setDraft(EMPTY_FILTER);
     setApplied(EMPTY_FILTER);
+    if (searchParams.size > 0) {
+      setSearchParams({}, { replace: true });
+    }
   };
 
   const goTrace = (params: Record<string, string | undefined>) => {
