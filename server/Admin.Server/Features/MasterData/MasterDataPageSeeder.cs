@@ -89,6 +89,7 @@ public static class MasterDataPageSeeder
             foreach (var spec in specs)
             {
                 var config = spec.BuildConfig(baseDataDir.Id);
+                PageLookupEnhancementMigrator.ApplyToConfig(config);
                 PageConfigValidator.ValidateAndCompile(config);
 
                 var pageCode = config.Basic.Code;

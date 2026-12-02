@@ -6,6 +6,7 @@ using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.Rules;
 using Admin.Server.Features.LowCode.SystemBinding;
+using Admin.Server.Persistence;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -545,6 +546,95 @@ public sealed class Wp3CoreContractsTests
         issue.Level.Should().Be("warn");
         issue.Field.Should().Be("remark");
         issue.ToViolation().Should().Be(legacyViolation);
+    }
+
+    [Fact]
+    public async Task PageLookupEnhancementMigrator_MigrateAsync_ShouldEnhanceMissingDefaultsAndStayIdempotent()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"wp3_lookup_mig_{Guid.NewGuid():N}.db");
+        var connStr = $"Data Source={dbPath}";
+
+        try
+        {
+            using var db = CreateSqliteClient(connStr);
+            DatabaseInitializer.Initialize(db);
+
+            var legacyDraft = """
+            {
+              "basic": { "code": "pur_receipt", "name": "采购入库单", "category": "business", "storage": "system", "layout": "masterDetail", "audit": "confirmAudit", "openMode": "drawer" },
+              "header": {
+                "columns": 2,
+                "fields": [
+                  { "code": "warehouse_id", "label": "仓库", "dataType": "string", "control": "lookup", "source": { "type": "page", "pageCode": "md_warehouse", "valueField": "id", "labelField": "name" } }
+                ]
+              },
+              "details": [
+                {
+                  "code": "lines",
+                  "title": "单据明细",
+                  "kind": "edit",
+                  "allowAdd": true,
+                  "allowDelete": true,
+                  "fields": [
+                    { "code": "material_id", "label": "物料", "dataType": "string", "control": "lookup", "source": { "type": "page", "pageCode": "md_material", "valueField": "id", "labelField": "name" } },
+                    { "code": "uom_id", "label": "单位", "dataType": "string", "control": "lookup", "source": { "type": "page", "pageCode": "md_uom", "valueField": "id", "labelField": "name" } },
+                    { "code": "warehouse_id", "label": "仓库", "dataType": "string", "control": "lookup", "source": { "type": "page", "pageCode": "md_warehouse", "valueField": "id", "labelField": "name" } },
+                    { "code": "location_id", "label": "库位", "dataType": "string", "control": "lookup", "source": { "type": "page", "pageCode": "md_location", "valueField": "id", "labelField": "name" } }
+                  ]
+                }
+              ],
+              "actions": []
+            }
+            """;
+
+            var now = DateTime.UtcNow;
+            await db.Insertable(new LcPage
+            {
+                Id = 3001,
+                TenantId = 1,
+                Code = "pur_receipt",
+                Name = "采购入库单",
+                Status = LcPageStatus.Published,
+                PublishedVersion = 1,
+                DraftJson = legacyDraft,
+                CreatedAt = now,
+                UpdatedAt = now
+            }).ExecuteCommandAsync();
+            await db.Insertable(new LcPageVersion
+            {
+                Id = 4001,
+                TenantId = 1,
+                PageId = 3001,
+                Version = 1,
+                ConfigJson = legacyDraft,
+                PublishedAt = now,
+                CreatedAt = now,
+                UpdatedAt = now
+            }).ExecuteCommandAsync();
+
+            var firstRun = await PageLookupEnhancementMigrator.MigrateAsync(db);
+            firstRun.Should().Be(2);
+
+            var page = await db.Queryable<LcPage>().Where(p => p.Id == 3001).FirstAsync();
+            var cfg = JsonSerializer.Deserialize<PageConfig>(page.DraftJson, JsonOptions)!;
+            var lines = cfg.Details[0].Fields;
+            var matField = lines.First(f => f.Code == "material_id");
+            matField.Source!.DisplayColumns.Should().Contain(["code", "spec", "control_type"]);
+            matField.Source.Fill.Should().NotBeNull();
+            matField.Source.Fill!.Value.GetProperty("uom_id").GetString().Should().Be("stock_uom_id");
+
+            var locField = lines.First(f => f.Code == "location_id");
+            locField.Source!.Params.Should().NotBeNull();
+            locField.Source.Params!.Value.GetProperty("warehouse_id").GetString().Should().Be("{{warehouse_id}}");
+
+            // 二次运行严格幂等
+            var secondRun = await PageLookupEnhancementMigrator.MigrateAsync(db);
+            secondRun.Should().Be(0);
+        }
+        finally
+        {
+            TryDeleteSqliteFiles(dbPath);
+        }
     }
 
     private static SqlSugarClient CreateSqliteClient(string connectionString)

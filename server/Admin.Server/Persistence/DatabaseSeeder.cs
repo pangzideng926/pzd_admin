@@ -83,6 +83,7 @@ public static class DatabaseSeeder
             await OtherScrapSeeder.SeedAsync(db, cancellationToken);
             await TransferSeeder.SeedAsync(db, cancellationToken);
             await StocktakeSeeder.SeedAsync(db, cancellationToken);
+            await PageLookupEnhancementMigrator.MigrateAsync(db, cancellationToken);
         }
     }
 

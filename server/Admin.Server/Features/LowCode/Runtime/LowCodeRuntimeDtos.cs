@@ -202,3 +202,15 @@ public sealed class RuntimeOptionsResponse
     /// <summary>匹配总条数。</summary>
     public int Total { get; set; }
 }
+
+/// <summary>
+/// 运行时规则上下文参数按需解析请求（<c>POST /api/v1/lc/{code}/resolve-params</c>）。
+/// </summary>
+public sealed class RuntimeResolveParamsRequest
+{
+    public long? MaterialId { get; set; }
+    public long? PartnerId { get; set; }
+    public long? CategoryId { get; set; }
+    public long? WarehouseId { get; set; }
+    public List<string>? Keys { get; set; }
+}

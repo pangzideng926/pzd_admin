@@ -178,6 +178,14 @@ public sealed class LowCodeRuntimeController(
         CancellationToken ct)
         => ApiResult.Ok(await optionsService.QueryOptionsAsync(request, ct));
 
+    /// <summary>按页面配置白名单与当前表单上下文解析 <c>param.{key}</c> 多维度参数值。</summary>
+    [HttpPost("{code}/resolve-params")]
+    public async Task<ApiResult<IReadOnlyDictionary<string, object?>>> ResolveParams(
+        string code,
+        [FromBody] RuntimeResolveParamsRequest? request,
+        CancellationToken ct)
+        => ApiResult.Ok(await runtimeService.ResolveParamsAsync(code, request ?? new RuntimeResolveParamsRequest(), ct));
+
     private string? ReadIdempotencyKeyHeader()
         => Request?.Headers["Idempotency-Key"].FirstOrDefault();
 

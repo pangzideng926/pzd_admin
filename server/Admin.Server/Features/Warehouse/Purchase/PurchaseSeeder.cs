@@ -176,7 +176,11 @@ public static class PurchaseSeeder
     /// 构造全部 7 个已发布采购单据页面的 <see cref="PageConfig"/>。
     /// </summary>
     public static IReadOnlyList<PageConfig> BuildAllPageConfigs(long parentMenuId = 0)
-        => PageSpecs.Select(spec => spec.ConfigBuilder(spec, parentMenuId)).ToList();
+    {
+        var configs = PageSpecs.Select(spec => spec.ConfigBuilder(spec, parentMenuId)).ToList();
+        PageLookupEnhancementMigrator.ApplyToConfigs(configs);
+        return configs;
+    }
 
     /// <summary>
     /// 构造采购 P1～P5 及退货的 8 条单据流转规则（<see cref="TransitionRuleConfig"/>）。

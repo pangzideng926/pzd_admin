@@ -9,9 +9,12 @@ using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.LowCode.Rules;
 using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.LowCode.Transitions;
+using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.System;
+using Admin.Server.Features.System.Params;
 using Admin.Server.Features.System.Users.Entities;
 using SqlSugar;
 
@@ -101,6 +104,11 @@ public interface ILowCodeRuntimeService
         string action,
         RuntimeCustomActionRequest request,
         CancellationToken ct = default);
+
+    Task<IReadOnlyDictionary<string, object?>> ResolveParamsAsync(
+        string code,
+        RuntimeResolveParamsRequest request,
+        CancellationToken ct = default);
 }
 
 /// <summary>
@@ -116,7 +124,9 @@ public sealed class LowCodeRuntimeService(
     IFieldPermissionProvider fieldPermissionProvider,
     LowCodeCommandPipeline commandPipeline,
     ILowCodeSummaryService? summaryService = null,
-    ISystemPageSourceRegistry? systemSourceRegistry = null) : ILowCodeRuntimeService
+    ISystemPageSourceRegistry? systemSourceRegistry = null,
+    IRuleReferenceLoader? referenceLoader = null,
+    IParamResolver? paramResolver = null) : ILowCodeRuntimeService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
@@ -533,6 +543,80 @@ public sealed class LowCodeRuntimeService(
     {
         ArgumentNullException.ThrowIfNull(request);
         return commandPipeline.ExecuteBatchActionAsync(code, action, request, ct);
+    }
+
+    public async Task<IReadOnlyDictionary<string, object?>> ResolveParamsAsync(
+        string code,
+        RuntimeResolveParamsRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var (userId, tenantId) = RequireAuthenticatedContext();
+        await EnsurePermissionAsync(code, PermissionActions.Select, userId, tenantId, ct);
+
+        var (_, config) = await LoadPublishedSnapshotAsync(code, ct);
+        if (referenceLoader is null || paramResolver is null)
+            return new Dictionary<string, object?>(StringComparer.Ordinal);
+
+        var referencedKeys = referenceLoader.ExtractReferencedParamKeys(config);
+        if (referencedKeys.Count == 0)
+            return new Dictionary<string, object?>(StringComparer.Ordinal);
+
+        var effectiveCategoryId = request.CategoryId;
+        string? categoryTreePath = null;
+        if (!effectiveCategoryId.HasValue && request.MaterialId is > 0)
+        {
+            var material = await db.Queryable<MdMaterial>()
+                .Where(m => m.Id == request.MaterialId.Value && m.TenantId == tenantId && !m.IsDeleted)
+                .Select(m => new { m.CategoryId })
+                .FirstAsync(ct);
+            effectiveCategoryId = material?.CategoryId;
+        }
+
+        if (effectiveCategoryId is > 0)
+        {
+            var category = await db.Queryable<MdMaterialCategory>()
+                .Where(c => c.Id == effectiveCategoryId.Value && c.TenantId == tenantId && !c.IsDeleted)
+                .Select(c => new { c.TreePath })
+                .FirstAsync(ct);
+            categoryTreePath = category?.TreePath;
+        }
+
+        var scopeContext = new ParamResolveContext(
+            MaterialId: request.MaterialId,
+            PartnerId: request.PartnerId,
+            WarehouseId: request.WarehouseId,
+            CategoryTreePath: categoryTreePath);
+
+        var snapshot = await paramResolver.CreateSnapshotAsync(ct);
+        var rawResolved = await referenceLoader.ResolveParamValuesAsync(snapshot, config, scopeContext, ct);
+        var resolved = rawResolved.ToDictionary(
+            kv => kv.Key,
+            kv => NormalizeParamJsonValue(kv.Value),
+            StringComparer.Ordinal);
+
+        if (request.Keys is null || request.Keys.Count == 0)
+            return resolved;
+
+        var requestedSet = request.Keys
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Select(k => k.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (requestedSet.Count == 0)
+            return new Dictionary<string, object?>(StringComparer.Ordinal);
+
+        return resolved
+            .Where(kv => requestedSet.Contains(kv.Key))
+            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+    }
+
+    private static object? NormalizeParamJsonValue(object? value)
+    {
+        if (value is long l && l >= int.MinValue && l <= int.MaxValue)
+            return (int)l;
+
+        return value;
     }
 
     private async Task<Dictionary<string, object?>> LoadRecordAfterCommandAsync(string pageCode, long id)

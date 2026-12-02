@@ -69,6 +69,8 @@ using (var scope = app.Services.CreateScope())
         db,
         scope.ServiceProvider.GetRequiredService<IDocTypeRegistry>());
 
+    await Admin.Server.Features.LowCode.Config.PageLookupEnhancementMigrator.MigrateAsync(db);
+
     await scope.ServiceProvider.GetRequiredService<IParamDefinitionSynchronizer>().SyncAsync();
 }
 

@@ -139,7 +139,11 @@ public static class TransferSeeder
     }
 
     public static IReadOnlyList<PageConfig> BuildAllPageConfigs(long parentMenuId = 0)
-        => PageSpecs.Select(spec => spec.ConfigBuilder(spec, parentMenuId)).ToList();
+    {
+        var configs = PageSpecs.Select(spec => spec.ConfigBuilder(spec, parentMenuId)).ToList();
+        PageLookupEnhancementMigrator.ApplyToConfigs(configs);
+        return configs;
+    }
 
     #region 菜单、按钮与租户/角色授权
 

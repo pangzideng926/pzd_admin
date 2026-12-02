@@ -190,6 +190,9 @@ public sealed class DataSourceRef
     public string? DatasourceCode { get; set; }
     public JsonElement? Params { get; set; }
     public JsonElement? Fill { get; set; }
+    public List<string>? DisplayColumns { get; set; }
+    public string? PickerMode { get; set; }
+    public bool? RequireParams { get; set; }
 }
 
 /// <summary>

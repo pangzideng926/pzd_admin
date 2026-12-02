@@ -742,9 +742,16 @@ public sealed class LowCodeOptionsService(
             if (snakeKey is "tenant_id" or "is_deleted")
                 throw new BizException($"不允许通过外部参数覆盖系统保留字段 '{rawKey}'");
 
+            if (rawVal.ValueKind != JsonValueKind.Array)
+            {
+                var precheck = ExtractScalarString(rawVal);
+                if (IsUnresolvedTemplateValue(precheck))
+                    continue;
+            }
+
             if (snakeKey == "partner_type" || (snakeKey == "type" && hasSupplierCols && !hasTypeCol))
             {
-                var pType = ExtractScalarString(rawVal)?.Trim().ToLowerInvariant();
+                var pType = UnwrapConstPrefix(ExtractScalarString(rawVal))?.Trim().ToLowerInvariant();
                 if (string.IsNullOrEmpty(pType))
                     continue;
 
@@ -799,8 +806,8 @@ public sealed class LowCodeOptionsService(
                 var arrScalars = new List<object>();
                 foreach (var itemEl in rawVal.EnumerateArray())
                 {
-                    var scalarStr = ExtractScalarString(itemEl);
-                    if (!string.IsNullOrWhiteSpace(scalarStr))
+                    var scalarStr = UnwrapConstPrefix(ExtractScalarString(itemEl));
+                    if (!string.IsNullOrWhiteSpace(scalarStr) && !IsUnresolvedTemplateValue(scalarStr))
                     {
                         arrScalars.Add(ConvertDynamicParamScalar(matchedFieldCode, fieldsByCode, isMasterDataTable, itemEl, scalarStr));
                     }
@@ -820,8 +827,8 @@ public sealed class LowCodeOptionsService(
                 continue;
             }
 
-            var scalarText = ExtractScalarString(rawVal);
-            if (string.IsNullOrWhiteSpace(scalarText))
+            var scalarText = UnwrapConstPrefix(ExtractScalarString(rawVal));
+            if (string.IsNullOrWhiteSpace(scalarText) || IsUnresolvedTemplateValue(scalarText))
                 continue;
 
             var paramName = $"@fp_{fpIdx++}";
@@ -1058,6 +1065,25 @@ public sealed class LowCodeOptionsService(
         JsonValueKind.False => false,
         _ => null
     };
+
+    private static bool IsUnresolvedTemplateValue(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        var trimmed = value.Trim();
+        return trimmed.StartsWith("{{", StringComparison.Ordinal) && trimmed.EndsWith("}}", StringComparison.Ordinal);
+    }
+
+    private static string? UnwrapConstPrefix(string? value)
+    {
+        if (value is null)
+            return null;
+
+        return value.StartsWith("const:", StringComparison.OrdinalIgnoreCase)
+            ? value["const:".Length..]
+            : value;
+    }
 
     private static string EscapeLike(string input)
         => input.Replace("\\", "\\\\", StringComparison.Ordinal)

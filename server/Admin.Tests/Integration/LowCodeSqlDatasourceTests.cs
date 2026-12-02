@@ -427,4 +427,198 @@ public sealed class LowCodeSqlDatasourceTests
             exLogs.Should().NotBeEmpty("SQL 数据源超时或异常应写入 sys_log_ex");
         }
     }
+
+    [Fact]
+    public async Task PageOptionsFilterAndResolveParams_ShouldSupportConstTemplateAndDimensionContext()
+    {
+        using var app = new SeededSqlAppFactory();
+        var client = app.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, "default", "admin", "Admin@123");
+
+        // 创建两座仓库及各自库位，验证 md_location 按 warehouse_id 过滤 + 未解析模板忽略 + const:supplier 过滤
+        var wh1Res = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_warehouse", adminToken, new
+        {
+            code = "WH-C1",
+            name = "级联一仓",
+            type = "normal",
+            location_required = true,
+            status = 1
+        }));
+        wh1Res.StatusCode.Should().Be(HttpStatusCode.OK, await wh1Res.Content.ReadAsStringAsync());
+        var wh1Id = (await wh1Res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("id").GetString()!;
+
+        var wh2Res = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_warehouse", adminToken, new
+        {
+            code = "WH-C2",
+            name = "级联二仓",
+            type = "normal",
+            location_required = true,
+            status = 1
+        }));
+        wh2Res.StatusCode.Should().Be(HttpStatusCode.OK, await wh2Res.Content.ReadAsStringAsync());
+        var wh2Id = (await wh2Res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("id").GetString()!;
+
+        await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_location", adminToken, new
+        {
+            warehouse_id = wh1Id,
+            code = "LC-101",
+            name = "一仓101位",
+            status = 1
+        }));
+        await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_location", adminToken, new
+        {
+            warehouse_id = wh2Id,
+            code = "LC-201",
+            name = "二仓201位",
+            status = 1
+        }));
+
+        await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_partner", adminToken, new
+        {
+            code = "SUP-C1",
+            name = "测试级联供应商",
+            is_supplier = true,
+            is_customer = false,
+            status = 1
+        }));
+        await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_partner", adminToken, new
+        {
+            code = "CUS-C1",
+            name = "测试级联客户",
+            is_supplier = false,
+            is_customer = true,
+            status = 1
+        }));
+
+        // 1. warehouse_id = wh1Id 仅命中一仓库位
+        var locFilteredRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/options", adminToken, new
+        {
+            source = new { type = "page", pageCode = "md_location", valueField = "id", labelField = "name" },
+            @params = new Dictionary<string, object?> { ["warehouse_id"] = wh1Id },
+            page = 1,
+            pageSize = 50
+        }));
+        locFilteredRes.StatusCode.Should().Be(HttpStatusCode.OK, await locFilteredRes.Content.ReadAsStringAsync());
+        var locFilteredItems = (await locFilteredRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items");
+        locFilteredItems.EnumerateArray().Select(x => x.GetProperty("label").GetString()).Should().Contain("一仓101位").And.NotContain("二仓201位");
+
+        // 2. source.params 残留 {{warehouse_id}} 模板时应自动忽略而不报错或查空
+        var locUnresolvedRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/options", adminToken, new
+        {
+            source = new
+            {
+                type = "page",
+                pageCode = "md_location",
+                valueField = "id",
+                labelField = "name",
+                @params = new Dictionary<string, object?> { ["warehouse_id"] = "{{warehouse_id}}" }
+            },
+            page = 1,
+            pageSize = 50
+        }));
+        locUnresolvedRes.StatusCode.Should().Be(HttpStatusCode.OK, await locUnresolvedRes.Content.ReadAsStringAsync());
+        var locAllItems = (await locUnresolvedRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items");
+        locAllItems.EnumerateArray().Select(x => x.GetProperty("label").GetString()).Should().Contain(["一仓101位", "二仓201位"]);
+
+        // 3. partner_type = const:supplier 仅命中供应商
+        var supRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/options", adminToken, new
+        {
+            source = new
+            {
+                type = "page",
+                pageCode = "md_partner",
+                valueField = "id",
+                labelField = "name",
+                @params = new Dictionary<string, object?> { ["partner_type"] = "const:supplier" }
+            },
+            page = 1,
+            pageSize = 50
+        }));
+        supRes.StatusCode.Should().Be(HttpStatusCode.OK, await supRes.Content.ReadAsStringAsync());
+        var supLabels = (await supRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items")
+            .EnumerateArray().Select(x => x.GetProperty("label").GetString()).ToList();
+        supLabels.Should().Contain("测试级联供应商").And.NotContain("测试级联客户");
+
+        // 4. 发布带 param.inv.over_receipt_percent 引用的测试页，验证 POST /resolve-params 白名单与物料维度解析
+        var uomRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_uom", adminToken, new
+        {
+            code = "PCS-PRM",
+            name = "个",
+            precision = 0,
+            status = 1
+        }));
+        var uomId = (await uomRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("id").GetString()!;
+
+        var matRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_material", adminToken, new
+        {
+            code = "MAT-PRM",
+            name = "参数维度测试料",
+            source = "purchase",
+            control_type = "lot",
+            stock_uom_id = long.Parse(uomId),
+            inspect_mode = "exempt",
+            status = 1
+        }));
+        matRes.StatusCode.Should().Be(HttpStatusCode.OK, await matRes.Content.ReadAsStringAsync());
+        var matId = (await matRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("id").GetString()!;
+
+        var overrideParamRes = await client.SendAsync(Authorized(HttpMethod.Put, "/api/v1/params/inv.over_receipt_percent/values", adminToken, new
+        {
+            scopeType = "material",
+            scopeId = matId,
+            value = "15"
+        }));
+        overrideParamRes.StatusCode.Should().Be(HttpStatusCode.OK, await overrideParamRes.Content.ReadAsStringAsync());
+
+        var cfgPageRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/pages", adminToken, new
+        {
+            config = new
+            {
+                basic = new { code = "t_prm_eval", name = "参数测试页", category = "business", storage = "auto", layout = "single", audit = "none", openMode = "drawer" },
+                header = new
+                {
+                    columns = 2,
+                    fields = new object[]
+                    {
+                        new { code = "qty", label = "数量", dataType = "decimal", precision = 18, scale = 2, control = "decimal", required = false, list = new { show = true } }
+                    }
+                },
+                details = Array.Empty<object>(),
+                actions = Array.Empty<object>(),
+                rules = new object[]
+                {
+                    new
+                    {
+                        id = "r_over",
+                        type = "validate",
+                        scope = "header",
+                        level = "error",
+                        message = "超限",
+                        logic = new Dictionary<string, object>
+                        {
+                            ["<="] = new object[]
+                            {
+                                new Dictionary<string, object> { ["var"] = "head.qty" },
+                                new Dictionary<string, object> { ["var"] = "param.inv.over_receipt_percent" }
+                            }
+                        }
+                    }
+                }
+            }
+        }));
+        cfgPageRes.StatusCode.Should().Be(HttpStatusCode.OK, await cfgPageRes.Content.ReadAsStringAsync());
+        var prmPageId = (await cfgPageRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("id").GetString()!;
+        var pubPrmRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/pages/{prmPageId}/publish", adminToken, new { confirmDestructive = false }));
+        pubPrmRes.StatusCode.Should().Be(HttpStatusCode.OK, await pubPrmRes.Content.ReadAsStringAsync());
+
+        var resolveRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/t_prm_eval/resolve-params", adminToken, new
+        {
+            materialId = long.Parse(matId),
+            keys = new[] { "inv.over_receipt_percent", "sys.file.max_size_mb" }
+        }));
+        resolveRes.StatusCode.Should().Be(HttpStatusCode.OK, await resolveRes.Content.ReadAsStringAsync());
+        var resolvedData = (await resolveRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        resolvedData.GetProperty("inv.over_receipt_percent").GetInt64().Should().Be(15);
+        resolvedData.TryGetProperty("sys.file.max_size_mb", out _).Should().BeFalse("未在页面规则引用的参数不应被 resolve-params 泄露");
+    }
 }

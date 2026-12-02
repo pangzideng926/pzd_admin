@@ -161,7 +161,11 @@ public static class OtherScrapSeeder
     }
 
     public static IReadOnlyList<PageConfig> BuildAllPageConfigs(long parentMenuId = 0)
-        => PageSpecs.Select(spec => spec.ConfigBuilder(spec, parentMenuId)).ToList();
+    {
+        var configs = PageSpecs.Select(spec => spec.ConfigBuilder(spec, parentMenuId)).ToList();
+        PageLookupEnhancementMigrator.ApplyToConfigs(configs);
+        return configs;
+    }
 
     public static IReadOnlyList<TransitionRuleConfig> BuildAllTransitions()
         =>
