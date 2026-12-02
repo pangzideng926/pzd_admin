@@ -41,12 +41,16 @@ export interface LookupModalDialogProps {
 const COLUMN_LABEL_HINTS: Record<string, string> = {
   code: '编码',
   material_code: '品号编码',
+  material_name: '品名',
   sku: '编码',
   name: '名称',
   spec: '规格',
   model: '型号',
   uom_name: '单位',
   unit: '单位',
+  control_type: '管控方式',
+  controltype: '管控方式',
+  inspect_mode: '质检方式',
   category_name: '分类',
   barcode: '条码',
   warehouse_name: '仓库',
@@ -54,8 +58,43 @@ const COLUMN_LABEL_HINTS: Record<string, string> = {
   contact: '联系人',
   phone: '电话',
   price: '单价',
+  status: '状态',
   remark: '备注',
 };
+
+const ENUM_CELL_LABELS: Record<string, Record<string, string>> = {
+  control_type: {
+    unit: '单品管控',
+    lot: '批号管控',
+    item: '品号管控',
+    serial: '序列号管控',
+    none: '不管控',
+  },
+  controltype: {
+    unit: '单品管控',
+    lot: '批号管控',
+    item: '品号管控',
+    serial: '序列号管控',
+    none: '不管控',
+  },
+  inspect_mode: {
+    exempt: '免检',
+    required: '需检',
+    strict: '严控',
+  },
+};
+
+function formatLookupCellValue(colKey: string, val: unknown): string {
+  if (val === null || val === undefined || val === '') {
+    return '-';
+  }
+  const str = String(val);
+  const dict = ENUM_CELL_LABELS[colKey.trim().toLowerCase()];
+  if (dict) {
+    return dict[str.trim().toLowerCase()] ?? str;
+  }
+  return str;
+}
 
 const DEFAULT_CANDIDATE_KEYS = [
   'code',
@@ -305,7 +344,7 @@ export function LookupModalDialog({
                   </TableHead>
                 ) : null}
                 {columns.map((col) => (
-                  <TableHead key={col.key} className="text-xs whitespace-nowrap">
+                  <TableHead key={col.key} className="text-xs whitespace-nowrap normal-case">
                     {col.label}
                   </TableHead>
                 ))}
@@ -373,10 +412,7 @@ export function LookupModalDialog({
                               (col.key === (source.type === 'page' ? source.labelField : '')
                                 ? opt.label
                                 : ''));
-                        const display =
-                          cellVal === null || cellVal === undefined || cellVal === ''
-                            ? '-'
-                            : String(cellVal);
+                        const display = formatLookupCellValue(col.key, cellVal);
                         return (
                           <TableCell key={col.key} className="max-w-48 truncate">
                             {display}

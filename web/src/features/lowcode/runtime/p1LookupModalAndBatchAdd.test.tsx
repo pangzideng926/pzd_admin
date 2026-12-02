@@ -202,4 +202,74 @@ describe('P1 多列选品号弹窗与明细表批量加行', () => {
     });
     expect(onOptionRawSelected).toHaveBeenCalledTimes(3);
   });
+
+  it('将 control_type 列标题显示为「管控方式」并映射中文枚举值 (#39)', async () => {
+    const user = userEvent.setup({ delay: null, skipHover: true });
+    mocks.queryOptions.mockResolvedValue({
+      items: [
+        {
+          value: '1990011223344556601',
+          label: '磷酸铁锂电芯',
+          raw: {
+            id: '1990011223344556601',
+            code: 'MAT-001',
+            name: '磷酸铁锂电芯',
+            control_type: 'lot',
+          },
+        },
+        {
+          value: '1990011223344556602',
+          label: '伺服电机',
+          raw: {
+            id: '1990011223344556602',
+            code: 'MAT-002',
+            name: '伺服电机',
+            control_type: 'unit',
+          },
+        },
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 10,
+    });
+
+    const detail: DetailTable = {
+      code: 'lines',
+      title: '明细',
+      kind: 'edit',
+      minRows: 0,
+      fields: [
+        {
+          code: 'material_id',
+          label: '品号',
+          dataType: 'string',
+          control: 'lookup',
+          source: {
+            type: 'page',
+            pageCode: 'md_material',
+            valueField: 'id',
+            labelField: 'name',
+            displayColumns: ['code', 'name', 'control_type'],
+            pickerMode: 'modal',
+          },
+        },
+      ],
+    };
+
+    renderWithQuery(
+      <DetailTableEditor
+        detail={detail}
+        rows={[{ material_id: null }]}
+        onChange={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: '打开品号选择弹窗' }));
+    const modal = await screen.findByRole('dialog');
+
+    expect(within(modal).getByText('管控方式')).toHaveClass('normal-case');
+    expect(within(modal).queryByText('control_type')).not.toBeInTheDocument();
+    expect(within(modal).getByText('批号管控')).toBeInTheDocument();
+    expect(within(modal).getByText('单品管控')).toBeInTheDocument();
+  });
 });
