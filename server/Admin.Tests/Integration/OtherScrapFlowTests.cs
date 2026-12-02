@@ -744,19 +744,8 @@ public sealed class OtherScrapFlowTests
         cRes.StatusCode.Should().Be(HttpStatusCode.OK, await cRes.Content.ReadAsStringAsync());
         var aRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{OtherScrapDocTypes.OthOut}/status", token, new { ids = new[] { othOutId }, to = 2 }));
         aRes.StatusCode.Should().Be(HttpStatusCode.OK, await aRes.Content.ReadAsStringAsync());
-        aRes.Headers.TryGetValues("X-Document-Warnings", out var warnValues).Should().BeTrue("审核阶段应提示可用库存警告");
-        var decodedWarnings = warnValues!
-            .SelectMany(v => JsonSerializer.Deserialize<string[]>(v, JsonOptions) ?? [])
-            .ToList();
-        decodedWarnings.Should().Contain(w => w.Contains("当前可用 25"));
 
-        var (balAfterAudit, _, _) = await GetBalanceAsync(client, token, fx.MaterialId, fx.MainWarehouseId, fx.MainLocationId);
-        balAfterAudit.Should().Be(25m, "其他出库单审核仅提示不扣库存");
-
-        // 4. 执行出库 -> 库存减为 15，申请单自动关闭
-        var execRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{OtherScrapDocTypes.OthOut}/{othOutId}/actions/execute", token, new { }));
-        execRes.StatusCode.Should().Be(HttpStatusCode.OK, await execRes.Content.ReadAsStringAsync());
-
+        // 4. 审核即过账 -> 库存减为 15，申请单自动关闭
         var (balAfterExec, _, _) = await GetBalanceAsync(client, token, fx.MaterialId, fx.MainWarehouseId, fx.MainLocationId);
         balAfterExec.Should().Be(15m);
 
@@ -764,8 +753,8 @@ public sealed class OtherScrapFlowTests
         applyClosed.GetProperty("lines")[0].GetProperty("executed_qty").GetDecimal().Should().Be(10m);
         applyClosed.GetProperty("docStatus").GetInt32().Should().Be(3);
 
-        // 5. 反执行 -> 库存恢复为 25，申请单重开为 Audited (2) 且 executed_qty=0
-        var unexecRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{OtherScrapDocTypes.OthOut}/{othOutId}/actions/unexecute", token, new { reason = "领料撤回" }));
+        // 5. 反审冲销 -> 库存恢复为 25，申请单重开为 Audited (2) 且 executed_qty=0
+        var unexecRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{OtherScrapDocTypes.OthOut}/status", token, new { ids = new[] { othOutId }, to = 1, reason = "领料撤回" }));
         unexecRes.StatusCode.Should().Be(HttpStatusCode.OK, await unexecRes.Content.ReadAsStringAsync());
 
         var (balAfterUnexec, _, _) = await GetBalanceAsync(client, token, fx.MaterialId, fx.MainWarehouseId, fx.MainLocationId);
@@ -999,16 +988,8 @@ public sealed class OtherScrapFlowTests
         lkAfterDel.Should().Be(5m);
         avAfterDel.Should().Be(15m);
 
-        // 5. 确认并审核第一张报废单 -> 审批只流转状态不动库存
+        // 5. 确认并审核第一张报废单 -> 审核即触发 scrap_out 在锁下核销：OnHand=15, Locked=0, Available=15，流水=scrap_outbound
         await ConfirmAndAuditAsync(client, token, OtherScrapDocTypes.Scrap, scrapId);
-        var (ohAfterAudit, lkAfterAudit, avAfterAudit) = await GetBalanceAsync(client, token, fx.MaterialId, fx.MainWarehouseId, fx.MainLocationId);
-        ohAfterAudit.Should().Be(20m);
-        lkAfterAudit.Should().Be(5m);
-        avAfterAudit.Should().Be(15m);
-
-        // 6. 执行 scrap_out -> 在锁下核销：OnHand=15, Locked=0, Available=15，流水=scrap_outbound
-        var execRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{OtherScrapDocTypes.Scrap}/{scrapId}/actions/execute", token, new { }));
-        execRes.StatusCode.Should().Be(HttpStatusCode.OK, await execRes.Content.ReadAsStringAsync());
 
         var (ohAfterExec, lkAfterExec, avAfterExec) = await GetBalanceAsync(client, token, fx.MaterialId, fx.MainWarehouseId, fx.MainLocationId);
         ohAfterExec.Should().Be(15m);
@@ -1026,8 +1007,8 @@ public sealed class OtherScrapFlowTests
         ledgers.Should().Contain(x => x.GetProperty("changeType").GetString() == InventoryChangeTypes.ScrapOutbound
                                     && x.GetProperty("qty").GetDecimal() == 5m);
 
-        // 7. 反执行 -> 恢复 OnHand=20, Locked=5, Available=15
-        var unexecRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{OtherScrapDocTypes.Scrap}/{scrapId}/actions/unexecute", token, new { reason = "撤回核销" }));
+        // 6. 反审冲销 -> 恢复 OnHand=20, Locked=5, Available=15
+        var unexecRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{OtherScrapDocTypes.Scrap}/status", token, new { ids = new[] { scrapId }, to = 1, reason = "撤回核销" }));
         unexecRes.StatusCode.Should().Be(HttpStatusCode.OK, await unexecRes.Content.ReadAsStringAsync());
 
         var (ohAfterUnexec, lkAfterUnexec, avAfterUnexec) = await GetBalanceAsync(client, token, fx.MaterialId, fx.MainWarehouseId, fx.MainLocationId);
@@ -1091,16 +1072,8 @@ public sealed class OtherScrapFlowTests
         mainLk0.Should().Be(6m);
         mainAv0.Should().Be(9m);
 
-        // 2. 确认并审核 -> 库存不变
+        // 2. 确认并审核 -> 审核即触发报废转废仓：解锁主仓并原子移入报废仓
         await ConfirmAndAuditAsync(client, token, OtherScrapDocTypes.Scrap, scrapId);
-        var (mainOh1, mainLk1, mainAv1) = await GetBalanceAsync(client, token, fx.MaterialId, fx.MainWarehouseId, fx.MainLocationId);
-        mainOh1.Should().Be(15m);
-        mainLk1.Should().Be(6m);
-        mainAv1.Should().Be(9m);
-
-        // 3. 执行报废转废仓 -> 解锁主仓并原子移入报废仓
-        var execRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{OtherScrapDocTypes.Scrap}/{scrapId}/actions/execute", token, new { }));
-        execRes.StatusCode.Should().Be(HttpStatusCode.OK, await execRes.Content.ReadAsStringAsync());
 
         var (mainOh2, mainLk2, mainAv2) = await GetBalanceAsync(client, token, fx.MaterialId, fx.MainWarehouseId, fx.MainLocationId);
         mainOh2.Should().Be(9m);
@@ -1120,8 +1093,8 @@ public sealed class OtherScrapFlowTests
                                     && ReadLong(x.GetProperty("warehouseId")) == fx.ScrapWarehouseId
                                     && x.GetProperty("qty").GetDecimal() == 6m);
 
-        // 4. 反执行 -> 废仓回退 0，主仓恢复 15 在库且自动恢复 6 锁定
-        var unexecRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{OtherScrapDocTypes.Scrap}/{scrapId}/actions/unexecute", token, new { reason = "撤回转废仓" }));
+        // 3. 反审冲销 -> 废仓回退 0，主仓恢复 15 在库且自动恢复 6 锁定
+        var unexecRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{OtherScrapDocTypes.Scrap}/status", token, new { ids = new[] { scrapId }, to = 1, reason = "撤回转废仓" }));
         unexecRes.StatusCode.Should().Be(HttpStatusCode.OK, await unexecRes.Content.ReadAsStringAsync());
 
         var (mainOh3, mainLk3, mainAv3) = await GetBalanceAsync(client, token, fx.MaterialId, fx.MainWarehouseId, fx.MainLocationId);
@@ -1177,7 +1150,14 @@ public sealed class OtherScrapFlowTests
         othOutMetaRes.StatusCode.Should().Be(HttpStatusCode.OK);
         var othOutActions = (await othOutMetaRes.Content.ReadFromJsonAsync<JsonElement>())
             .GetProperty("data").GetProperty("config").GetProperty("actions").EnumerateArray().ToList();
-        var execAction = othOutActions.First(a => a.GetProperty("code").GetString() == "execute");
+        othOutActions.Should().NotContain(a => a.GetProperty("code").GetString() == "execute", "其他出库单审核即过账，不应暴露冗余的执行动作");
+        othOutActions.Should().NotContain(a => a.GetProperty("code").GetString() == "unexecute", "其他出库单应走反审冲销而非反执行");
+
+        var transferMetaRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/lc/inv_transfer/meta", token));
+        transferMetaRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var transferActions = (await transferMetaRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("config").GetProperty("actions").EnumerateArray().ToList();
+        var execAction = transferActions.First(a => a.GetProperty("code").GetString() == "execute");
         execAction.TryGetProperty("enabledWhen", out var enabledWhenEl).Should().BeTrue("需独立执行单据的执行按钮应配置 enabledWhen 门控");
         enabledWhenEl.ValueKind.Should().Be(JsonValueKind.Object);
     }

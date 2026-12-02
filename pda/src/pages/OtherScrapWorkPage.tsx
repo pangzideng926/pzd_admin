@@ -173,7 +173,7 @@ export default function OtherScrapWorkPage() {
         const res = await pdaApi.executeDocumentAction(
           'inv_scrap',
           activeDoc.id,
-          'Execute',
+          'Audit',
           {
             expectedVersion: activeDoc.version,
             reason: reason || undefined,
@@ -183,7 +183,7 @@ export default function OtherScrapWorkPage() {
         );
         await refreshActiveSelection(activeDoc, applyDocType);
         return res;
-      }, `报废执行 (${activeDoc.docNo})`);
+      }, `审核报废 (${activeDoc.docNo})`);
       return;
     }
 

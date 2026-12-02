@@ -186,7 +186,7 @@ export default function SalesWorkPage() {
         const res = await pdaApi.executeDocumentAction(
           'sal_delivery',
           activeDoc.id,
-          'Execute',
+          'Audit',
           {
             expectedVersion: activeDoc.version,
             allowFifoOverride,
@@ -207,7 +207,7 @@ export default function SalesWorkPage() {
         setScannedEntries([]);
         await refreshActiveSelection(activeDoc, todoDocType);
         return res;
-      }, `发货单出库 (${activeDoc.docNo})`);
+      }, `发货单审核出库 (${activeDoc.docNo})`);
       return;
     }
 

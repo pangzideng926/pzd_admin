@@ -619,13 +619,7 @@ public sealed class TransferMoveFlowTests
 
         await ConfirmAndAuditAsync(client, token, TransferDocTypes.Move, moveId);
 
-        var execRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{TransferDocTypes.Move}/{moveId}/actions/execute", token, new
-        {
-            reason = "执行同仓移库"
-        }));
-        execRes.StatusCode.Should().Be(HttpStatusCode.OK, await execRes.Content.ReadAsStringAsync());
-
-        // 验证成对记账（move_out + move_in），总库存保持 50 不变（Loc1A=30, Loc1B=20）
+        // 验证审核即成对记账（move_out + move_in），总库存保持 50 不变（Loc1A=30, Loc1B=20）
         await using var scope = app.Factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
 
@@ -644,9 +638,9 @@ public sealed class TransferMoveFlowTests
             moveLedgers.Should().Contain(l => l.ChangeType == InventoryChangeTypes.MoveOut && l.Direction == InventoryDirections.Out && l.Qty == 20m && l.LocationId == fx.Loc1AId);
             moveLedgers.Should().Contain(l => l.ChangeType == InventoryChangeTypes.MoveIn && l.Direction == InventoryDirections.In && l.Qty == 20m && l.LocationId == fx.Loc1BId);
 
-            // AutoCloseOnComplete 自动关闭移库单
+            // 审核过账后处于 Audited 且 Completed，可反审核冲销
             var hdr = await db.Queryable<WmsMoveHeader>().Where(h => h.Id == moveId).FirstAsync();
-            hdr.DocStatus.Should().Be(DocStatuses.Closed);
+            hdr.DocStatus.Should().Be(DocStatuses.Audited);
             hdr.Progress.Should().Be(DocProgresses.Completed);
         }
 
@@ -714,7 +708,7 @@ public sealed class TransferMoveFlowTests
                 }
             }
         });
-        autoMoveData.GetProperty("docStatus").GetInt32().Should().Be(DocStatuses.Closed);
+        autoMoveData.GetProperty("docStatus").GetInt32().Should().Be(DocStatuses.Audited);
         autoMoveData.GetProperty("progress").GetInt32().Should().Be(DocProgresses.Completed);
 
         (await GetBalanceOnHandAsync(db, fx.TenantId, fx.MaterialId, fx.Wh1Id, fx.Loc1AId)).Should().Be(25m);

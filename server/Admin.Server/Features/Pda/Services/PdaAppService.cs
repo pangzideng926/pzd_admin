@@ -354,11 +354,19 @@ public sealed partial class PdaAppService(
         var items = new List<PdaTodoDocDto>();
         var seenDocKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // 1. 本单据待作业列表（已审核待执行，以及收货/质检待确认提交）
+        // 1. 本单据待作业列表（两步法已审核待执行，以及审核即过账单据的草稿/已确认待审核单）
         var includeDrafts = string.Equals(def.Code, "pur_receive", StringComparison.OrdinalIgnoreCase)
                             || string.Equals(def.Code, "pur_iqc", StringComparison.OrdinalIgnoreCase)
                             || string.Equals(def.Code, "pur_receipt", StringComparison.OrdinalIgnoreCase)
-                            || string.Equals(def.Code, "pur_temp_receipt", StringComparison.OrdinalIgnoreCase);
+                            || string.Equals(def.Code, "pur_temp_receipt", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(def.Code, "pur_return", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(def.Code, "sal_delivery", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(def.Code, "sal_return", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(def.Code, "oth_in", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(def.Code, "oth_out", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(def.Code, "inv_scrap", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(def.Code, "inv_move", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(def.Code, "stk_adjust", StringComparison.OrdinalIgnoreCase);
 
         var ownDocs = await LoadOwnTodoDocumentsAsync(def, tenantId, includeDrafts, ct);
         foreach (var dto in ownDocs)
@@ -658,9 +666,10 @@ public sealed partial class PdaAppService(
             body.BizDedupKey,
             async () =>
             {
+                DocumentAggregate? currentDoc = null;
                 if (docAction is DocAction.Confirm or DocAction.Audit or DocAction.Execute)
                 {
-                    var currentDoc = await documentCommands.GetByIdAsync(def.Code, id, ct);
+                    currentDoc = await documentCommands.GetByIdAsync(def.Code, id, ct);
                     if (currentDoc is not null)
                     {
                         await bizDedupService.ValidateBeforeSubmitAsync(def.Code, currentDoc, ct);
@@ -677,6 +686,21 @@ public sealed partial class PdaAppService(
                     }
                 }
 
+                var effectiveExpectedVersion = body.ExpectedVersion;
+                if (docAction == DocAction.Audit
+                    && currentDoc is { DocStatus: DocStatuses.Draft }
+                    && currentDoc.CanTransition(def.States, DocAction.Confirm))
+                {
+                    var confirmRes = await documentCommands.ExecuteActionAsync(new DocumentActionRequest
+                    {
+                        DocType = def.Code,
+                        DocumentId = id,
+                        Action = DocAction.Confirm,
+                        ExpectedVersion = effectiveExpectedVersion
+                    }, ct);
+                    effectiveExpectedVersion = confirmRes.Document.Version;
+                }
+
                 return await documentCommands.ExecuteActionAsync(new DocumentActionRequest
                 {
                     DocType = def.Code,
@@ -684,7 +708,7 @@ public sealed partial class PdaAppService(
                     Action = docAction,
                     IdempotencyKey = null,
                     BizDedupKey = null,
-                    ExpectedVersion = body.ExpectedVersion,
+                    ExpectedVersion = effectiveExpectedVersion,
                     Opinion = body.Opinion,
                     Reason = body.Reason,
                     LineId = body.LineId,

@@ -157,6 +157,90 @@ internal static class SalesExtensionHelper
             }
         }
     }
+
+    public static async Task RecordWritebackLogsForLinksAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        long userId,
+        string targetPage,
+        long targetId,
+        string writebackPage,
+        IReadOnlyList<(long WritebackRecordId, long WritebackLineId, string FieldName, decimal OldVal, decimal NewVal)> updates,
+        DateTime now,
+        CancellationToken ct)
+    {
+        if (updates.Count == 0
+            || !db.DbMaintenance.IsAnyTable("lc_doc_link", false)
+            || !db.DbMaintenance.IsAnyTable("lc_writeback_log", false))
+        {
+            return;
+        }
+
+        var links = await db.Queryable<LcDocLink>()
+            .Where(l => l.TenantId == tenantId
+                     && !l.IsDeleted
+                     && l.IsActive
+                     && !l.IsSuperseded
+                     && l.ToPage == targetPage
+                     && l.ToId == targetId
+                     && l.FromPage == writebackPage)
+            .ToListAsync(ct);
+
+        if (links.Count == 0)
+        {
+            return;
+        }
+
+        var linkBySrcLine = links
+            .Where(l => l.FromLineId is > 0)
+            .GroupBy(l => l.FromLineId!.Value)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        var logs = new List<LcWritebackLog>(updates.Count);
+        foreach (var (wbRecId, wbLineId, fieldName, oldVal, newVal) in updates)
+        {
+            var delta = newVal - oldVal;
+            if (delta == 0m || !linkBySrcLine.TryGetValue(wbLineId, out var link))
+            {
+                continue;
+            }
+
+            logs.Add(new LcWritebackLog
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenantId,
+                CreatedBy = userId,
+                UpdatedBy = userId,
+                CreatedAt = now,
+                UpdatedAt = now,
+                IsDeleted = false,
+                UniqueKey = $"ext:{targetPage}:{targetId}:{link.ToLineId ?? 0}:{link.RuleCode}:{writebackPage}:{wbLineId}:{fieldName}:{Guid.NewGuid():N}",
+                RuleCode = link.RuleCode ?? string.Empty,
+                TargetPage = targetPage,
+                TargetId = targetId,
+                TargetLineId = link.ToLineId,
+                WritebackPage = writebackPage,
+                WritebackDetail = "lines",
+                WritebackRecordId = wbRecId,
+                WritebackLineId = wbLineId,
+                WritebackField = fieldName,
+                Op = "add",
+                DeltaQty = Math.Abs(delta),
+                OldValue = oldVal,
+                NewValue = newVal,
+                IsReversal = delta < 0m,
+                ReversalOfId = null,
+                TriggeredOn = "domain_ext",
+                CommandId = Guid.NewGuid().ToString("N")[..16],
+                At = now
+            });
+        }
+
+        if (logs.Count > 0)
+        {
+            await db.Insertable(logs).ExecuteCommandAsync(ct);
+        }
+    }
 }
 
 /// <summary>
@@ -175,12 +259,12 @@ public sealed class SalesDeliveryWritebackExtension(
 
     public async Task BeforeActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
     {
-        if (context.Action is not (DocAction.Execute or DocAction.Unexecute or DocAction.RevokeLine))
+        if (context.Action is not (DocAction.Audit or DocAction.Unaudit or DocAction.RevokeLine))
         {
             return;
         }
 
-        if (context.Action is DocAction.Unexecute or DocAction.RevokeLine)
+        if (context.Action is DocAction.Unaudit or DocAction.RevokeLine)
         {
             var targetLineIds = context.Action == DocAction.RevokeLine && context.LineId is > 0
                 ? new List<long> { context.LineId.Value }
@@ -201,7 +285,7 @@ public sealed class SalesDeliveryWritebackExtension(
 
                 if (hasReturnedInLines || hasReturnDoc)
                 {
-                    throw new BizException("销售发货单已有后续退货记录，禁止反执行或撤销", 422, 422);
+                    throw new BizException("销售发货单已有后续退货记录，禁止反审核或撤销", 422, 422);
                 }
             }
         }
@@ -218,7 +302,7 @@ public sealed class SalesDeliveryWritebackExtension(
             return;
         }
 
-        if (context.Action is not (DocAction.Execute or DocAction.Unexecute or DocAction.RevokeLine))
+        if (context.Action is not (DocAction.Audit or DocAction.Unaudit or DocAction.RevokeLine))
         {
             return;
         }
@@ -230,7 +314,7 @@ public sealed class SalesDeliveryWritebackExtension(
         var db = context.Db;
         var doc = context.Document;
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var isReverse = context.Action is DocAction.Unexecute or DocAction.RevokeLine;
+        var isReverse = context.Action is DocAction.Unaudit or DocAction.RevokeLine;
 
         var orderDeltas = new Dictionary<long, decimal>();
         var touchedDeliveryLineIds = new List<long>();
@@ -280,8 +364,10 @@ public sealed class SalesDeliveryWritebackExtension(
             .ToListAsync(ct);
 
         var touchedHeaderIds = new HashSet<long>();
+        var wbUpdates = new List<(long, long, string, decimal, decimal)>(orderLines.Count);
         foreach (var ol in orderLines)
         {
+            var oldVal = ol.ExecutedQty;
             ol.ExecutedQty = Math.Max(0m, ol.ExecutedQty + orderDeltas[ol.Id]);
             ol.Progress = SalesExtensionHelper.ComputeLineProgress(ol.Qty, ol.ExecutedQty);
             ol.UpdatedBy = context.UserId;
@@ -289,8 +375,12 @@ public sealed class SalesDeliveryWritebackExtension(
             await db.Updateable(ol)
                 .UpdateColumns(x => new { x.ExecutedQty, x.Progress, x.UpdatedBy, x.UpdatedAt })
                 .ExecuteCommandAsync(ct);
+            wbUpdates.Add((ol.HeaderId, ol.Id, "executed_qty", oldVal, ol.ExecutedQty));
             touchedHeaderIds.Add(ol.HeaderId);
         }
+
+        await SalesExtensionHelper.RecordWritebackLogsForLinksAsync(
+            db, context.TenantId, context.UserId, doc.DocType, doc.Id, SalesDocTypes.Order, wbUpdates, now, ct);
 
         if (touchedHeaderIds.Count == 0)
         {
@@ -373,7 +463,7 @@ public sealed class SalesReturnPostingExtension(
 
     public async Task BeforeActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
     {
-        if (context.Action is not (DocAction.Execute or DocAction.Unexecute or DocAction.RevokeLine))
+        if (context.Action is not (DocAction.Audit or DocAction.Unaudit or DocAction.RevokeLine))
         {
             return;
         }
@@ -381,7 +471,7 @@ public sealed class SalesReturnPostingExtension(
         var doc = context.Document;
         context.Items[BeforeQtyKey] = doc.Lines.ToDictionary(l => l.Id, l => l.ExecutedQty);
 
-        if (context.Action != DocAction.Execute)
+        if (context.Action != DocAction.Audit)
         {
             return;
         }
@@ -541,12 +631,12 @@ public sealed class SalesReturnPostingExtension(
 
         var batchResult = await postingKernel.PostAsync(new PostingBatchRequest
         {
-            IdempotencyKey = $"doc:{SalesDocTypes.Return}:{doc.Id}:execute:{doc.Version}:{Guid.NewGuid():N}",
+            IdempotencyKey = $"doc:{SalesDocTypes.Return}:{doc.Id}:audit:{doc.Version}:{Guid.NewGuid():N}",
             SourcePage = SalesDocTypes.Return,
             SourceId = doc.Id,
             SourceLineId = context.LineId,
             SourceNo = doc.DocNo,
-            Action = "execute",
+            Action = "audit",
             Remark = context.Opinion ?? context.Reason ?? doc.Remark,
             Commands = commands
         }, ct);
@@ -590,7 +680,7 @@ public sealed class SalesReturnPostingExtension(
             return;
         }
 
-        if (context.Action is not (DocAction.Execute or DocAction.Unexecute or DocAction.RevokeLine))
+        if (context.Action is not (DocAction.Audit or DocAction.Unaudit or DocAction.RevokeLine))
         {
             return;
         }
@@ -602,7 +692,7 @@ public sealed class SalesReturnPostingExtension(
         var db = context.Db;
         var doc = context.Document;
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var isReverse = context.Action is DocAction.Unexecute or DocAction.RevokeLine;
+        var isReverse = context.Action is DocAction.Unaudit or DocAction.RevokeLine;
 
         var deliveryDeltas = new Dictionary<long, decimal>();
         var touchedReturnLineIds = new List<long>();
@@ -656,15 +746,18 @@ public sealed class SalesReturnPostingExtension(
             .ToListAsync(ct);
 
         var orderDeltas = new Dictionary<long, decimal>();
+        var dlUpdates = new List<(long, long, string, decimal, decimal)>(deliveryLines.Count);
         foreach (var dl in deliveryLines)
         {
             var delta = deliveryDeltas[dl.Id];
+            var oldVal = dl.ReturnedQty;
             dl.ReturnedQty = Math.Max(0m, dl.ReturnedQty + delta);
             dl.UpdatedBy = context.UserId;
             dl.UpdatedAt = now;
             await db.Updateable(dl)
                 .UpdateColumns(x => new { x.ReturnedQty, x.UpdatedBy, x.UpdatedAt })
                 .ExecuteCommandAsync(ct);
+            dlUpdates.Add((dl.HeaderId, dl.Id, "returned_qty", oldVal, dl.ReturnedQty));
 
             if (dl.SourceLineId is > 0
                 && string.Equals(dl.SourcePage?.Trim(), SalesDocTypes.Order, StringComparison.OrdinalIgnoreCase))
@@ -672,6 +765,9 @@ public sealed class SalesReturnPostingExtension(
                 orderDeltas[dl.SourceLineId.Value] = orderDeltas.GetValueOrDefault(dl.SourceLineId.Value) + delta;
             }
         }
+
+        await SalesExtensionHelper.RecordWritebackLogsForLinksAsync(
+            db, context.TenantId, context.UserId, doc.DocType, doc.Id, SalesDocTypes.Delivery, dlUpdates, now, ct);
 
         if (orderDeltas.Count > 0)
         {

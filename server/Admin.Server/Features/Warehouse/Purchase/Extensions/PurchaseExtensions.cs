@@ -1910,7 +1910,7 @@ public sealed class ReturnWritebackExtension(
 
     public Task BeforeActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
     {
-        if (context.Action is DocAction.Execute or DocAction.Unexecute or DocAction.RevokeLine)
+        if (context.Action is DocAction.Audit or DocAction.Unaudit or DocAction.RevokeLine)
         {
             context.Items[BeforeQtyKey] = context.Document.Lines.ToDictionary(l => l.Id, l => l.ExecutedQty);
         }
@@ -1919,7 +1919,7 @@ public sealed class ReturnWritebackExtension(
 
     public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
     {
-        if (context.Action is not (DocAction.Execute or DocAction.Unexecute or DocAction.RevokeLine))
+        if (context.Action is not (DocAction.Audit or DocAction.Unaudit or DocAction.RevokeLine))
         {
             return;
         }

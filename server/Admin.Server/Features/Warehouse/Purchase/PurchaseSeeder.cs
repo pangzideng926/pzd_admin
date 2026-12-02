@@ -1094,7 +1094,7 @@ public static class PurchaseSeeder
                 DecimalField("amount", "金额", 18, 4)
             ]);
 
-        return BuildDocumentPageConfig(spec, parentMenuId, category: "business", headerFields, lineFields, includeExecuteActions: true);
+        return BuildDocumentPageConfig(spec, parentMenuId, category: "business", headerFields, lineFields, includeExecuteActions: false);
     }
 
     private static PageConfig BuildDocumentPageConfig(

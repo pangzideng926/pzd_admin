@@ -502,13 +502,18 @@ public sealed class StocktakeFlowTests
                 }
             }
         });
-        await ConfirmAndAuditAsync(client, token, OthOutDocType, othOutId);
+        var confirmOthRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/lc/{OthOutDocType}/status",
+            token,
+            new { ids = new[] { othOutId }, to = DocStatuses.Confirmed }));
+        confirmOthRes.StatusCode.Should().Be(HttpStatusCode.OK, await confirmOthRes.Content.ReadAsStringAsync());
 
         var blockedOthRes = await client.SendAsync(Authorized(
             HttpMethod.Post,
-            $"/api/v1/lc/{OthOutDocType}/{othOutId}/actions/execute",
+            $"/api/v1/lc/{OthOutDocType}/status",
             token,
-            new { },
+            new { ids = new[] { othOutId }, to = DocStatuses.Audited },
             idempotencyKey: $"oth-blocked-{Guid.NewGuid():N}"));
         var blockedRaw = await blockedOthRes.Content.ReadAsStringAsync();
         blockedOthRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, blockedRaw);
@@ -680,7 +685,7 @@ public sealed class StocktakeFlowTests
         var adjustDocId = ReadLong(diffAfterAudit.GetProperty("adjust_doc_id"));
 
         var adjustDoc = await GetDocAsync(client, token, StocktakeDocTypes.Adjust, adjustDocId);
-        adjustDoc.GetProperty("docStatus").GetInt32().Should().Be(DocStatuses.Audited);
+        adjustDoc.GetProperty("docStatus").GetInt32().Should().Be(DocStatuses.Confirmed);
         adjustDoc.GetProperty("progress").GetInt32().Should().Be(DocProgresses.NotStarted);
         ReadLong(adjustDoc.GetProperty("stocktake_id")).Should().Be(planId);
 
@@ -694,19 +699,18 @@ public sealed class StocktakeFlowTests
             }
         }
 
-        // 7. 冻结期内执行本盘点调整单 -> 凭 AllowedStocktakeId 豁免成功执行盘盈(3)/盘亏(6)，自动关闭盘点单并解冻
+        // 7. 冻结期内审核本盘点调整单 -> 凭 AllowedStocktakeId 豁免成功执行盘盈(3)/盘亏(6)，自动关闭盘点单并解冻
         var execAdjRes = await client.SendAsync(Authorized(
             HttpMethod.Post,
-            $"/api/v1/lc/{StocktakeDocTypes.Adjust}/{adjustDocId}/actions/execute",
+            $"/api/v1/lc/{StocktakeDocTypes.Adjust}/status",
             token,
-            new { },
+            new { ids = new[] { adjustDocId }, to = DocStatuses.Audited },
             idempotencyKey: $"adj-exec-{Guid.NewGuid():N}"));
         var execAdjRaw = await execAdjRes.Content.ReadAsStringAsync();
         execAdjRes.StatusCode.Should().Be(HttpStatusCode.OK, execAdjRaw);
-        var execAdjData = JsonSerializer.Deserialize<JsonElement>(execAdjRaw, JsonOptions).GetProperty("data");
-        ReadLong(execAdjData.GetProperty("postingId")).Should().BeGreaterThan(0);
 
         var adjustAfterExec = await GetDocAsync(client, token, StocktakeDocTypes.Adjust, adjustDocId);
+        adjustAfterExec.GetProperty("docStatus").GetInt32().Should().Be(DocStatuses.Audited);
         adjustAfterExec.GetProperty("progress").GetInt32().Should().Be(DocProgresses.Completed);
 
         var planAfterAdjust = await GetDocAsync(client, token, StocktakeDocTypes.Plan, planId);
@@ -741,12 +745,12 @@ public sealed class StocktakeFlowTests
             }
         }
 
-        // 8. 解冻后普通单据 oth_out 恢复过账成功
+        // 8. 解冻后普通单据 oth_out 审核过账恢复成功
         var resumedOthRes = await client.SendAsync(Authorized(
             HttpMethod.Post,
-            $"/api/v1/lc/{OthOutDocType}/{othOutId}/actions/execute",
+            $"/api/v1/lc/{OthOutDocType}/status",
             token,
-            new { },
+            new { ids = new[] { othOutId }, to = DocStatuses.Audited },
             idempotencyKey: $"oth-resumed-{Guid.NewGuid():N}"));
         resumedOthRes.StatusCode.Should().Be(HttpStatusCode.OK, await resumedOthRes.Content.ReadAsStringAsync());
 
@@ -804,15 +808,7 @@ public sealed class StocktakeFlowTests
         });
         await ConfirmAndAuditAsync(client, token, OthOutDocType, othOutLoc2Id);
 
-        var okLoc2Res = await client.SendAsync(Authorized(
-            HttpMethod.Post,
-            $"/api/v1/lc/{OthOutDocType}/{othOutLoc2Id}/actions/execute",
-            token,
-            new { },
-            idempotencyKey: $"oth-loc2-ok-{Guid.NewGuid():N}"));
-        okLoc2Res.StatusCode.Should().Be(HttpStatusCode.OK, await okLoc2Res.Content.ReadAsStringAsync());
-
-        // 而被冻结的 Location1 普通出库必须被 422 拦截
+        // 而被冻结的 Location1 普通出库必须在审核过账时被 422 拦截
         var (othOutLoc1Id, _) = await CreateDocAsync(client, token, OthOutDocType, new
         {
             warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
@@ -828,13 +824,18 @@ public sealed class StocktakeFlowTests
                 }
             }
         });
-        await ConfirmAndAuditAsync(client, token, OthOutDocType, othOutLoc1Id);
+        var confirmLoc1Res = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/lc/{OthOutDocType}/status",
+            token,
+            new { ids = new[] { othOutLoc1Id }, to = DocStatuses.Confirmed }));
+        confirmLoc1Res.StatusCode.Should().Be(HttpStatusCode.OK, await confirmLoc1Res.Content.ReadAsStringAsync());
 
         var blockedLoc1Res = await client.SendAsync(Authorized(
             HttpMethod.Post,
-            $"/api/v1/lc/{OthOutDocType}/{othOutLoc1Id}/actions/execute",
+            $"/api/v1/lc/{OthOutDocType}/status",
             token,
-            new { },
+            new { ids = new[] { othOutLoc1Id }, to = DocStatuses.Audited },
             idempotencyKey: $"oth-loc1-blocked-{Guid.NewGuid():N}"));
         var blockedLoc1Raw = await blockedLoc1Res.Content.ReadAsStringAsync();
         blockedLoc1Res.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, blockedLoc1Raw);
@@ -878,12 +879,12 @@ public sealed class StocktakeFlowTests
         planClosed.GetProperty("is_frozen").GetBoolean().Should().BeFalse();
         planClosed.GetProperty("diff_doc_id").ValueKind.Should().Be(JsonValueKind.Null);
 
-        // 解冻后 Location1 普通出库恢复过账
+        // 解冻后 Location1 普通出库审核过账恢复成功
         var resumedLoc1Res = await client.SendAsync(Authorized(
             HttpMethod.Post,
-            $"/api/v1/lc/{OthOutDocType}/{othOutLoc1Id}/actions/execute",
+            $"/api/v1/lc/{OthOutDocType}/status",
             token,
-            new { },
+            new { ids = new[] { othOutLoc1Id }, to = DocStatuses.Audited },
             idempotencyKey: $"oth-loc1-ok-{Guid.NewGuid():N}"));
         resumedLoc1Res.StatusCode.Should().Be(HttpStatusCode.OK, await resumedLoc1Res.Content.ReadAsStringAsync());
 
@@ -917,24 +918,14 @@ public sealed class StocktakeFlowTests
         });
         await ConfirmAndAuditAsync(client, token, StocktakeDocTypes.Adjust, adj2Id);
 
-        var execAdj2 = await client.SendAsync(Authorized(
-            HttpMethod.Post,
-            $"/api/v1/lc/{StocktakeDocTypes.Adjust}/{adj2Id}/actions/execute",
-            token,
-            new { },
-            idempotencyKey: $"adj2-exec-{Guid.NewGuid():N}"));
-        execAdj2.StatusCode.Should().Be(HttpStatusCode.OK, await execAdj2.Content.ReadAsStringAsync());
-
         var unexecAdj2 = await client.SendAsync(Authorized(
             HttpMethod.Post,
-            $"/api/v1/lc/{StocktakeDocTypes.Adjust}/{adj2Id}/actions/unexecute",
+            $"/api/v1/lc/{StocktakeDocTypes.Adjust}/status",
             token,
-            new { },
-            idempotencyKey: $"adj2-unexec-{Guid.NewGuid():N}"));
+            new { ids = new[] { adj2Id }, to = DocStatuses.Confirmed },
+            idempotencyKey: $"adj2-unaudit-{Guid.NewGuid():N}"));
         var unexecAdj2Raw = await unexecAdj2.Content.ReadAsStringAsync();
         unexecAdj2.StatusCode.Should().Be(HttpStatusCode.OK, unexecAdj2Raw);
-        var unexecAdj2Data = JsonSerializer.Deserialize<JsonElement>(unexecAdj2Raw, JsonOptions).GetProperty("data");
-        ReadLong(unexecAdj2Data.GetProperty("reversedPostingId")).Should().BeGreaterThan(0);
 
         var adj2AfterUnexec = await GetDocAsync(client, token, StocktakeDocTypes.Adjust, adj2Id);
         adj2AfterUnexec.GetProperty("progress").GetInt32().Should().Be(DocProgresses.NotStarted);

@@ -183,6 +183,14 @@ public sealed class OtherScrapDocTypeProvider : IDocTypeDefinitionProvider
                 new DocFieldSpec("auto_closed", "自动关闭", "bool", Control: "switch", Editable: false)
             ]);
 
+    private static StateMachineSpec CreateUnifiedPostingStates()
+    {
+        var transitions = new Dictionary<DocAction, StateTransitionRule>(StateMachineSpec.CreateDefault(DocAuditMode.ConfirmAudit).Transitions);
+        transitions.Remove(DocAction.Execute);
+        transitions.Remove(DocAction.Unexecute);
+        return new StateMachineSpec(transitions);
+    }
+
     private static DocTypeDefinition BuildOthOutDefinition()
         => new(
             Code: OtherScrapDocTypes.OthOut,
@@ -196,7 +204,7 @@ public sealed class OtherScrapDocTypeProvider : IDocTypeDefinitionProvider
                 typeof(WmsOthOutHeader),
                 typeof(WmsOthOutLine),
                 typeof(WmsOthOutBarcode)),
-            States: StateMachineSpec.CreateDefault(DocAuditMode.ConfirmAudit),
+            States: CreateUnifiedPostingStates(),
             Slots:
             [
                 new QtySlotSpec("qty", "qty", "出库数量", IsTotalTarget: true),
@@ -204,14 +212,12 @@ public sealed class OtherScrapDocTypeProvider : IDocTypeDefinitionProvider
             ],
             Execution: new Dictionary<DocAction, ExecutionSpec>
             {
-                [DocAction.Audit] = new(PostingMode: DocPostingMode.None),
-                [DocAction.Execute] = new(
+                [DocAction.Audit] = new(
                     PostingMode: DocPostingMode.StockOutbound,
                     ChangeType: InventoryChangeTypes.OtherOutbound,
                     BarcodeAction: BarcodePostingActions.Issue,
                     SupportsAutoAudit: true),
                 [DocAction.Unaudit] = new(ReverseOnAction: true),
-                [DocAction.Unexecute] = new(ReverseOnAction: true),
                 [DocAction.RevokeLine] = new(ReverseOnAction: true)
             },
             Gates:
@@ -229,15 +235,8 @@ public sealed class OtherScrapDocTypeProvider : IDocTypeDefinitionProvider
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.LocationBelongsToWarehouse),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.UomPrecision),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.BarcodeMatchesLine),
-                new GateBinding(DocGateStage.Audit, DocumentGateCodes.StockAvailableWarnOnAudit),
                 new GateBinding(DocGateStage.Audit, OtherScrapGateCodes.OthApplyLimit),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.NoSourcePermission),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.MaterialEnabled),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LotRequired),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LocationBelongsToWarehouse),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.UomPrecision),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.BarcodeMatchesLine),
-                new GateBinding(DocGateStage.Execute, OtherScrapGateCodes.OthApplyLimit),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.MaterialEnabled),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.LotRequired),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.BarcodeMatchesLine)
@@ -267,7 +266,7 @@ public sealed class OtherScrapDocTypeProvider : IDocTypeDefinitionProvider
                 typeof(WmsScrapHeader),
                 typeof(WmsScrapLine),
                 typeof(WmsScrapBarcode)),
-            States: StateMachineSpec.CreateDefault(DocAuditMode.ConfirmAudit),
+            States: CreateUnifiedPostingStates(),
             Slots:
             [
                 new QtySlotSpec("qty", "qty", "报废数量", IsTotalTarget: true),
@@ -275,9 +274,7 @@ public sealed class OtherScrapDocTypeProvider : IDocTypeDefinitionProvider
             ],
             Execution: new Dictionary<DocAction, ExecutionSpec>
             {
-                [DocAction.Audit] = new(PostingMode: DocPostingMode.None),
-                [DocAction.Execute] = new(PostingMode: DocPostingMode.None, SupportsAutoAudit: true),
-                [DocAction.Unexecute] = new(PostingMode: DocPostingMode.None),
+                [DocAction.Audit] = new(PostingMode: DocPostingMode.None, SupportsAutoAudit: true),
                 [DocAction.Unaudit] = new(PostingMode: DocPostingMode.None)
             },
             Gates:
@@ -297,12 +294,6 @@ public sealed class OtherScrapDocTypeProvider : IDocTypeDefinitionProvider
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.BarcodeMatchesLine),
                 new GateBinding(DocGateStage.Audit, OtherScrapGateCodes.ScrapValidate),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.NoSourcePermission),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.MaterialEnabled),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LotRequired),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LocationBelongsToWarehouse),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.UomPrecision),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.BarcodeMatchesLine),
-                new GateBinding(DocGateStage.Execute, OtherScrapGateCodes.ScrapValidate),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.MaterialEnabled),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.LotRequired),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.BarcodeMatchesLine)

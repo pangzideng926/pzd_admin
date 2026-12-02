@@ -244,8 +244,11 @@ public sealed class BarcodeMatchesLineGate(
             }
             else if (totalQty != expectedQty)
             {
-                // 若单张批号码且处于出库执行阶段，允许单张大于等于行数量的批号码在执行时拆零
-                var isSingleLotSplitAllowed = context.Stage == DocGateStage.Execute
+                // 若单张批号码且处于出库过账阶段（Execute 或 Audit=StockOutbound/StockMove），允许单张大于等于行数量的批号码拆零
+                var isAuditPostingStage = context.Stage == DocGateStage.Audit
+                    && context.Definition.Execution.TryGetValue(DocAction.Audit, out var auditExec)
+                    && auditExec.PostingMode != DocPostingMode.None;
+                var isSingleLotSplitAllowed = (context.Stage == DocGateStage.Execute || isAuditPostingStage)
                     && resolvedBarcodes.Count == 1
                     && string.Equals(resolvedBarcodes[0].Barcode.Kind, BarcodeKinds.Lot, StringComparison.OrdinalIgnoreCase)
                     && expectedQty < resolvedBarcodes[0].Barcode.Qty

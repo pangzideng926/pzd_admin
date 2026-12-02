@@ -684,8 +684,8 @@ public static class TransferSeeder
             parentMenuId,
             headerFields,
             lineFields,
-            executeLabel: "执行移库",
-            includeUnexecute: true);
+            executeLabel: null,
+            includeUnexecute: false);
     }
 
     private static PageConfig BuildTransferPageConfig(PageSeedSpec spec, long parentMenuId)
@@ -727,7 +727,7 @@ public static class TransferSeeder
         long parentMenuId,
         List<FieldConfig> headerFields,
         List<FieldConfig> lineFields,
-        string executeLabel,
+        string? executeLabel,
         bool includeUnexecute)
     {
         var actions = new PageActionCollection
@@ -746,8 +746,12 @@ public static class TransferSeeder
             new() { Code = "unaudit", Label = "反审核", Sort = 12, Scope = "batch", Handler = "builtin.flow.unaudit", Permission = "unaudit", Enabled = true, BlockedWhenHeld = true },
             new() { Code = "reject", Label = "驳回", Sort = 13, Scope = "detailToolbar", Handler = "builtin.flow.reject", Permission = "audit", Enabled = true, BlockedWhenHeld = true },
             new() { Code = "close", Label = "关闭", Sort = 14, Scope = "detailToolbar", Handler = "builtin.flow.close", Permission = "other", Enabled = true },
-            new() { Code = "reopen", Label = "重开", Sort = 15, Scope = "detailToolbar", Handler = "builtin.flow.reopen", Permission = "other", Enabled = true },
-            new()
+            new() { Code = "reopen", Label = "重开", Sort = 15, Scope = "detailToolbar", Handler = "builtin.flow.reopen", Permission = "other", Enabled = true }
+        };
+
+        if (!string.IsNullOrWhiteSpace(executeLabel))
+        {
+            actions.Add(new PageActionConfig
             {
                 Code = "execute",
                 Label = executeLabel,
@@ -759,8 +763,8 @@ public static class TransferSeeder
                 BlockedWhenHeld = true,
                 EnabledWhen = JsonDocument.Parse("""{"and":[{"==":[{"var":"doc_status"},2]},{"!=":[{"var":"progress"},2]}]}""").RootElement,
                 DisabledReason = "仅已审核且未全部执行的单据可执行"
-            }
-        };
+            });
+        }
 
         if (includeUnexecute)
         {

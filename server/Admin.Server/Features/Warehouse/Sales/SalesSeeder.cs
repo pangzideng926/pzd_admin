@@ -860,7 +860,7 @@ public static class SalesSeeder
                 DecimalField("amount", "金额", 18, 4)
             ]);
 
-        return BuildDocumentPageConfig(spec, parentMenuId, category: "business", headerFields, lineFields, includeExecuteActions: true);
+        return BuildDocumentPageConfig(spec, parentMenuId, category: "business", headerFields, lineFields, includeExecuteActions: false);
     }
 
     private static PageConfig BuildReturnPageConfig(PageSeedSpec spec, long parentMenuId)
@@ -891,7 +891,7 @@ public static class SalesSeeder
                 StringField("delivery_line_id", "原发货行ID", 32, readOnly: true)
             ]);
 
-        return BuildDocumentPageConfig(spec, parentMenuId, category: "business", headerFields, lineFields, includeExecuteActions: true);
+        return BuildDocumentPageConfig(spec, parentMenuId, category: "business", headerFields, lineFields, includeExecuteActions: false);
     }
 
     private static PageConfig BuildDocumentPageConfig(

@@ -7,6 +7,7 @@ using Admin.Server.Features.Documents.Entities;
 using Admin.Server.Features.Inventory.Dtos;
 using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.Inventory.Services;
+using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.Warehouse.OtherScrap.Entities;
 using Admin.Server.Features.Warehouse.OtherScrap.Gates;
 using SqlSugar;
@@ -116,6 +117,9 @@ public sealed class OthApplyWritebackExtension(
                 dbLockManager,
                 context.TenantId,
                 context.UserId,
+                doc.DocType,
+                doc.Id,
+                expectedApplyType,
                 OtherScrapTables.OthInApplyLine,
                 OtherScrapTables.OthInApplyHeader,
                 applyDeltas,
@@ -144,6 +148,9 @@ public sealed class OthApplyWritebackExtension(
                 dbLockManager,
                 context.TenantId,
                 context.UserId,
+                doc.DocType,
+                doc.Id,
+                expectedApplyType,
                 OtherScrapTables.OthOutApplyLine,
                 OtherScrapTables.OthOutApplyHeader,
                 applyDeltas,
@@ -172,6 +179,9 @@ public sealed class OthApplyWritebackExtension(
         IDbLockManager dbLockManager,
         long tenantId,
         long userId,
+        string targetDocType,
+        long targetDocId,
+        string applyDocType,
         string applyLineTable,
         string applyHeaderTable,
         Dictionary<long, decimal> applyDeltas,
@@ -190,10 +200,13 @@ public sealed class OthApplyWritebackExtension(
             .ToListAsync(ct);
 
         var touchedHeaderIds = new HashSet<long>();
+        var writebackLogsInput = new List<(long ApplyHeaderId, long ApplyLineId, decimal OldVal, decimal NewVal)>();
         foreach (var line in applyLines)
         {
             var delta = applyDeltas[line.Id];
-            line.ExecutedQty = Math.Max(0m, line.ExecutedQty + delta);
+            var oldVal = line.ExecutedQty;
+            var newVal = Math.Max(0m, oldVal + delta);
+            line.ExecutedQty = newVal;
             line.Progress = OtherScrapHelper.ComputeLineProgress(line.Qty, line.ExecutedQty);
             line.UpdatedBy = userId;
             line.UpdatedAt = now;
@@ -203,6 +216,76 @@ public sealed class OthApplyWritebackExtension(
                 .ExecuteCommandAsync(ct);
 
             touchedHeaderIds.Add(line.HeaderId);
+            if (newVal != oldVal)
+            {
+                writebackLogsInput.Add((line.HeaderId, line.Id, oldVal, newVal));
+            }
+        }
+
+        if (writebackLogsInput.Count > 0
+            && db.DbMaintenance.IsAnyTable("lc_doc_link", false)
+            && db.DbMaintenance.IsAnyTable("lc_writeback_log", false))
+        {
+            var links = await db.Queryable<LcDocLink>()
+                .Where(l => l.TenantId == tenantId
+                         && !l.IsDeleted
+                         && l.IsActive
+                         && !l.IsSuperseded
+                         && l.ToPage == targetDocType
+                         && l.ToId == targetDocId
+                         && l.FromPage == applyDocType)
+                .ToListAsync(ct);
+            if (links.Count > 0)
+            {
+                var linkBySrcLine = links
+                    .Where(l => l.FromLineId is > 0)
+                    .GroupBy(l => l.FromLineId!.Value)
+                    .ToDictionary(g => g.Key, g => g.First());
+                var logs = new List<LcWritebackLog>(writebackLogsInput.Count);
+                foreach (var (wbRecId, wbLineId, oldVal, newVal) in writebackLogsInput)
+                {
+                    var delta = newVal - oldVal;
+                    if (delta == 0m || !linkBySrcLine.TryGetValue(wbLineId, out var link))
+                    {
+                        continue;
+                    }
+
+                    logs.Add(new LcWritebackLog
+                    {
+                        Id = SnowFlakeSingle.Instance.NextId(),
+                        TenantId = tenantId,
+                        CreatedBy = userId,
+                        UpdatedBy = userId,
+                        CreatedAt = now,
+                        UpdatedAt = now,
+                        IsDeleted = false,
+                        UniqueKey = $"ext:{targetDocType}:{targetDocId}:{link.ToLineId ?? 0}:{link.RuleCode}:{applyDocType}:{wbLineId}:executed_qty:{Guid.NewGuid():N}",
+                        RuleCode = link.RuleCode ?? string.Empty,
+                        TargetPage = targetDocType,
+                        TargetId = targetDocId,
+                        TargetLineId = link.ToLineId,
+                        WritebackPage = applyDocType,
+                        WritebackDetail = "lines",
+                        WritebackRecordId = wbRecId,
+                        WritebackLineId = wbLineId,
+                        WritebackField = "executed_qty",
+                        Op = "add",
+                        DeltaQty = Math.Abs(delta),
+                        OldValue = oldVal,
+                        NewValue = newVal,
+                        IsReversal = delta < 0m,
+                        ReversalOfId = null,
+                        TriggeredOn = "domain_ext",
+                        CommandId = Guid.NewGuid().ToString("N")[..16],
+                        At = now
+                    });
+                }
+
+                if (logs.Count > 0)
+                {
+                    await db.Insertable(logs).ExecuteCommandAsync(ct);
+                }
+            }
         }
 
         if (touchedHeaderIds.Count == 0)
@@ -403,18 +486,11 @@ public sealed class ScrapLifecycleExtension(
                 await HandleBeforeDeleteAsync(context, ct);
                 break;
 
-            case DocAction.Unaudit:
-                if (context.Document.PostingId is > 0 || context.Document.Lines.Any(l => l.ExecutedQty > 0m))
-                {
-                    throw new BizException($"报废单「{context.Document.DocNo}」已执行过账，请先反执行再反审核", 422, 422);
-                }
-                break;
-
-            case DocAction.Execute:
+            case DocAction.Audit:
                 await HandleBeforeExecuteAsync(context, ct);
                 break;
 
-            case DocAction.Unexecute:
+            case DocAction.Unaudit:
                 await HandleBeforeUnexecuteAsync(context, ct);
                 break;
         }
@@ -567,11 +643,11 @@ public sealed class ScrapLifecycleExtension(
 
         var batch = await postingKernel.PostAsync(new PostingBatchRequest
         {
-            IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:execute:{Guid.NewGuid():N}",
+            IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:audit:{Guid.NewGuid():N}",
             SourcePage = doc.DocType,
             SourceId = doc.Id,
             SourceNo = doc.DocNo,
-            Action = "execute",
+            Action = "audit",
             Remark = context.Opinion ?? context.Reason ?? headerReason,
             Commands = commands
         }, ct);
@@ -593,22 +669,22 @@ public sealed class ScrapLifecycleExtension(
         var doc = context.Document;
         if (doc.PostingId is not > 0)
         {
-            throw new BizException($"报废单「{doc.DocNo}」尚未执行过账，无法反执行", 422, 422);
+            throw new BizException($"报废单「{doc.DocNo}」尚未过账，无法反审核", 422, 422);
         }
 
         var revBatch = await postingKernel.PostAsync(new PostingBatchRequest
         {
-            IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:unexecute:{Guid.NewGuid():N}",
+            IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:unaudit:{Guid.NewGuid():N}",
             SourcePage = doc.DocType,
             SourceId = doc.Id,
             SourceNo = doc.DocNo,
             Action = "reverse",
-            Remark = context.Opinion ?? context.Reason ?? $"反执行报废单 {doc.DocNo}",
+            Remark = context.Opinion ?? context.Reason ?? $"反审核报废单 {doc.DocNo}",
             Commands =
             [
                 PostingCommand.Reverse(
                     doc.PostingId.Value,
-                    context.Opinion ?? context.Reason ?? $"反执行报废单 {doc.DocNo}")
+                    context.Opinion ?? context.Reason ?? $"反审核报废单 {doc.DocNo}")
             ]
         }, ct);
 

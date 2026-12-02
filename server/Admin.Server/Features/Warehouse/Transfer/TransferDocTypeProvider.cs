@@ -20,7 +20,12 @@ public sealed class TransferDocTypeProvider : IDocTypeDefinitionProvider
     }
 
     private static DocTypeDefinition BuildMoveDefinition()
-        => new(
+    {
+        var transitions = new Dictionary<DocAction, StateTransitionRule>(StateMachineSpec.CreateDefault(DocAuditMode.ConfirmAudit).Transitions);
+        transitions.Remove(DocAction.Execute);
+        transitions.Remove(DocAction.Unexecute);
+
+        return new(
             Code: TransferDocTypes.Move,
             Name: "同仓移库单",
             Category: DocCategory.Business,
@@ -32,7 +37,7 @@ public sealed class TransferDocTypeProvider : IDocTypeDefinitionProvider
                 typeof(WmsMoveHeader),
                 typeof(WmsMoveLine),
                 typeof(WmsMoveBarcode)),
-            States: StateMachineSpec.CreateDefault(DocAuditMode.ConfirmAudit),
+            States: new StateMachineSpec(transitions),
             Slots:
             [
                 new QtySlotSpec("qty", "qty", "移库数量", IsTotalTarget: true),
@@ -40,14 +45,13 @@ public sealed class TransferDocTypeProvider : IDocTypeDefinitionProvider
             ],
             Execution: new Dictionary<DocAction, ExecutionSpec>
             {
-                [DocAction.Audit] = new(PostingMode: DocPostingMode.None),
-                [DocAction.Execute] = new(
+                [DocAction.Audit] = new(
                     PostingMode: DocPostingMode.StockMove,
                     ChangeType: InventoryChangeTypes.MoveOut,
                     BarcodeAction: BarcodePostingActions.Move,
                     SupportsAutoAudit: true,
-                    AutoCloseOnComplete: true),
-                [DocAction.Unexecute] = new(ReverseOnAction: true),
+                    AutoCloseOnComplete: false),
+                [DocAction.Unaudit] = new(ReverseOnAction: true),
                 [DocAction.RevokeLine] = new(ReverseOnAction: true)
             },
             Gates:
@@ -67,15 +71,7 @@ public sealed class TransferDocTypeProvider : IDocTypeDefinitionProvider
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.UomPrecision),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.SameWarehouseOnly),
                 new GateBinding(DocGateStage.Audit, TransferGateCodes.MoveDiffLocation),
-                new GateBinding(DocGateStage.Audit, DocumentGateCodes.StockAvailableWarnOnAudit),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.BarcodeMatchesLine),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.MaterialEnabled),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LotRequired),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LocationBelongsToWarehouse),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.UomPrecision),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.SameWarehouseOnly),
-                new GateBinding(DocGateStage.Execute, TransferGateCodes.MoveDiffLocation),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.BarcodeMatchesLine),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.MaterialEnabled),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.LotRequired),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.BarcodeMatchesLine)
@@ -91,6 +87,7 @@ public sealed class TransferDocTypeProvider : IDocTypeDefinitionProvider
                 new DocFieldSpec("move_reason", "移库原因", "string", Length: 500, Control: "textarea")
             ],
             ExtraLineFields: []);
+    }
 
     private static DocTypeDefinition BuildTransferDefinition()
         => new(

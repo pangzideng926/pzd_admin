@@ -519,9 +519,10 @@ public sealed class SalesFlowTests
         // 1. 销售订单 qty = 100
         var (orderId, orderLineId) = await CreateAndAuditOrderAsync(client, token, fx, 100m);
 
-        // 2. 发货单 D1（60）审核但未执行 -> 占用 60
+        // 2. 发货单 D1（60）确认未审核（尚未过账）-> 占用 60
         var (d1Id, _) = await ConvertOrderToDeliveryAsync(client, token, orderId, orderLineId, 60m);
-        await ConfirmAndAuditAsync(client, token, SalesDocTypes.Delivery, d1Id);
+        var confirmD1Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/status", token, new { ids = new[] { d1Id }, to = 1 }));
+        confirmD1Res.StatusCode.Should().Be(HttpStatusCode.OK, await confirmD1Res.Content.ReadAsStringAsync());
 
         // 3. 尝试再建发货单 D2（50） -> 可发 = 100 - 0 + 0 - 60 = 40 < 50 -> 422
         var overAttemptRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}", token, new
@@ -545,21 +546,21 @@ public sealed class SalesFlowTests
         }));
         overAttemptRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await overAttemptRes.Content.ReadAsStringAsync());
 
-        // 4. 建 D2（40） -> 通过
+        // 4. 建 D2（40）并审核过账（40）-> 通过，orderLine.ExecutedQty=40 且不重复扣减 LcDocLink
         var (d2Id, _) = await ConvertOrderToDeliveryAsync(client, token, orderId, orderLineId, 40m);
+        await ConfirmAndAuditAsync(client, token, SalesDocTypes.Delivery, d2Id);
 
-        // 5. 关闭未执行的 D1 -> 释放 60 占用
-        var closeRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/documents/{SalesDocTypes.Delivery}/{d1Id}/actions/close", token, new
-        {
-            opinion = "取消本次发货"
-        }));
-        closeRes.StatusCode.Should().Be(HttpStatusCode.OK, await closeRes.Content.ReadAsStringAsync());
+        // 5. 取消确认并删除未审核的 D1 -> 释放 60 占用
+        var unconfirmRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/status", token, new { ids = new[] { d1Id }, to = 0 }));
+        unconfirmRes.StatusCode.Should().Be(HttpStatusCode.OK, await unconfirmRes.Content.ReadAsStringAsync());
+        var deleteD1Res = await client.SendAsync(Authorized(HttpMethod.Delete, $"/api/v1/lc/{SalesDocTypes.Delivery}", token, new { ids = new[] { d1Id } }));
+        deleteD1Res.StatusCode.Should().Be(HttpStatusCode.OK, await deleteD1Res.Content.ReadAsStringAsync());
 
-        // 6. 可发恢复为 100 - 0 + 0 - 40 = 60 -> 建 D3（60）通过
-        var (d3Id, _) = await ConvertOrderToDeliveryAsync(client, token, orderId, orderLineId, 60m);
+        // 6. 可发恢复为 100 - 40 = 60 -> 建 D3（50）并审核过账通过（累计 90 < 100，订单保持已审核待超发验证）
+        var (d3Id, _) = await ConvertOrderToDeliveryAsync(client, token, orderId, orderLineId, 50m);
         await ConfirmAndAuditAsync(client, token, SalesDocTypes.Delivery, d3Id);
 
-        // 7. 开启 doc.allow_over_issue = true 后允许超订单数量发货
+        // 7. 开启 doc.allow_over_issue = true 后允许超订单剩余数量(10)审核出库 15
         await SetParamAsync(client, token, SalesParamKeys.AllowOverIssue, ParamScopeTypes.Material, fx.MaterialId, "true");
         var (d4Id, _) = await CreateDocAsync(client, token, SalesDocTypes.Delivery, new
         {
@@ -571,7 +572,7 @@ public sealed class SalesFlowTests
                 {
                     material_id = fx.MaterialId.ToString(CultureInfo.InvariantCulture),
                     uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
-                    qty = 10m,
+                    qty = 15m,
                     warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
                     location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture),
                     source_page = SalesDocTypes.Order,
@@ -581,8 +582,6 @@ public sealed class SalesFlowTests
             }
         });
         await ConfirmAndAuditAsync(client, token, SalesDocTypes.Delivery, d4Id);
-        var execD4Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/{d4Id}/actions/execute", token, new { }));
-        execD4Res.StatusCode.Should().Be(HttpStatusCode.OK, await execD4Res.Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -597,31 +596,21 @@ public sealed class SalesFlowTests
         // 1. 订单 100，在库仅 50
         var (orderId, orderLineId) = await CreateAndAuditOrderAsync(client, token, fx, 100m);
 
-        // 2. 两张发货单各 40（总未执行 80 <= 100，未超订单）均审核通过：审核仅提示当前可用 50，不扣库存
+        // 2. D1（40）与 D2（40）均确认待审；审核 D1 即过账扣库存为 10
         var (d1Id, _) = await ConvertOrderToDeliveryAsync(client, token, orderId, orderLineId, 40m);
-        var auditD1Res = await ConfirmAndAuditAsync(client, token, SalesDocTypes.Delivery, d1Id);
-        auditD1Res.Headers.TryGetValues(DocumentSystemPageWriter.WarningsHeaderName, out var d1WarnHeaders).Should().BeTrue();
-        var d1Warnings = JsonSerializer.Deserialize<string[]>(string.Join("", d1WarnHeaders!), JsonOptions) ?? [];
-        string.Join(";", d1Warnings).Should().Contain("当前可用 50");
-
         var (d2Id, _) = await ConvertOrderToDeliveryAsync(client, token, orderId, orderLineId, 40m);
-        await ConfirmAndAuditAsync(client, token, SalesDocTypes.Delivery, d2Id);
-
-        var balAfterAudit = await GetBalancesAsync(client, token, fx.MaterialId, fx.WarehouseId);
-        balAfterAudit.Should().ContainSingle();
-        balAfterAudit[0].GetProperty("onHand").GetDecimal().Should().Be(50m);
-        balAfterAudit[0].GetProperty("available").GetDecimal().Should().Be(50m);
-
-        // 3. 执行 D1（40）成功，库存降为 10
-        var execD1Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/{d1Id}/actions/execute", token, new { }));
-        execD1Res.StatusCode.Should().Be(HttpStatusCode.OK, await execD1Res.Content.ReadAsStringAsync());
+        await ConfirmAndAuditAsync(client, token, SalesDocTypes.Delivery, d1Id);
 
         var balAfterD1 = await GetBalancesAsync(client, token, fx.MaterialId, fx.WarehouseId);
+        balAfterD1.Should().ContainSingle();
         balAfterD1[0].GetProperty("onHand").GetDecimal().Should().Be(10m);
+        balAfterD1[0].GetProperty("available").GetDecimal().Should().Be(10m);
 
-        // 4. 争抢库存：执行 D2（40）因可用不足整单 422 失败，库存保持 10，D2 executed_qty 保持 0
-        var execD2Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/{d2Id}/actions/execute", token, new { }));
-        execD2Res.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await execD2Res.Content.ReadAsStringAsync());
+        // 3. 争抢库存：确认并审核 D2（40）因可用不足整单 422 失败，库存保持 10，D2 executed_qty 保持 0
+        var confirmD2Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/status", token, new { ids = new[] { d2Id }, to = 1 }));
+        confirmD2Res.StatusCode.Should().Be(HttpStatusCode.OK, await confirmD2Res.Content.ReadAsStringAsync());
+        var auditD2Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/status", token, new { ids = new[] { d2Id }, to = 2 }));
+        auditD2Res.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await auditD2Res.Content.ReadAsStringAsync());
 
         var balAfterD2Fail = await GetBalancesAsync(client, token, fx.MaterialId, fx.WarehouseId);
         balAfterD2Fail[0].GetProperty("onHand").GetDecimal().Should().Be(10m);
@@ -630,12 +619,11 @@ public sealed class SalesFlowTests
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
         d2Detail.GetProperty("lines")[0].GetProperty("executed_qty").GetDecimal().Should().Be(0m);
 
-        // 5. 关闭未执行的 D2 以释放占用，启用 doc.auto_audit 一步直发剩余 10
-        var closeD2 = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/documents/{SalesDocTypes.Delivery}/{d2Id}/actions/close", token, new
-        {
-            opinion = "库存不足改单"
-        }));
-        closeD2.StatusCode.Should().Be(HttpStatusCode.OK, await closeD2.Content.ReadAsStringAsync());
+        // 4. 删除未过账的 D2 释放占用，启用 doc.auto_audit 一步直发剩余 10
+        var unconfirmD2 = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/status", token, new { ids = new[] { d2Id }, to = 0 }));
+        unconfirmD2.StatusCode.Should().Be(HttpStatusCode.OK, await unconfirmD2.Content.ReadAsStringAsync());
+        var delD2 = await client.SendAsync(Authorized(HttpMethod.Delete, $"/api/v1/lc/{SalesDocTypes.Delivery}", token, new { ids = new[] { d2Id } }));
+        delD2.StatusCode.Should().Be(HttpStatusCode.OK, await delD2.Content.ReadAsStringAsync());
 
         await SetParamAsync(client, token, SalesParamKeys.DocAutoAudit, ParamScopeTypes.Warehouse, fx.WarehouseId, "true");
 
@@ -684,10 +672,7 @@ public sealed class SalesFlowTests
         var (deliveryId, _) = await ConvertOrderToDeliveryAsync(client, token, orderId, orderLineId, 50m);
         await ConfirmAndAuditAsync(client, token, SalesDocTypes.Delivery, deliveryId);
 
-        var execRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}/actions/execute", token, new { }));
-        execRes.StatusCode.Should().Be(HttpStatusCode.OK, await execRes.Content.ReadAsStringAsync());
-
-        // 订单全部完成 -> 自动关闭（docStatus=3, auto_closed=true, progress=2）
+        // 审核即出库，订单全部完成 -> 自动关闭（docStatus=3, auto_closed=true, progress=2）
         var orderAfterExec = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{SalesDocTypes.Order}/{orderId}", token)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
         orderAfterExec.GetProperty("docStatus").GetInt32().Should().Be(3);
@@ -695,8 +680,8 @@ public sealed class SalesFlowTests
         orderAfterExec.GetProperty("auto_closed").GetBoolean().Should().BeTrue();
         orderAfterExec.GetProperty("lines")[0].GetProperty("executed_qty").GetDecimal().Should().Be(50m);
 
-        // 反执行发货单 -> 库存冲回 50，订单恢复为 Audited(2) 且 auto_closed=false
-        var unexecRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}/actions/unexecute", token, new { }));
+        // 反审核发货单 -> 库存冲回 50，订单恢复为 Audited(2) 且 auto_closed=false
+        var unexecRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/status", token, new { ids = new[] { deliveryId }, to = 1 }));
         unexecRes.StatusCode.Should().Be(HttpStatusCode.OK, await unexecRes.Content.ReadAsStringAsync());
 
         var balAfterUnexec = await GetBalancesAsync(client, token, fx.MaterialId, fx.WarehouseId);
@@ -719,12 +704,10 @@ public sealed class SalesFlowTests
         using var client = app.CreateClient();
         var adminToken = await LoginAsync(client);
 
-        // 1. 建订单 100，发货 60 并执行（库存 100 -> 40）
+        // 1. 建订单 100，发货 60 并审核出库（库存 100 -> 40）
         var (orderId, orderLineId) = await CreateAndAuditOrderAsync(client, token: adminToken, fx, 100m);
         var (deliveryId, deliveryLineId) = await ConvertOrderToDeliveryAsync(client, adminToken, orderId, orderLineId, 60m);
         await ConfirmAndAuditAsync(client, adminToken, SalesDocTypes.Delivery, deliveryId);
-        var execDlvRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}/actions/execute", adminToken, new { }));
-        execDlvRes.StatusCode.Should().Be(HttpStatusCode.OK, await execDlvRes.Content.ReadAsStringAsync());
 
         // 2. 无源退货审核：无 lc:sal_return:action:audit_no_source 返回 403，有权限用户放行
         var noPermAccount = await CreateReturnAuditUserAsync(app, fx.TenantId, fx.OrgId, includeNoSourcePerm: false);
@@ -782,7 +765,7 @@ public sealed class SalesFlowTests
         }));
         missingSrcRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await missingSrcRes.Content.ReadAsStringAsync());
 
-        // 4. 拉单转退货单 R1（25）并审核（未执行）-> 再尝试建 R2（40）因可退 = 60 - 0 - 25 = 35 < 40 被 422 拦截
+        // 4. 拉单转退货单 R1（25）先确认暂未审核 -> 尝试建 R2（40）因可退 = 60 - 0 - 25 = 35 < 40 被 422 拦截
         var convRetRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}/convert", adminToken, new
         {
             transitionRule = "sal_delivery_to_return",
@@ -790,7 +773,8 @@ public sealed class SalesFlowTests
         }));
         convRetRes.StatusCode.Should().Be(HttpStatusCode.OK, await convRetRes.Content.ReadAsStringAsync());
         var r1Id = ReadLong((await convRetRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("targetId"));
-        await ConfirmAndAuditAsync(client, adminToken, SalesDocTypes.Return, r1Id);
+        var cR1Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Return}/status", adminToken, new { ids = new[] { r1Id }, to = 1 }));
+        cR1Res.StatusCode.Should().Be(HttpStatusCode.OK, await cR1Res.Content.ReadAsStringAsync());
 
         var overRetRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Return}", adminToken, new
         {
@@ -814,12 +798,12 @@ public sealed class SalesFlowTests
         }));
         overRetRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await overRetRes.Content.ReadAsStringAsync());
 
-        // 5. 执行 R1（25）-> 回写发货单与订单 returned_qty = 25，库存恢复 40 -> 65，订单可发 = 100 - 60 + 25 = 65
-        var execR1Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Return}/{r1Id}/actions/execute", adminToken, new { }));
-        execR1Res.StatusCode.Should().Be(HttpStatusCode.OK, await execR1Res.Content.ReadAsStringAsync());
+        // 5. 审核 R1（25）即退货入库 -> 回写发货单与订单 returned_qty = 25，库存恢复 42（含步骤2无源退货2）-> 67
+        var auditR1Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Return}/status", adminToken, new { ids = new[] { r1Id }, to = 2 }));
+        auditR1Res.StatusCode.Should().Be(HttpStatusCode.OK, await auditR1Res.Content.ReadAsStringAsync());
 
         var balAfterR1 = await GetBalancesAsync(client, adminToken, fx.MaterialId, fx.WarehouseId);
-        balAfterR1[0].GetProperty("onHand").GetDecimal().Should().Be(65m);
+        balAfterR1[0].GetProperty("onHand").GetDecimal().Should().Be(67m);
 
         var dlvAfterR1 = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}", adminToken)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
@@ -829,12 +813,12 @@ public sealed class SalesFlowTests
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
         ordAfterR1.GetProperty("lines")[0].GetProperty("returned_qty").GetDecimal().Should().Be(25m);
 
-        // 6. 反执行 R1 -> 冲销库存回 40，发货单与订单 returned_qty 冲回 0
-        var unexecR1Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Return}/{r1Id}/actions/unexecute", adminToken, new { }));
+        // 6. 反审核 R1 -> 冲销库存回 42，发货单与订单 returned_qty 冲回 0
+        var unexecR1Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Return}/status", adminToken, new { ids = new[] { r1Id }, to = 1 }));
         unexecR1Res.StatusCode.Should().Be(HttpStatusCode.OK, await unexecR1Res.Content.ReadAsStringAsync());
 
         var balAfterUnexecR1 = await GetBalancesAsync(client, adminToken, fx.MaterialId, fx.WarehouseId);
-        balAfterUnexecR1[0].GetProperty("onHand").GetDecimal().Should().Be(40m);
+        balAfterUnexecR1[0].GetProperty("onHand").GetDecimal().Should().Be(42m);
 
         var dlvAfterUnexecR1 = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}", adminToken)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
@@ -878,8 +862,6 @@ public sealed class SalesFlowTests
         var (orderId, orderLineId) = await CreateAndAuditOrderAsync(client, token, fx, 10m);
         var (deliveryId, deliveryLineId) = await ConvertOrderToDeliveryAsync(client, token, orderId, orderLineId, 10m);
         await ConfirmAndAuditAsync(client, token, SalesDocTypes.Delivery, deliveryId);
-        var execDlvRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}/actions/execute", token, new { }));
-        execDlvRes.StatusCode.Should().Be(HttpStatusCode.OK, await execDlvRes.Content.ReadAsStringAsync());
         var convRetRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}/convert", token, new
         {
             transitionRule = "sal_delivery_to_return",
@@ -944,8 +926,6 @@ public sealed class SalesFlowTests
         var (orderId, orderLineId) = await CreateAndAuditOrderAsync(client, token, fx, 30m);
         var (deliveryId, deliveryLineId) = await ConvertOrderToDeliveryAsync(client, token, orderId, orderLineId, 30m);
         await ConfirmAndAuditAsync(client, token, SalesDocTypes.Delivery, deliveryId);
-        var execDlvRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}/actions/execute", token, new { }));
-        execDlvRes.StatusCode.Should().Be(HttpStatusCode.OK, await execDlvRes.Content.ReadAsStringAsync());
         // 主仓库存此时为 50 - 30 = 20
 
         // 2. 创建退货单 R1（10）：pending 结论审核应 422 拦截
@@ -1053,8 +1033,6 @@ public sealed class SalesFlowTests
         updValidRes.StatusCode.Should().Be(HttpStatusCode.OK, await updValidRes.Content.ReadAsStringAsync());
 
         await ConfirmAndAuditAsync(client, token, SalesDocTypes.Return, r1Id);
-        var execR1Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Return}/{r1Id}/actions/execute", token, new { }));
-        execR1Res.StatusCode.Should().Be(HttpStatusCode.OK, await execR1Res.Content.ReadAsStringAsync());
 
         // 验证主仓：OnHand = 20 + 10 = 30，Available = 20 + 6 = 26，Locked = 4（qc_unqualified）
         var normalBal = await GetBalancesAsync(client, token, fx.MaterialId, fx.WarehouseId);
@@ -1145,8 +1123,6 @@ public sealed class SalesFlowTests
         updR2Res.StatusCode.Should().Be(HttpStatusCode.OK, await updR2Res.Content.ReadAsStringAsync());
 
         await ConfirmAndAuditAsync(client, token, SalesDocTypes.Return, r2Id);
-        var execR2Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Return}/{r2Id}/actions/execute", token, new { }));
-        execR2Res.StatusCode.Should().Be(HttpStatusCode.OK, await execR2Res.Content.ReadAsStringAsync());
 
         var defectiveBal = await GetBalancesAsync(client, token, fx.MaterialId, fx.DefectiveWarehouseId);
         defectiveBal.Should().ContainSingle();

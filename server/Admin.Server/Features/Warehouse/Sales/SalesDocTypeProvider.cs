@@ -74,6 +74,14 @@ public sealed class SalesDocTypeProvider : IDocTypeDefinitionProvider
                 new DocFieldSpec("delivery_date", "行交期", "datetime", Control: "date")
             ]);
 
+    private static StateMachineSpec CreateUnifiedPostingStates()
+    {
+        var transitions = new Dictionary<DocAction, StateTransitionRule>(StateMachineSpec.CreateDefault(DocAuditMode.ConfirmAudit).Transitions);
+        transitions.Remove(DocAction.Execute);
+        transitions.Remove(DocAction.Unexecute);
+        return new StateMachineSpec(transitions);
+    }
+
     private static DocTypeDefinition BuildDeliveryDefinition()
         => new(
             Code: SalesDocTypes.Delivery,
@@ -87,7 +95,7 @@ public sealed class SalesDocTypeProvider : IDocTypeDefinitionProvider
                 typeof(WmsSalDeliveryHeader),
                 typeof(WmsSalDeliveryLine),
                 typeof(WmsSalDeliveryBarcode)),
-            States: StateMachineSpec.CreateDefault(DocAuditMode.ConfirmAudit),
+            States: CreateUnifiedPostingStates(),
             Slots:
             [
                 new QtySlotSpec("qty", "qty", "发货数量", IsTotalTarget: true),
@@ -96,13 +104,12 @@ public sealed class SalesDocTypeProvider : IDocTypeDefinitionProvider
             ],
             Execution: new Dictionary<DocAction, ExecutionSpec>
             {
-                [DocAction.Audit] = new(PostingMode: DocPostingMode.None),
-                [DocAction.Execute] = new(
+                [DocAction.Audit] = new(
                     PostingMode: DocPostingMode.StockOutbound,
                     ChangeType: InventoryChangeTypes.SalesOutbound,
                     BarcodeAction: BarcodePostingActions.Issue,
                     SupportsAutoAudit: true),
-                [DocAction.Unexecute] = new(ReverseOnAction: true),
+                [DocAction.Unaudit] = new(ReverseOnAction: true),
                 [DocAction.RevokeLine] = new(ReverseOnAction: true)
             },
             Gates:
@@ -120,15 +127,8 @@ public sealed class SalesDocTypeProvider : IDocTypeDefinitionProvider
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.LocationBelongsToWarehouse),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.UomPrecision),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.BarcodeMatchesLine),
-                new GateBinding(DocGateStage.Audit, DocumentGateCodes.StockAvailableWarnOnAudit),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.NoSourcePermission),
                 new GateBinding(DocGateStage.Audit, SalesGateCodes.DeliveryShippableLimit),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.MaterialEnabled),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LotRequired),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LocationBelongsToWarehouse),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.UomPrecision),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.BarcodeMatchesLine),
-                new GateBinding(DocGateStage.Execute, SalesGateCodes.DeliveryShippableLimit),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.MaterialEnabled),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.LotRequired),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.BarcodeMatchesLine)
@@ -163,7 +163,7 @@ public sealed class SalesDocTypeProvider : IDocTypeDefinitionProvider
                 typeof(WmsSalReturnHeader),
                 typeof(WmsSalReturnLine),
                 typeof(WmsSalReturnBarcode)),
-            States: StateMachineSpec.CreateDefault(DocAuditMode.ConfirmAudit),
+            States: CreateUnifiedPostingStates(),
             Slots:
             [
                 new QtySlotSpec("qty", "qty", "退货数量", IsTotalTarget: true),
@@ -173,9 +173,8 @@ public sealed class SalesDocTypeProvider : IDocTypeDefinitionProvider
             ],
             Execution: new Dictionary<DocAction, ExecutionSpec>
             {
-                [DocAction.Audit] = new(PostingMode: DocPostingMode.None),
-                [DocAction.Execute] = new(PostingMode: DocPostingMode.None, SupportsAutoAudit: true),
-                [DocAction.Unexecute] = new(ReverseOnAction: true),
+                [DocAction.Audit] = new(PostingMode: DocPostingMode.None, SupportsAutoAudit: true),
+                [DocAction.Unaudit] = new(ReverseOnAction: true),
                 [DocAction.RevokeLine] = new(ReverseOnAction: true)
             },
             Gates:
@@ -196,13 +195,6 @@ public sealed class SalesDocTypeProvider : IDocTypeDefinitionProvider
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.NoSourcePermission),
                 new GateBinding(DocGateStage.Audit, SalesGateCodes.ReturnLimitAndSource),
                 new GateBinding(DocGateStage.Audit, SalesGateCodes.ReturnInspect),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.MaterialEnabled),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LotRequired),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LocationBelongsToWarehouse),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.UomPrecision),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.BarcodeMatchesLine),
-                new GateBinding(DocGateStage.Execute, SalesGateCodes.ReturnLimitAndSource),
-                new GateBinding(DocGateStage.Execute, SalesGateCodes.ReturnInspect),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.MaterialEnabled),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.LotRequired),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.BarcodeMatchesLine)

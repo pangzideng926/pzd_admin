@@ -1005,8 +1005,8 @@ public static class StocktakeSeeder
             headerFields,
             lineFields,
             minRows: 1,
-            executeLabel: "执行调整",
-            includeUnexecute: true);
+            executeLabel: null,
+            includeUnexecute: false);
     }
 
     private static PageConfig BuildDocumentPageConfig(

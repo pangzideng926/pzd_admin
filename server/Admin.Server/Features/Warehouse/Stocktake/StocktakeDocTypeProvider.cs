@@ -164,6 +164,8 @@ public sealed class StocktakeDocTypeProvider : IDocTypeDefinitionProvider
     {
         var baseStates = StateMachineSpec.CreateDefault(DocAuditMode.ConfirmAudit);
         var transitions = new Dictionary<DocAction, StateTransitionRule>(baseStates.Transitions);
+        transitions.Remove(DocAction.Execute);
+        transitions.Remove(DocAction.Unexecute);
         transitions.Remove(DocAction.RevokeLine);
 
         return new DocTypeDefinition(
@@ -186,10 +188,9 @@ public sealed class StocktakeDocTypeProvider : IDocTypeDefinitionProvider
             ],
             Execution: new Dictionary<DocAction, ExecutionSpec>
             {
+                // 盘盈/盘亏混合指令由 StocktakeAdjustPostingExtension 凭 AllowedStocktakeId 在审核时原子过账、反审核时冲销
                 [DocAction.Audit] = new(PostingMode: DocPostingMode.None),
-                // 盘盈/盘亏混合指令由 StocktakeAdjustPostingExtension 凭 AllowedStocktakeId 原子过账与冲销
-                [DocAction.Execute] = new(PostingMode: DocPostingMode.None),
-                [DocAction.Unexecute] = new(PostingMode: DocPostingMode.None)
+                [DocAction.Unaudit] = new(PostingMode: DocPostingMode.None)
             },
             Gates:
             [
@@ -202,12 +203,7 @@ public sealed class StocktakeDocTypeProvider : IDocTypeDefinitionProvider
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.MaterialEnabled),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.UomPrecision),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.LocationBelongsToWarehouse),
-                new GateBinding(DocGateStage.Audit, StocktakeGateCodes.AdjustValidate),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LinesNotEmpty),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.MaterialEnabled),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.UomPrecision),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LocationBelongsToWarehouse),
-                new GateBinding(DocGateStage.Execute, StocktakeGateCodes.AdjustValidate)
+                new GateBinding(DocGateStage.Audit, StocktakeGateCodes.AdjustValidate)
             ],
             Extensions: [StocktakeExtensionCodes.AdjustPosting],
             AutoAuditParam: null,

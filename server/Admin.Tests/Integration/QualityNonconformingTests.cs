@@ -378,10 +378,8 @@ public sealed class QualityNonconformingTests
         var returnDocId = retReviewDto.ResultDocId!.Value;
 
         await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Return, returnDocId);
-        var retExecRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Return}/{returnDocId}/actions/execute", token, new { }));
-        retExecRes.StatusCode.Should().Be(HttpStatusCode.OK, await retExecRes.Content.ReadAsStringAsync());
 
-        // 退货执行后，冻结与在库均归 0
+        // 退货审核即过账，冻结与在库均归 0
         var balA = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.MaterialAId}", token)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items")[0];
         balA.GetProperty("onHand").GetDecimal().Should().Be(0m);
@@ -431,8 +429,6 @@ public sealed class QualityNonconformingTests
         var scrapDocId = scrReviewDto.ResultDocId!.Value;
 
         await ConfirmAndAuditAsync(client, token, OtherScrapDocTypes.Scrap, scrapDocId);
-        var scrExecRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{OtherScrapDocTypes.Scrap}/{scrapDocId}/actions/execute", token, new { }));
-        scrExecRes.StatusCode.Should().Be(HttpStatusCode.OK, await scrExecRes.Content.ReadAsStringAsync());
 
         var balC = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.MaterialCId}", token)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items")[0];

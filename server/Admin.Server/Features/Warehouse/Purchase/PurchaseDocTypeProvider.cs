@@ -425,7 +425,12 @@ public sealed class PurchaseDocTypeProvider : IDocTypeDefinitionProvider
             ]);
 
     private static DocTypeDefinition BuildReturnDefinition()
-        => new(
+    {
+        var transitions = new Dictionary<DocAction, StateTransitionRule>(StateMachineSpec.CreateDefault(DocAuditMode.ConfirmAudit).Transitions);
+        transitions.Remove(DocAction.Execute);
+        transitions.Remove(DocAction.Unexecute);
+
+        return new(
             Code: PurchaseDocTypes.Return,
             Name: "采购退货单",
             Category: DocCategory.Business,
@@ -437,7 +442,7 @@ public sealed class PurchaseDocTypeProvider : IDocTypeDefinitionProvider
                 typeof(WmsPurReturnHeader),
                 typeof(WmsPurReturnLine),
                 typeof(WmsPurReturnBarcode)),
-            States: StateMachineSpec.CreateDefault(DocAuditMode.ConfirmAudit),
+            States: new StateMachineSpec(transitions),
             Slots:
             [
                 new QtySlotSpec("qty", "qty", "退货数量", IsTotalTarget: true),
@@ -445,14 +450,13 @@ public sealed class PurchaseDocTypeProvider : IDocTypeDefinitionProvider
             ],
             Execution: new Dictionary<DocAction, ExecutionSpec>
             {
-                [DocAction.Audit] = new(PostingMode: DocPostingMode.None),
-                [DocAction.Execute] = new(
+                [DocAction.Audit] = new(
                     PostingMode: DocPostingMode.StockOutbound,
                     ChangeType: InventoryChangeTypes.PurchaseReturnOutbound,
                     AllowedLockReasons: [InventoryLockReasons.QcUnqualified],
                     BarcodeAction: BarcodePostingActions.Issue,
                     SupportsAutoAudit: true),
-                [DocAction.Unexecute] = new(ReverseOnAction: true),
+                [DocAction.Unaudit] = new(ReverseOnAction: true),
                 [DocAction.RevokeLine] = new(ReverseOnAction: true)
             },
             Gates:
@@ -462,21 +466,16 @@ public sealed class PurchaseDocTypeProvider : IDocTypeDefinitionProvider
                 new GateBinding(DocGateStage.Save, DocumentGateCodes.LotRequired),
                 new GateBinding(DocGateStage.Save, DocumentGateCodes.LocationBelongsToWarehouse),
                 new GateBinding(DocGateStage.Save, DocumentGateCodes.UomPrecision),
+                new GateBinding(DocGateStage.Save, DocumentGateCodes.BarcodeMatchesLine),
                 new GateBinding(DocGateStage.Save, PurchaseGateCodes.ReturnLimit),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.LinesNotEmpty),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.MaterialEnabled),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.LotRequired),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.LocationBelongsToWarehouse),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.UomPrecision),
-                new GateBinding(DocGateStage.Audit, DocumentGateCodes.StockAvailableWarnOnAudit),
+                new GateBinding(DocGateStage.Audit, DocumentGateCodes.BarcodeMatchesLine),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.NoSourcePermission),
                 new GateBinding(DocGateStage.Audit, PurchaseGateCodes.ReturnLimit),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.MaterialEnabled),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LotRequired),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.LocationBelongsToWarehouse),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.UomPrecision),
-                new GateBinding(DocGateStage.Execute, DocumentGateCodes.BarcodeMatchesLine),
-                new GateBinding(DocGateStage.Execute, PurchaseGateCodes.ReturnLimit),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.MaterialEnabled),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.LotRequired),
                 new GateBinding(DocGateStage.Scan, DocumentGateCodes.BarcodeMatchesLine)
@@ -501,4 +500,5 @@ public sealed class PurchaseDocTypeProvider : IDocTypeDefinitionProvider
                 new DocFieldSpec("unit_price", "单价", "decimal", Precision: 18, Scale: 6, Control: "decimal"),
                 new DocFieldSpec("amount", "金额", "decimal", Precision: 18, Scale: 4, Control: "decimal")
             ]);
+    }
 }

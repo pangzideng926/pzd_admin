@@ -180,7 +180,7 @@ internal static class SalesGateHelper
     public static decimal ComputeRequestedLineQty(DocumentGateContext context, DocumentLine line)
     {
         var remainingOnLine = Math.Max(0m, line.Qty - line.ExecutedQty);
-        if (context.Stage == DocGateStage.Execute && context.ActionPayload is not null)
+        if (context.Stage is DocGateStage.Execute or DocGateStage.Audit && context.ActionPayload is not null)
         {
             var targetLineId = ReadLong(context.ActionPayload, "lineId");
             if (targetLineId is > 0)

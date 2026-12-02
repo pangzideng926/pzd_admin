@@ -943,7 +943,7 @@ public sealed class PurchaseReceivingIntegrationTests
         }, idempotencyKey: $"lock-qc-{Guid.NewGuid():N}"));
         lockRes.StatusCode.Should().Be(HttpStatusCode.OK, await lockRes.Content.ReadAsStringAsync());
 
-        // 2. 下推新建关联 pur_return（2）并审核 -> 验证审核阶段库存尚未扣减
+        // 2. 下推新建关联 pur_return（2）并确认审核 -> 审核即过账：动用 qc_unqualified 锁扣减 OnHand(10->8) 与 Locked(2->0)，并回写 returned_qty=2
         var convReturnRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Receipt}/{receiptId}/convert", token, new
         {
             transitionRule = "pur_receipt_to_return",
@@ -954,19 +954,6 @@ public sealed class PurchaseReceivingIntegrationTests
             .GetProperty("data").GetProperty("targetId"));
 
         await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Return, returnId);
-
-        var balAfterAudit = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.ExemptMaterialId}", token)))
-            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
-        balAfterAudit[0].GetProperty("onHand").GetDecimal().Should().Be(10m);
-        balAfterAudit[0].GetProperty("locked").GetDecimal().Should().Be(2m);
-        balAfterAudit[0].GetProperty("available").GetDecimal().Should().Be(8m);
-
-        // 3. 执行 execute -> 动用 qc_unqualified 锁扣减 OnHand(10->8) 与 Locked(2->0)，并回写 returned_qty=2
-        var execRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Return}/{returnId}/actions/execute", token, new
-        {
-            reason = "不合格退货出库"
-        }));
-        execRes.StatusCode.Should().Be(HttpStatusCode.OK, await execRes.Content.ReadAsStringAsync());
 
         var balAfterExec = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.ExemptMaterialId}", token)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();

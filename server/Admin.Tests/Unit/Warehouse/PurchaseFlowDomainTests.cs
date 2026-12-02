@@ -1118,25 +1118,12 @@ public sealed class PurchaseFlowDomainTests
             Action = DocAction.Confirm
         });
 
-        // 审核阶段：不动库存、不写 ReturnedQty，发出当前可用提示
-        var retAudited = await scope.Commands.ExecuteActionAsync(new DocumentActionRequest
-        {
-            DocType = PurchaseDocTypes.Return,
-            DocumentId = retSaved.Document.Id,
-            Action = DocAction.Audit
-        });
-        retAudited.Warnings.Should().Contain(w => w.Contains("当前可用"));
-
-        var balAfterAudit = await scope.Db.Queryable<InvBalance>().Where(b => b.MaterialId == seed.ExemptMat.Id).FirstAsync();
-        balAfterAudit!.OnHand.Should().Be(50m);
-        balAfterAudit.Locked.Should().Be(20m);
-
-        // 执行阶段：动用 qc_unqualified 锁扣减库存并回写 ReturnedQty
+        // 审核阶段即过账：动用 qc_unqualified 锁扣减库存并回写 ReturnedQty
         await scope.Commands.ExecuteActionAsync(new DocumentActionRequest
         {
             DocType = PurchaseDocTypes.Return,
             DocumentId = retSaved.Document.Id,
-            Action = DocAction.Execute
+            Action = DocAction.Audit
         });
 
         var balAfterExec = await scope.Db.Queryable<InvBalance>().Where(b => b.MaterialId == seed.ExemptMat.Id).FirstAsync();
@@ -1150,20 +1137,19 @@ public sealed class PurchaseFlowDomainTests
         var ordAfterRet = (await scope.Commands.GetByIdAsync(PurchaseDocTypes.Order, order.Id))!;
         ordAfterRet.Lines[0].ReturnedQty.Should().Be(20m);
 
-        // 反执行退货：恢复库存与 qc_unqualified 锁，并扣减 ReturnedQty
+        // 反审核退货：恢复库存与 qc_unqualified 锁，并扣减 ReturnedQty
         await scope.Commands.ExecuteActionAsync(new DocumentActionRequest
         {
             DocType = PurchaseDocTypes.Return,
             DocumentId = retSaved.Document.Id,
-            Action = DocAction.Unexecute
+            Action = DocAction.Unaudit
         });
         var balAfterUnexec = await scope.Db.Queryable<InvBalance>().Where(b => b.MaterialId == seed.ExemptMat.Id).FirstAsync();
         balAfterUnexec!.OnHand.Should().Be(50m);
         balAfterUnexec.Locked.Should().Be(20m);
         (await scope.Commands.GetByIdAsync(PurchaseDocTypes.Receipt, receipt.Id))!.Lines[0].ReturnedQty.Should().Be(0m);
 
-        // 超退校验：先反审核并取消确认删除原退货单，释放待退占用
-        await scope.Commands.ExecuteActionAsync(new DocumentActionRequest { DocType = PurchaseDocTypes.Return, DocumentId = retSaved.Document.Id, Action = DocAction.Unaudit });
+        // 超退校验：取消确认并删除原退货单，释放待退占用
         await scope.Commands.ExecuteActionAsync(new DocumentActionRequest { DocType = PurchaseDocTypes.Return, DocumentId = retSaved.Document.Id, Action = DocAction.Unconfirm });
         await scope.Commands.DeleteAsync(PurchaseDocTypes.Return, retSaved.Document.Id);
 

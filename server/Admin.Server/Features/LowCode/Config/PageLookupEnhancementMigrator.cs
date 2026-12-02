@@ -177,13 +177,25 @@ public static class PageLookupEnhancementMigrator
         return changed;
     }
 
+    private static readonly HashSet<string> UnifiedAuditPostingPages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "oth_in",
+        "pur_return",
+        "sal_delivery",
+        "sal_return",
+        "oth_out",
+        "inv_scrap",
+        "inv_move",
+        "stk_adjust"
+    };
+
     private static bool EnsureBuiltinExecuteActionRules(string pageCode, PageConfig config)
     {
         if (config.Actions.Count == 0)
             return false;
 
         var changed = false;
-        if (string.Equals(pageCode, "oth_in", StringComparison.OrdinalIgnoreCase))
+        if (UnifiedAuditPostingPages.Contains(pageCode))
         {
             var removed = config.Actions.RemoveAll(a =>
                 string.Equals(a.Handler, "execute", StringComparison.OrdinalIgnoreCase)

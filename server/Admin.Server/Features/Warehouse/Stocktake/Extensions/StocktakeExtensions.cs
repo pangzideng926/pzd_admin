@@ -800,9 +800,9 @@ public sealed class StocktakeDiffToAdjustExtension(
             .Where(a => a.DiffDocId == doc.Id && a.TenantId == context.TenantId && !a.IsDeleted)
             .ToListAsync(ct);
 
-        if (linkedAdjusts.Any(a => a.Progress > DocProgresses.NotStarted || a.PostingId is > 0 || a.DocStatus == DocStatuses.Closed))
+        if (linkedAdjusts.Any(a => a.DocStatus >= DocStatuses.Audited || a.Progress > DocProgresses.NotStarted || a.PostingId is > 0))
         {
-            throw new BizException("关联的盘点调整单已执行或关闭，禁止反审核差异单", 422, 422);
+            throw new BizException("关联的盘点调整单已审核过账或关闭，禁止反审核差异单", 422, 422);
         }
     }
 
@@ -919,13 +919,6 @@ public sealed class StocktakeDiffToAdjustExtension(
             Action = DocAction.Confirm
         }, ct);
 
-        await commands.ExecuteActionAsync(new DocumentActionRequest
-        {
-            DocType = StocktakeDocTypes.Adjust,
-            DocumentId = saved.Document.Id,
-            Action = DocAction.Audit
-        }, ct);
-
         if (db.DbMaintenance.IsAnyTable("lc_doc_link", false))
         {
             var links = adjustAggregate.Lines
@@ -1034,11 +1027,11 @@ public sealed class StocktakeAdjustPostingExtension(
 
     public async Task BeforeActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
     {
-        if (context.Action == DocAction.Execute)
+        if (context.Action == DocAction.Audit)
         {
             await HandleBeforeExecuteAsync(context, ct);
         }
-        else if (context.Action == DocAction.Unexecute)
+        else if (context.Action == DocAction.Unaudit)
         {
             await HandleBeforeUnexecuteAsync(context, ct);
         }
@@ -1046,7 +1039,7 @@ public sealed class StocktakeAdjustPostingExtension(
 
     public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
     {
-        if (context.Action != DocAction.Execute)
+        if (context.Action != DocAction.Audit)
         {
             return;
         }
@@ -1163,11 +1156,11 @@ public sealed class StocktakeAdjustPostingExtension(
 
         var batchResult = await postingKernel.PostAsync(new PostingBatchRequest
         {
-            IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:execute:v{doc.Version}:{Guid.NewGuid():N}",
+            IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:audit:v{doc.Version}:{Guid.NewGuid():N}",
             SourcePage = doc.DocType,
             SourceId = doc.Id,
             SourceNo = doc.DocNo,
-            Action = "execute",
+            Action = "audit",
             AllowedStocktakeId = stocktakeId,
             Remark = context.Opinion ?? doc.Remark,
             Commands = commands
@@ -1240,11 +1233,11 @@ public sealed class StocktakeAdjustPostingExtension(
         }
 
         var stocktakeId = await ResolveStocktakeIdAsync(db, doc, context.TenantId, ct);
-        var remark = context.Opinion ?? $"反执行盘点调整单 {doc.DocNo}";
+        var remark = context.Opinion ?? $"反审核盘点调整单 {doc.DocNo}";
 
         var revBatch = await postingKernel.PostAsync(new PostingBatchRequest
         {
-            IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:unexecute:v{doc.Version}:{Guid.NewGuid():N}",
+            IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:unaudit:v{doc.Version}:{Guid.NewGuid():N}",
             SourcePage = doc.DocType,
             SourceId = doc.Id,
             SourceNo = doc.DocNo,
