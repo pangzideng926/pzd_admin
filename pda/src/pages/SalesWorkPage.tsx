@@ -160,8 +160,7 @@ export default function SalesWorkPage() {
       const res = await pdaApi.submitDocument(
         targetDocType,
         {
-          sourceDocType: selectedDoc?.docType,
-          sourceDocId: selectedDoc?.id,
+          sourceDocNo: selectedDoc?.docNo,
           partnerId: selectedDoc?.partnerId,
           warehouseId: warehouseId ?? selectedDoc?.warehouseId,
           noSource: mode === 'sal_return' && !selectedDoc,

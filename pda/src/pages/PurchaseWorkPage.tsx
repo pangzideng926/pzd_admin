@@ -172,8 +172,7 @@ export default function PurchaseWorkPage() {
       const res = await pdaApi.submitDocument(
         mode,
         {
-          sourceDocType: selectedDoc.docType || sourceDocType,
-          sourceDocId: selectedDoc.id,
+          sourceDocNo: selectedDoc.docNo,
           partnerId: selectedDoc.partnerId,
           warehouseId: warehouseId ?? selectedDoc.warehouseId,
           submitAndExecute: true,

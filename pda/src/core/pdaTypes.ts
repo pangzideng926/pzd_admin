@@ -358,6 +358,7 @@ export interface PdaDocumentSubmitRequest {
   docNo?: string;
   sourceDocType?: string;
   sourceDocId?: string;
+  sourceDocNo?: string;
   partnerId?: string | null;
   warehouseId?: string | null;
   toWarehouseId?: string | null;

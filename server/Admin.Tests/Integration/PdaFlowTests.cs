@@ -1422,4 +1422,116 @@ public sealed class PdaFlowTests
         JsonSerializer.Deserialize<JsonElement>(await matLookupRes.Content.ReadAsStringAsync(), JsonOptions)
             .GetProperty("data").GetArrayLength().Should().BeGreaterThanOrEqualTo(3);
     }
+
+    [Fact]
+    public async Task PdaPurchaseReceipt_FromOrder_ShouldCreateDocTraceLinks()
+    {
+        using var app = new PdaAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedMasterDataAsync(app);
+
+        using var client = app.CreateClient();
+        var token = await LoginAppAsync(client);
+
+        // 1. 生成 3 个批号码 & 创建并审核采购订单 (qty=4)
+        var genRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/barcodes/generate",
+            token,
+            new { kind = "lot", materialId = fx.LotMaterialAId, lotNo = "LOT-TR-59", totalQty = 3m, perPackQty = 1m },
+            $"gen59-{Guid.NewGuid():N}"));
+        genRes.StatusCode.Should().Be(HttpStatusCode.OK, await genRes.Content.ReadAsStringAsync());
+        var bcArray = JsonSerializer.Deserialize<JsonElement>(await genRes.Content.ReadAsStringAsync(), JsonOptions)
+            .GetProperty("data").GetProperty("data").GetProperty("barcodes").EnumerateArray().ToList();
+
+        var poRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/pur_order/submit",
+            token,
+            new
+            {
+                partnerId = fx.SupplierId,
+                warehouseId = fx.Wh1Id,
+                submitAndExecute = true,
+                lines = new[]
+                {
+                    new { sort = 1, materialId = fx.LotMaterialAId, uomId = fx.UomId, qty = 4m, warehouseId = fx.Wh1Id, locationId = fx.Loc1AId, lotNo = "LOT-TR-59" }
+                }
+            },
+            $"po59-{Guid.NewGuid():N}"));
+        poRes.StatusCode.Should().Be(HttpStatusCode.OK, await poRes.Content.ReadAsStringAsync());
+        var poDoc = JsonSerializer.Deserialize<JsonElement>(await poRes.Content.ReadAsStringAsync(), JsonOptions)
+            .GetProperty("data").GetProperty("data").GetProperty("document");
+        var poId = ReadLong(poDoc.GetProperty("id"));
+        var poNo = poDoc.GetProperty("docNo").GetString()!;
+        var poLineId = ReadLong(poDoc.GetProperty("lines")[0].GetProperty("id"));
+
+        // 2. PDA 按 pur_order 扫 3 个码提交采购入库 (qty=3)
+        var barcodesPayload = bcArray.Select(b => new
+        {
+            lineSort = 1,
+            barcodeId = ReadLong(b.GetProperty("id")),
+            barcodeCode = b.GetProperty("code").GetString()!,
+            materialId = fx.LotMaterialAId,
+            lotNo = "LOT-TR-59",
+            qty = 1m
+        }).ToArray();
+
+        var prRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/pur_receipt/submit",
+            token,
+            new
+            {
+                partnerId = fx.SupplierId,
+                warehouseId = fx.Wh1Id,
+                sourceDocNo = poNo,
+                submitAndExecute = true,
+                lines = new[]
+                {
+                    new
+                    {
+                        sort = 1,
+                        materialId = fx.LotMaterialAId,
+                        uomId = fx.UomId,
+                        qty = 3m,
+                        warehouseId = fx.Wh1Id,
+                        locationId = fx.Loc1AId,
+                        lotNo = "LOT-TR-59",
+                        sourcePage = PurchaseDocTypes.Order,
+                        sourceId = poId,
+                        sourceLineId = poLineId
+                    }
+                },
+                barcodes = barcodesPayload
+            },
+            $"pr59-{Guid.NewGuid():N}"));
+        prRes.StatusCode.Should().Be(HttpStatusCode.OK, await prRes.Content.ReadAsStringAsync());
+        var prDoc = JsonSerializer.Deserialize<JsonElement>(await prRes.Content.ReadAsStringAsync(), JsonOptions)
+            .GetProperty("data").GetProperty("data").GetProperty("document");
+        var prId = ReadLong(prDoc.GetProperty("id"));
+        prDoc.GetProperty("sourceDocNo").GetString().Should().Be(poNo);
+
+        // 3. 验证单据上下游追溯包含 PO -> PR，且库存正向追溯同时包含 PR 与 PO 且 PR 无断链告警
+        var poTraceRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Order}/{poId}/trace", token));
+        poTraceRes.StatusCode.Should().Be(HttpStatusCode.OK, await poTraceRes.Content.ReadAsStringAsync());
+        var poTraceData = (await poTraceRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        poTraceData.GetProperty("nodes").EnumerateArray().Should().Contain(n =>
+            n.GetProperty("pageCode").GetString() == PurchaseDocTypes.Receipt
+            && ReadLong(n.GetProperty("recordId")) == prId
+            && n.GetProperty("qty").GetDecimal() == 3m);
+
+        var firstBcCode = bcArray[0].GetProperty("code").GetString()!;
+        var invTraceRes = await client.SendAsync(Authorized(
+            HttpMethod.Get,
+            $"/api/v1/inventory/trace?direction=forward&barcodeCode={Uri.EscapeDataString(firstBcCode)}",
+            token));
+        invTraceRes.StatusCode.Should().Be(HttpStatusCode.OK, await invTraceRes.Content.ReadAsStringAsync());
+        var invNodes = (await invTraceRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("nodes").EnumerateArray().ToList();
+        invNodes.Should().Contain(n => n.GetProperty("docPage").GetString() == PurchaseDocTypes.Order);
+        invNodes.Should().Contain(n =>
+            n.GetProperty("docPage").GetString() == PurchaseDocTypes.Receipt
+            && string.IsNullOrWhiteSpace(n.GetProperty("brokenReason").GetString()));
+    }
 }

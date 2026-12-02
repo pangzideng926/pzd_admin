@@ -13,6 +13,7 @@ using Admin.Server.Features.Barcode.Services;
 using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.Inventory.Dtos;
 using Admin.Server.Features.Inventory.Services;
+using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.Transitions;
 using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.Pda.Dtos;
@@ -542,6 +543,8 @@ public sealed partial class PdaAppService(
                     IdempotencyKey = null,
                     BizDedupKey = null
                 }, ct);
+
+                await EnsureSourceDocLinksForPdaDocumentAsync(def.Code, res.Document, ct);
 
                 if (request.SubmitAndExecute && !res.AutoAudited)
                 {
@@ -1338,6 +1341,101 @@ public sealed partial class PdaAppService(
             request.SourceDocType,
             request.SourceDocId,
             ct);
+    }
+
+    private async Task EnsureSourceDocLinksForPdaDocumentAsync(
+        string targetPageCode,
+        DocumentAggregate savedDoc,
+        CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable("lc_doc_link", false))
+        {
+            return;
+        }
+
+        var sourcedLines = savedDoc.Lines
+            .Where(l => !string.IsNullOrWhiteSpace(l.SourcePage) && l.SourceId is > 0)
+            .ToList();
+        if (sourcedLines.Count == 0)
+        {
+            return;
+        }
+
+        var tenantId = savedDoc.TenantId > 0 ? savedDoc.TenantId : ResolveTenantId();
+        var userId = currentUser.UserId ?? 0;
+        var now = DateTime.UtcNow;
+
+        var fromPages = sourcedLines
+            .Select(l => l.SourcePage!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var ruleCodeByFromPage = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (db.DbMaintenance.IsAnyTable("lc_transition", false))
+        {
+            var rules = await db.Queryable<LcTransition>()
+                .Where(t => !t.IsDeleted && t.Enabled && t.TargetPage == targetPageCode && fromPages.Contains(t.SourcePage))
+                .OrderBy(t => t.Sort)
+                .OrderBy(t => t.Id)
+                .ToListAsync(ct);
+
+            foreach (var r in rules)
+            {
+                ruleCodeByFromPage.TryAdd(r.SourcePage, r.Code);
+            }
+        }
+
+        var existingLinks = await db.Queryable<LcDocLink>()
+            .Where(l => l.TenantId == tenantId
+                     && !l.IsDeleted
+                     && l.IsActive
+                     && !l.IsSuperseded
+                     && l.ToPage == targetPageCode
+                     && l.ToId == savedDoc.Id)
+            .ToListAsync(ct);
+
+        var existingKeys = existingLinks
+            .Select(l => (l.FromPage.ToLowerInvariant(), l.FromId, l.FromLineId ?? 0L, l.ToLineId ?? 0L))
+            .ToHashSet();
+
+        var toInsert = new List<LcDocLink>();
+        foreach (var line in sourcedLines)
+        {
+            var fromPage = line.SourcePage!.Trim();
+            var fromId = line.SourceId!.Value;
+            var key = (fromPage.ToLowerInvariant(), fromId, line.SourceLineId ?? 0L, line.Id);
+            if (!existingKeys.Add(key))
+            {
+                continue;
+            }
+
+            ruleCodeByFromPage.TryGetValue(fromPage, out var ruleCode);
+            toInsert.Add(new LcDocLink
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenantId,
+                CreatedBy = userId,
+                CreatedAt = now,
+                UpdatedBy = userId,
+                UpdatedAt = now,
+                IsDeleted = false,
+                FromPage = fromPage,
+                FromId = fromId,
+                FromLineId = line.SourceLineId,
+                ToPage = targetPageCode,
+                ToId = savedDoc.Id,
+                ToLineId = line.Id,
+                Qty = line.Qty,
+                RuleCode = ruleCode,
+                Action = "pda_submit",
+                IsActive = true
+            });
+        }
+
+        if (toInsert.Count > 0)
+        {
+            await db.Insertable(toInsert).ExecuteCommandAsync(ct);
+        }
     }
 
     private static string? CheckBarcodeFlowStatusForOperation(BcBarcodeDto bc, string docType, string? scene)
