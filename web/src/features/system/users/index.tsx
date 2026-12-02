@@ -307,8 +307,8 @@ function UserFormSheetContent({
       nextErrors.account = '请输入账号';
     }
     if (!editingUser) {
-      if (!formState.password) {
-        nextErrors.password = '请输入密码';
+      if (!formState.password.trim()) {
+        nextErrors.password = '请输入密码（不能为空白字符）';
       } else if (formState.password.length < 6) {
         nextErrors.password = '密码长度至少 6 位';
       }
@@ -389,7 +389,8 @@ function UserFormSheetContent({
                 <Input
                   id="user-password"
                   type="password"
-                  placeholder="请输入初始密码"
+                  maxLength={128}
+                  placeholder="请输入初始密码（至少 6 位）"
                   value={formState.password}
                   onChange={(e) => {
                     setFormState((prev) => ({ ...prev, password: e.target.value }));
@@ -557,8 +558,8 @@ function ResetPasswordDialog({
     event.preventDefault();
     if (!user) return;
     const nextErrors: ResetPasswordErrors = {};
-    if (!formState.password) {
-      nextErrors.password = '请输入新密码';
+    if (!formState.password.trim()) {
+      nextErrors.password = '请输入新密码（不能为空白字符）';
     } else if (formState.password.length < 6) {
       nextErrors.password = '密码长度至少 6 位';
     }
@@ -594,7 +595,8 @@ function ResetPasswordDialog({
             <Input
               id="reset-password"
               type="password"
-              placeholder="请输入新密码"
+              maxLength={128}
+              placeholder="请输入新密码（至少 6 位）"
               value={formState.password}
               onChange={(e) => {
                 setFormState((prev) => ({ ...prev, password: e.target.value }));
@@ -615,6 +617,7 @@ function ResetPasswordDialog({
             <Input
               id="reset-password-confirm"
               type="password"
+              maxLength={128}
               placeholder="请再次输入新密码"
               value={formState.confirmPassword}
               onChange={(e) => {

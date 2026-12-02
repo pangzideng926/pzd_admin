@@ -69,6 +69,12 @@ public sealed class UserSaveRequestValidator : AbstractValidator<UserSaveRequest
         RuleFor(x => x.Email)
             .MaximumLength(128).WithMessage("邮箱长度不能超过128个字符");
 
+        RuleFor(x => x.Password)
+            .Must(p => !string.IsNullOrWhiteSpace(p)).WithMessage("密码不能为空白字符")
+            .MinimumLength(6).WithMessage("密码长度至少 6 位")
+            .MaximumLength(128).WithMessage("密码长度不能超过128个字符")
+            .When(x => !string.IsNullOrEmpty(x.Password));
+
         RuleFor(x => x.Status)
             .InclusiveBetween(0, 1).WithMessage("状态必须为0或1");
     }
@@ -80,6 +86,8 @@ public sealed class ResetPasswordRequestValidator : AbstractValidator<ResetPassw
     {
         RuleFor(x => x.Password)
             .NotEmpty().WithMessage("新密码不能为空")
+            .Must(p => !string.IsNullOrWhiteSpace(p)).WithMessage("新密码不能为空白字符")
+            .MinimumLength(6).WithMessage("新密码长度至少 6 位")
             .MaximumLength(128).WithMessage("密码长度不能超过128个字符");
     }
 }

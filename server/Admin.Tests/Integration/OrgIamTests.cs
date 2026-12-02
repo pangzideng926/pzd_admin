@@ -1189,4 +1189,49 @@ public sealed class OrgIamTests
             }
         }
     }
+
+    [Fact]
+    public async Task UserPasswordPolicy_CreateAndReset_ShouldRejectWeakOrBlankPasswords()
+    {
+        using var factory = new OrgIamWebAppFactory();
+        var tenant = await SeedTenantWithAdminAsync(factory.Services, "pwdpol", 1008, 2008, 3008);
+        var adminClient = CreateAuthedClient(factory, tenant.AdminToken);
+
+        foreach (var badPwd in new[] { "1", "12345", "      " })
+        {
+            var createBad = await adminClient.PostAsJsonAsync("/api/v1/users", new UserSaveRequest
+            {
+                OrgId = tenant.RootOrgId,
+                Account = $"weak_{Guid.NewGuid():N}"[..16],
+                Password = badPwd,
+                Name = "弱密码测试",
+                Status = 1
+            }, JsonOptions);
+            createBad.StatusCode.Should().Be(HttpStatusCode.BadRequest, $"新建用户应拒绝弱密码 '{badPwd}'");
+        }
+
+        var created = await ReadOkDataAsync<UserDto>(await adminClient.PostAsJsonAsync("/api/v1/users", new UserSaveRequest
+        {
+            OrgId = tenant.RootOrgId,
+            Account = "strong_user_60",
+            Password = "Strong@123",
+            Name = "强密码用户",
+            Status = 1
+        }, JsonOptions));
+
+        foreach (var badPwd in new[] { "1", "12345", "      " })
+        {
+            var resetBad = await adminClient.PostAsJsonAsync(
+                $"/api/v1/users/{created.Id}/reset-password",
+                new ResetPasswordRequest { Password = badPwd },
+                JsonOptions);
+            resetBad.StatusCode.Should().Be(HttpStatusCode.BadRequest, $"重置密码应拒绝弱密码 '{badPwd}'");
+        }
+
+        var resetOk = await adminClient.PostAsJsonAsync(
+            $"/api/v1/users/{created.Id}/reset-password",
+            new ResetPasswordRequest { Password = "NewStrong@456" },
+            JsonOptions);
+        resetOk.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
 }

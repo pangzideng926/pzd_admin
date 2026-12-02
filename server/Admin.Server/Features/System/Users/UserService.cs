@@ -125,10 +125,7 @@ public sealed class UserService(
 
     public async Task<UserDto> CreateAsync(UserSaveRequest request, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(request.Password))
-        {
-            throw new BizException("密码不能为空");
-        }
+        ValidatePasswordPolicy(request.Password, "密码");
 
         var account = request.Account.Trim();
         bool accountExists;
@@ -322,6 +319,8 @@ public sealed class UserService(
 
     public async Task ResetPasswordAsync(long id, ResetPasswordRequest request, CancellationToken ct = default)
     {
+        ValidatePasswordPolicy(request.Password, "新密码");
+
         var user = await db.Queryable<SysUser>()
             .Where(u => u.Id == id)
             .FirstAsync(ct)
@@ -338,6 +337,24 @@ public sealed class UserService(
             await db.Updateable(user).EnableDiffLogEvent().ExecuteCommandAsync(ct);
             await RevokeRefreshTokensAsync(id, client: null, now, ct);
         });
+    }
+
+    private static void ValidatePasswordPolicy(string? password, string label)
+    {
+        if (string.IsNullOrWhiteSpace(password))
+        {
+            throw new BizException($"{label}不能为空", 400, 400);
+        }
+
+        if (password.Length < 6)
+        {
+            throw new BizException($"{label}长度至少 6 位", 400, 400);
+        }
+
+        if (password.Length > 128)
+        {
+            throw new BizException($"{label}长度不能超过128个字符", 400, 400);
+        }
     }
 
     public async Task ForceLogoutAsync(long id, ForceLogoutRequest? request, CancellationToken ct = default)
