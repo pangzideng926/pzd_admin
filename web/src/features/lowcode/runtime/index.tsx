@@ -35,6 +35,7 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  ShieldAlert,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -1951,6 +1952,26 @@ function LowCodeRuntimeView({
   }
 
   if (metaQuery.isError || !meta || !config) {
+    const errStatus =
+      (metaQuery.error as { status?: number; code?: number } | null)?.status ??
+      (metaQuery.error as { status?: number; code?: number } | null)?.code;
+    if (errStatus === 403) {
+      return (
+        <Card>
+          <CardContent className="flex flex-col items-center justify-center gap-3 py-14 text-center">
+            <ShieldAlert className="h-10 w-10 text-destructive" />
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-foreground">403 · 无权访问</h2>
+              <p className="text-sm text-muted-foreground">
+                抱歉，您没有权限访问该表单页面。
+              </p>
+            </div>
+            <Button onClick={() => navigate('/dashboard')}>返回工作台</Button>
+          </CardContent>
+        </Card>
+      );
+    }
+
     const errMsg =
       metaQuery.error instanceof Error
         ? metaQuery.error.message

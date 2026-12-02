@@ -33,6 +33,42 @@ export const ROUTE_COMPONENTS: Record<string, LazyPageComponent> = {
   'inventory/trace': lazy(() => import('@/features/inventory/trace')),
 };
 
+export interface KnownStaticRoute {
+  path: string;
+  componentKey: keyof typeof ROUTE_COMPONENTS;
+  permissionCode: string;
+}
+
+/** 平台已播种的全部静态 Web 路由及其权限编码（供无权限访问已知路由时判定 403 而非 404） */
+export const KNOWN_STATIC_ROUTES: ReadonlyArray<KnownStaticRoute> = [
+  { path: '/system/tenants', componentKey: 'system/tenants', permissionCode: 'system:tenant:select' },
+  { path: '/system/orgs', componentKey: 'system/orgs', permissionCode: 'system:org:select' },
+  { path: '/system/posts', componentKey: 'system/posts', permissionCode: 'system:post:select' },
+  { path: '/system/users', componentKey: 'system/users', permissionCode: 'system:user:select' },
+  { path: '/system/roles', componentKey: 'system/roles', permissionCode: 'system:role:select' },
+  { path: '/system/menus', componentKey: 'system/menus', permissionCode: 'system:menu:select' },
+  { path: '/system/dicts', componentKey: 'system/dicts', permissionCode: 'system:dict:select' },
+  { path: '/system/logs', componentKey: 'system/logs', permissionCode: 'system:log:select' },
+  { path: '/system/outbox', componentKey: 'system/outbox', permissionCode: 'system:outbox:select' },
+  { path: '/system/params', componentKey: 'system/params', permissionCode: 'system:param:select' },
+  { path: '/system/serials', componentKey: 'system/serials', permissionCode: 'system:serial:select' },
+  { path: '/system/tasks', componentKey: 'system/tasks', permissionCode: 'system:task:select' },
+  { path: '/lc/pages', componentKey: 'lowcode/config', permissionCode: 'lowcode:page:select' },
+  { path: '/lc/datasources', componentKey: 'lowcode/datasources', permissionCode: 'lowcode:datasource:select' },
+  { path: '/lc/transitions', componentKey: 'lowcode/transitions', permissionCode: 'lowcode:transition:select' },
+  { path: '/print/templates', componentKey: 'print/templates', permissionCode: 'print:template:select' },
+  { path: '/print/requests', componentKey: 'print/requests', permissionCode: 'print:request:select' },
+  { path: '/barcode/generate', componentKey: 'barcode/generate', permissionCode: 'barcode:generate:create' },
+  { path: '/barcode/records', componentKey: 'barcode/records', permissionCode: 'barcode:barcode:select' },
+  { path: '/barcode/containers', componentKey: 'barcode/containers', permissionCode: 'barcode:container:select' },
+  { path: '/inventory/balances', componentKey: 'inventory/balances', permissionCode: 'inv:balance:select' },
+  { path: '/inventory/ledger', componentKey: 'inventory/ledger', permissionCode: 'inv:ledger:select' },
+  { path: '/inventory/locks', componentKey: 'inventory/locks', permissionCode: 'inv:lock:select' },
+  { path: '/inventory/fifo-violations', componentKey: 'inventory/fifo-violations', permissionCode: 'inv:fifo:select' },
+  { path: '/inventory/checks', componentKey: 'inventory/checks', permissionCode: 'inv:check:select' },
+  { path: '/inventory/trace', componentKey: 'inventory/trace', permissionCode: 'inv:trace:select' },
+];
+
 export interface DynamicRouteItem {
   id: string;
   path: string;
@@ -77,7 +113,8 @@ export function resolveMenuRoutePath(menu: MenuTreeNode): string | null {
       normalized &&
       normalized.startsWith('/lc/') &&
       normalized !== '/lc/pages' &&
-      normalized !== '/lc/datasources'
+      normalized !== '/lc/datasources' &&
+      normalized !== '/lc/transitions'
     ) {
       return normalized;
     }

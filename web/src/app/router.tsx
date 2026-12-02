@@ -9,7 +9,11 @@ import {
   useNavigate,
 } from 'react-router-dom';
 import AdminLayout from '@/app/layouts/AdminLayout';
-import { ROUTE_COMPONENTS, buildDynamicRoutes } from '@/app/routeRegistry';
+import {
+  KNOWN_STATIC_ROUTES,
+  ROUTE_COMPONENTS,
+  buildDynamicRoutes,
+} from '@/app/routeRegistry';
 import { useAuthStore } from '@/app/stores/authStore';
 import { useAuth } from '@/components/Auth';
 import { Button } from '@/components/ui/button';
@@ -87,14 +91,34 @@ function NotFoundPage() {
   );
 }
 
-function AppRoutes() {
+function UnknownOrLoadingRoute() {
+  const accessToken = useAuthStore((s) => s.accessToken);
+  const meLoaded = useAuthStore((s) => s.meLoaded);
+  if (accessToken && !meLoaded) {
+    return <PageLoading />;
+  }
+  return <NotFoundPage />;
+}
+
+export function AppRoutes() {
   const menus = useAuthStore((s) => s.menus);
   const dynamicRoutes = useMemo(
     () => buildDynamicRoutes(filterMenusByClient(menus, 'web')),
     [menus],
   );
+  const fallbackStaticRoutes = useMemo(() => {
+    const dynamicPaths = new Set(dynamicRoutes.map((r) => r.path));
+    return KNOWN_STATIC_ROUTES.filter(
+      (sr) =>
+        sr.path !== '/lc/pages' &&
+        sr.path !== '/lc/datasources' &&
+        sr.path !== '/lc/transitions' &&
+        !dynamicPaths.has(sr.path),
+    );
+  }, [dynamicRoutes]);
   const LowCodeConfig = ROUTE_COMPONENTS['lowcode/config'];
   const LowCodeDataSources = ROUTE_COMPONENTS['lowcode/datasources'];
+  const LowCodeTransitions = ROUTE_COMPONENTS['lowcode/transitions'];
   const LowCodeRuntime = ROUTE_COMPONENTS['lowcode/runtime'];
 
   return (
@@ -131,6 +155,16 @@ function AppRoutes() {
           }
         />
         <Route
+          path="lc/transitions"
+          element={
+            <PermissionGuard permissionCode="lowcode:transition:select">
+              <Suspense fallback={<PageLoading />}>
+                <LowCodeTransitions />
+              </Suspense>
+            </PermissionGuard>
+          }
+        />
+        <Route
           path="lc/:code"
           element={
             <Suspense fallback={<PageLoading />}>
@@ -154,12 +188,36 @@ function AppRoutes() {
             </Suspense>
           }
         />
-        {dynamicRoutes.map((route) => {
-          const Page = route.Component;
+        {dynamicRoutes
+          .filter(
+            (r) =>
+              r.path !== '/lc/pages' &&
+              r.path !== '/lc/datasources' &&
+              r.path !== '/lc/transitions',
+          )
+          .map((route) => {
+            const Page = route.Component;
+            const normalizedPath = route.path.replace(/^\/+/, '');
+            return (
+              <Route
+                key={route.id}
+                path={normalizedPath}
+                element={
+                  <PermissionGuard permissionCode={route.permissionCode}>
+                    <Suspense fallback={<PageLoading />}>
+                      <Page />
+                    </Suspense>
+                  </PermissionGuard>
+                }
+              />
+            );
+          })}
+        {fallbackStaticRoutes.map((route) => {
+          const Page = ROUTE_COMPONENTS[route.componentKey];
           const normalizedPath = route.path.replace(/^\/+/, '');
           return (
             <Route
-              key={route.id}
+              key={`known-${route.path}`}
               path={normalizedPath}
               element={
                 <PermissionGuard permissionCode={route.permissionCode}>
@@ -172,7 +230,7 @@ function AppRoutes() {
           );
         })}
         <Route path="403" element={<ForbiddenPage />} />
-        <Route path="*" element={<NotFoundPage />} />
+        <Route path="*" element={<UnknownOrLoadingRoute />} />
       </Route>
     </Routes>
   );
