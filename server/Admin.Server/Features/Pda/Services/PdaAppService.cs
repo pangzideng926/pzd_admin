@@ -17,6 +17,7 @@ using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.Transitions;
 using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.Pda.Dtos;
+using Admin.Server.Features.Print.Entities;
 using Admin.Server.Features.System.Auth;
 using Admin.Server.Features.System.Menus;
 using Admin.Server.Features.System.Menus.Entities;
@@ -123,7 +124,7 @@ public sealed partial class PdaAppService(
             throw new BizException("扫码内容不能为空", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest);
         }
 
-        var resolved = await scanResolver.ResolveAsync(raw, ct);
+        var resolved = await scanResolver.ResolveAsync(raw, request.WarehouseId, ct);
         if (!resolved.Matched)
         {
             return new PdaScanCheckResultDto
@@ -131,7 +132,8 @@ public sealed partial class PdaAppService(
                 Valid = false,
                 Matched = false,
                 ErrorCode = "unknown",
-                Reason = "未识别的条码、容器或编码",
+                Reason = "未识别的条码、容器、物料、仓库或库位编码",
+                Guidance = ResolveErrorGuidance("unknown"),
                 RawValue = resolved.RawValue,
                 Kind = ScanResolveKinds.Unknown
             };
@@ -223,8 +225,46 @@ public sealed partial class PdaAppService(
             }
         }
 
-        // 4. 校验物料是否匹配
-        if (expectedMaterialIds.Count > 0)
+        // 3c. 作业场景下校验仓库与库位启用/冻结状态
+        if (!isQueryOnly)
+        {
+            if (string.Equals(resolved.Kind, ScanResolveKinds.Warehouse, StringComparison.OrdinalIgnoreCase)
+                && resolved.Warehouse is not null
+                && resolved.Warehouse.Status != MasterDataStatus.Enabled)
+            {
+                return BuildInvalidScan(
+                    resolved,
+                    "warehouse_disabled",
+                    $"仓库「{resolved.Warehouse.Code} - {resolved.Warehouse.Name}」已停用，不允许作业");
+            }
+
+            if (string.Equals(resolved.Kind, ScanResolveKinds.Location, StringComparison.OrdinalIgnoreCase)
+                && resolved.Location is not null)
+            {
+                if (resolved.Location.Status != MasterDataStatus.Enabled)
+                {
+                    return BuildInvalidScan(
+                        resolved,
+                        "location_disabled",
+                        $"库位「{resolved.Location.Code}（{resolved.Location.Name}）」已停用，不允许作业");
+                }
+
+                if (resolved.Location.IsFrozen)
+                {
+                    return BuildInvalidScan(
+                        resolved,
+                        "location_frozen",
+                        $"库位「{resolved.Location.Code}（{resolved.Location.Name}）」已冻结，不允许收发作业");
+                }
+            }
+        }
+
+        var isItemOrBarcodeScan = !string.Equals(resolved.Kind, ScanResolveKinds.Warehouse, StringComparison.OrdinalIgnoreCase)
+                                  && !string.Equals(resolved.Kind, ScanResolveKinds.Location, StringComparison.OrdinalIgnoreCase)
+                                  && !string.Equals(resolved.Kind, ScanResolveKinds.Document, StringComparison.OrdinalIgnoreCase);
+
+        // 4. 校验物料是否匹配（仓库/库位/单据扫码不参与物料约束）
+        if (isItemOrBarcodeScan && expectedMaterialIds.Count > 0)
         {
             var mismatchReason = await CheckExpectedMaterialMismatchAsync(resolved, expectedMaterialIds, ct);
             if (mismatchReason is not null)
@@ -234,7 +274,7 @@ public sealed partial class PdaAppService(
         }
 
         // 5. 校验批号是否匹配
-        if (!string.IsNullOrWhiteSpace(expectedLotNo))
+        if (isItemOrBarcodeScan && !string.IsNullOrWhiteSpace(expectedLotNo))
         {
             var lotMismatch = CheckExpectedLotMismatch(resolved, expectedLotNo);
             if (lotMismatch is not null)
@@ -244,7 +284,7 @@ public sealed partial class PdaAppService(
         }
 
         // 6. 校验暂收/入库跨未完成单据条码占用冲突
-        if (PdaBizDedupService.IsPurchaseDedupDocType(effectiveDocType))
+        if (isItemOrBarcodeScan && PdaBizDedupService.IsPurchaseDedupDocType(effectiveDocType))
         {
             var conflict = await CheckPurchaseDedupForScanAsync(request, resolved, ct);
             if (conflict is not null)
@@ -256,7 +296,8 @@ public sealed partial class PdaAppService(
         // 7. 若传入已有单据上下文，触发通用单据内核 ScanAsync 门禁校验
         long? matchedLineId = null;
         IReadOnlyList<string> warnings = [];
-        if (!string.IsNullOrWhiteSpace(effectiveDocType)
+        if (isItemOrBarcodeScan
+            && !string.IsNullOrWhiteSpace(effectiveDocType)
             && effectiveDocId is > 0
             && docTypeRegistry.TryGet(effectiveDocType, out var def))
         {
@@ -288,6 +329,7 @@ public sealed partial class PdaAppService(
             Container = resolved.Container,
             ExpandedBarcodes = resolved.ExpandedBarcodes,
             Material = resolved.Material,
+            Warehouse = resolved.Warehouse,
             Location = resolved.Location,
             Document = resolved.Document,
             MatchedLineId = matchedLineId,
@@ -768,16 +810,37 @@ public sealed partial class PdaAppService(
         CancellationToken ct = default)
     {
         var req = request ?? new BarcodeReprintRequest();
+        var unescapedCode = Uri.UnescapeDataString(code).Trim();
         return idempotencyService.ExecuteIdempotentAsync(
             "pda_barcode",
             "pda:barcode:reprint",
             idempotencyKey,
             req.BizDedupKey,
-            () =>
+            async () =>
             {
                 req.IdempotencyKey = null;
                 req.BizDedupKey = null;
-                return barcodeOperation.ReprintAsync(Uri.UnescapeDataString(code), req, ct);
+                if (string.IsNullOrWhiteSpace(req.Terminal))
+                {
+                    req.Terminal = PrintTerminals.Pda;
+                }
+
+                if (string.IsNullOrWhiteSpace(req.TemplateCode) && !string.IsNullOrEmpty(unescapedCode))
+                {
+                    var kind = await db.Queryable<BcBarcode>()
+                        .Where(b => b.Code == unescapedCode && !b.IsDeleted)
+                        .Select(b => b.Kind)
+                        .FirstAsync(ct);
+
+                    req.TemplateCode = BarcodeKinds.Normalize(kind) switch
+                    {
+                        BarcodeKinds.Lot => "bc_lot_label",
+                        BarcodeKinds.Container => "bc_container_label",
+                        _ => "bc_unit_label"
+                    };
+                }
+
+                return await barcodeOperation.ReprintAsync(unescapedCode, req, ct);
             },
             response,
             ct);
@@ -1507,6 +1570,28 @@ public sealed partial class PdaAppService(
             _ => flowStatus
         };
 
+    private static string ResolveErrorGuidance(string errorCode)
+        => errorCode switch
+        {
+            "unknown" => "请确认扫码枪输入模式及条码是否已在系统档案/条码中心维护；无条码物料可点击下方「无码手填」录入数量。",
+            "duplicate_container" => "该容器在本单已扫描过，请勿重复扫同一整箱；如需调整请先在已扫明细中移除后再扫。",
+            "duplicate_barcode" => "该条码已在已扫明细中，请扫描下一包标签；如需修正数量请移步条码拆分或移除后重扫。",
+            "container_disabled" => "该容器处于停用状态，请更换其他在用容器或在容器管理中恢复启用。",
+            "container_held" => "该容器已被挂起冻结，请联系仓库管理员或质检人员解挂后再继续。",
+            "empty_container" => "该容器尚未装载任何物料条码，请先装箱或直接扫描单品/批号条码。",
+            "barcode_void" => "该条码已作废，请撕除旧标签；如为正常物料请在现场作业补打或重新生码。",
+            "barcode_held" => "该条码已被挂起，请先解除挂起后再扫入过账。",
+            "barcode_flow_status_invalid" => "条码当前流转状态不符合本作业要求，请检查是否选错页签、扫错已出库/未入库条码。",
+            "material_mismatch" => "该物料与当前所选单据明细不一致，请核对实物编码或切换到匹配的业务单据。",
+            "lot_mismatch" => "批次号与单据指定批次不一致，请核对标签批号或联系计划员确认。",
+            "barcode_used_in_other_doc" => "该条码已被其他未完成单据占用，请先提交或关闭原草稿单据后再试。",
+            "warehouse_disabled" => "该仓库已停用，请改扫其他启用中的仓库编码或使用下方下拉框选择。",
+            "location_disabled" => "该库位已停用，请更换其他启用库位或联系管理员。",
+            "location_frozen" => "该库位当前已冻结（可能在盘点或锁定中），请更换其他未冻结库位完成作业。",
+            "gate_rejected" => "单据业务门禁校验未通过，请根据上方提示核对单据状态、可操作余量或仓库库位后重试。",
+            _ => "请核对条码、仓库库位及当前单据信息后重新扫描。"
+        };
+
     private static PdaScanCheckResultDto BuildInvalidScan(
         ScanResolveResultDto resolved,
         string errorCode,
@@ -1516,6 +1601,7 @@ public sealed partial class PdaAppService(
             Valid = false,
             ErrorCode = errorCode,
             Reason = reason,
+            Guidance = ResolveErrorGuidance(errorCode),
             Matched = resolved.Matched,
             RawValue = resolved.RawValue,
             Kind = resolved.Kind,
@@ -1523,6 +1609,7 @@ public sealed partial class PdaAppService(
             Container = resolved.Container,
             ExpandedBarcodes = resolved.ExpandedBarcodes,
             Material = resolved.Material,
+            Warehouse = resolved.Warehouse,
             Location = resolved.Location,
             Document = resolved.Document
         };

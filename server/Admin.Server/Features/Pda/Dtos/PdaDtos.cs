@@ -99,6 +99,7 @@ public sealed class PdaScanRequest
     public string? ExpectedLotNo { get; set; }
     public string? SourceDocType { get; set; }
     public long? SourceDocId { get; set; }
+    public long? WarehouseId { get; set; }
     public List<string>? AlreadyScannedContainers { get; set; }
     public List<string>? AlreadyScannedBarcodes { get; set; }
 
@@ -124,6 +125,7 @@ public sealed class PdaScanCheckResultDto
     public bool Valid { get; init; }
     public string? ErrorCode { get; init; }
     public string? Reason { get; init; }
+    public string? Guidance { get; init; }
     public bool Matched { get; init; }
     public string RawValue { get; init; } = string.Empty;
     public string Kind { get; init; } = ScanResolveKinds.Unknown;
@@ -131,6 +133,7 @@ public sealed class PdaScanCheckResultDto
     public BcContainerDto? Container { get; init; }
     public IReadOnlyList<BcBarcodeDto> ExpandedBarcodes { get; init; } = [];
     public ScanMaterialDto? Material { get; init; }
+    public ScanWarehouseDto? Warehouse { get; init; }
     public ScanLocationDto? Location { get; init; }
     public ScanDocumentDto? Document { get; init; }
     public long? MatchedLineId { get; init; }

@@ -140,6 +140,7 @@ public static class ScanResolveKinds
     public const string Lot = "lot";
     public const string Container = "container";
     public const string Material = "material";
+    public const string Warehouse = "warehouse";
     public const string Location = "location";
     public const string Document = "document";
     public const string Unknown = "unknown";
@@ -188,6 +189,20 @@ public sealed class ScanDocumentDto
     public DateTime? CreatedAt { get; init; }
 }
 
+/// <summary>扫码解析仓库信息 DTO。</summary>
+public sealed class ScanWarehouseDto
+{
+    public long Id { get; init; }
+    public string Code { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public string Type { get; init; } = string.Empty;
+    public bool LocationRequired { get; init; }
+    public int Status { get; init; }
+    public long? DefaultLocationId { get; init; }
+    public string? DefaultLocationCode { get; init; }
+    public string? DefaultLocationName { get; init; }
+}
+
 /// <summary>统一扫码解析结果 DTO（PDA 与 Web 共用）。</summary>
 public sealed class ScanResolveResultDto
 {
@@ -198,6 +213,7 @@ public sealed class ScanResolveResultDto
     public BcContainerDto? Container { get; init; }
     public IReadOnlyList<BcBarcodeDto> ExpandedBarcodes { get; init; } = [];
     public ScanMaterialDto? Material { get; init; }
+    public ScanWarehouseDto? Warehouse { get; init; }
     public ScanLocationDto? Location { get; init; }
     public ScanDocumentDto? Document { get; init; }
 }

@@ -12,6 +12,7 @@ using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.Inventory.Services;
 using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.Pda;
+using Admin.Server.Features.Print.Entities;
 using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.Params;
 using Admin.Server.Features.System.Roles.Entities;
@@ -1562,5 +1563,181 @@ public sealed class PdaFlowTests
         backwardNodes.Should().Contain(n =>
             n.GetProperty("docPage").GetString() == PurchaseDocTypes.Receipt
             && n.GetProperty("docNo").GetString() == prNo);
+    }
+
+    [Fact]
+    public async Task PdaStage1_WarehouseLocationScan_Guidance_And_ReprintDefaultTemplate_ShouldWork()
+    {
+        using var app = new PdaAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedMasterDataAsync(app);
+
+        string wh1Code;
+        string wh2Code;
+        string itemCode;
+        const string sharedLocCode = "SHARED-A01";
+        var now = DateTime.UtcNow;
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var wh1 = await db.Queryable<MdWarehouse>().Where(w => w.Id == fx.Wh1Id).FirstAsync();
+                var wh2 = await db.Queryable<MdWarehouse>().Where(w => w.Id == fx.Wh2Id).FirstAsync();
+                var itemMat = await db.Queryable<MdMaterial>().Where(m => m.Id == fx.ItemMaterialId).FirstAsync();
+                wh1Code = wh1.Code;
+                wh2Code = wh2.Code;
+                itemCode = itemMat.Code;
+
+                // 同编码库位分布于两个仓库（其中 2 号仓冻结、1 号仓正常）
+                await db.Insertable(new List<MdLocation>
+                {
+                    new()
+                    {
+                        Id = SnowFlakeSingle.Instance.NextId(),
+                        TenantId = fx.TenantId,
+                        OrgId = fx.OrgId,
+                        WarehouseId = fx.Wh1Id,
+                        Code = sharedLocCode,
+                        Name = "一仓同名位",
+                        IsFrozen = false,
+                        Status = MasterDataStatus.Enabled,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    },
+                    new()
+                    {
+                        Id = SnowFlakeSingle.Instance.NextId(),
+                        TenantId = fx.TenantId,
+                        OrgId = fx.OrgId,
+                        WarehouseId = fx.Wh2Id,
+                        Code = sharedLocCode,
+                        Name = "二仓冻结位",
+                        IsFrozen = true,
+                        Status = MasterDataStatus.Enabled,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    },
+                    new()
+                    {
+                        Id = SnowFlakeSingle.Instance.NextId(),
+                        TenantId = fx.TenantId,
+                        OrgId = fx.OrgId,
+                        WarehouseId = fx.Wh2Id,
+                        Code = "FROZEN-ONLY",
+                        Name = "纯冻结库位",
+                        IsFrozen = true,
+                        Status = MasterDataStatus.Enabled,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    }
+                }).ExecuteCommandAsync();
+
+                await db.Insertable(new MdWarehouse
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    OrgId = fx.OrgId,
+                    Code = "WH-DISABLED",
+                    Name = "已停用仓",
+                    Type = WarehouseTypes.Normal,
+                    LocationRequired = true,
+                    Status = MasterDataStatus.Disabled,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                }).ExecuteCommandAsync();
+
+                var itemTpl = await db.Queryable<PrintTemplate>()
+                    .Where(t => t.TenantId == fx.TenantId && t.Code == "bc_item_label" && !t.IsDeleted)
+                    .FirstAsync();
+                itemTpl.Should().NotBeNull();
+                itemTpl.TemplateType.Should().Be(PrintTemplateTypes.ItemLabel);
+            }
+        }
+
+        using var client = app.CreateClient();
+        var token = await LoginAppAsync(client);
+
+        // 1. 扫仓库编码（直扫 + WH: 前缀）返回 warehouse 及默认库位
+        var whRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/pda/scan", token, new
+        {
+            value = wh1Code,
+            docType = "pur_receipt",
+            expectedMaterialId = fx.LotMaterialAId
+        }));
+        whRes.StatusCode.Should().Be(HttpStatusCode.OK, await whRes.Content.ReadAsStringAsync());
+        var whData = JsonSerializer.Deserialize<JsonElement>(await whRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        whData.GetProperty("valid").GetBoolean().Should().BeTrue();
+        whData.GetProperty("kind").GetString().Should().Be("warehouse");
+        ReadLong(whData.GetProperty("warehouse").GetProperty("id")).Should().Be(fx.Wh1Id);
+        ReadLong(whData.GetProperty("warehouse").GetProperty("defaultLocationId")).Should().Be(fx.Loc1AId);
+
+        // 停用仓库被拦截并返回指导建议
+        var whDisRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/pda/scan", token, new { value = "WH:WH-DISABLED" }));
+        var whDisData = JsonSerializer.Deserialize<JsonElement>(await whDisRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        whDisData.GetProperty("valid").GetBoolean().Should().BeFalse();
+        whDisData.GetProperty("errorCode").GetString().Should().Be("warehouse_disabled");
+        whDisData.GetProperty("guidance").GetString().Should().NotBeNullOrWhiteSpace();
+
+        // 2. 同名库位按 warehouseId 消歧（Wh1 正常通过；Wh2 命中冻结库位被拦截）
+        var locWh1Res = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/pda/scan", token, new
+        {
+            value = sharedLocCode,
+            warehouseId = fx.Wh1Id,
+            docType = "pur_receipt"
+        }));
+        var locWh1Data = JsonSerializer.Deserialize<JsonElement>(await locWh1Res.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        locWh1Data.GetProperty("valid").GetBoolean().Should().BeTrue();
+        locWh1Data.GetProperty("kind").GetString().Should().Be("location");
+        ReadLong(locWh1Data.GetProperty("location").GetProperty("warehouseId")).Should().Be(fx.Wh1Id);
+
+        var locWh2Res = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/pda/scan", token, new
+        {
+            value = $"{wh2Code}:{sharedLocCode}",
+            docType = "pur_receipt"
+        }));
+        var locWh2Data = JsonSerializer.Deserialize<JsonElement>(await locWh2Res.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        locWh2Data.GetProperty("valid").GetBoolean().Should().BeFalse();
+        locWh2Data.GetProperty("errorCode").GetString().Should().Be("location_frozen");
+        locWh2Data.GetProperty("guidance").GetString().Should().Contain("冻结");
+
+        // 3. 品号管控物料无码直接扫物料编码通过
+        var matRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/pda/scan", token, new
+        {
+            value = itemCode,
+            docType = "pur_receipt",
+            expectedMaterialId = fx.ItemMaterialId
+        }));
+        var matData = JsonSerializer.Deserialize<JsonElement>(await matRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        matData.GetProperty("valid").GetBoolean().Should().BeTrue();
+        matData.GetProperty("kind").GetString().Should().Be("material");
+
+        // 4. PDA 补打不传 templateCode/terminal 时自动补默认模板并落盘 terminal=Pda 的 print_request
+        var genRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/barcodes/generate",
+            token,
+            new { kind = "lot", materialId = fx.LotMaterialAId, lotNo = "LOT-PRINT-1", totalQty = 2m, perPackQty = 2m },
+            $"genp-{Guid.NewGuid():N}"));
+        genRes.StatusCode.Should().Be(HttpStatusCode.OK, await genRes.Content.ReadAsStringAsync());
+        var bcCode = JsonSerializer.Deserialize<JsonElement>(await genRes.Content.ReadAsStringAsync(), JsonOptions)
+            .GetProperty("data").GetProperty("data").GetProperty("barcodes")[0].GetProperty("code").GetString()!;
+
+        var reprintRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/pda/barcodes/{bcCode}/reprint",
+            token,
+            new { copies = 2, remark = "PDA收货口补打" },
+            $"reprint-pda-{Guid.NewGuid():N}"));
+        var reprintRaw = await reprintRes.Content.ReadAsStringAsync();
+        reprintRes.StatusCode.Should().Be(HttpStatusCode.OK, reprintRaw);
+        var reprintData = JsonSerializer.Deserialize<JsonElement>(reprintRaw, JsonOptions).GetProperty("data").GetProperty("data");
+        var printReq = reprintData.GetProperty("printRequest");
+        printReq.GetProperty("templateCode").GetString().Should().Be("bc_lot_label");
+        printReq.GetProperty("terminal").GetString().Should().Be("Pda");
+        printReq.GetProperty("isReprint").GetBoolean().Should().BeTrue();
+        printReq.GetProperty("copies").GetInt32().Should().Be(2);
     }
 }

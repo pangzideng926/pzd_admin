@@ -618,11 +618,51 @@ public static class BarcodeSeeder
             locationName = "A01-01"
         }, AdminJsonOptions.Default);
 
+        var itemTemplateJson = BuildHiprintLabelJson(
+            width: 80,
+            height: 50,
+            elements:
+            [
+                QrElement(left: 10, top: 10, size: 54, field: "materialCode", title: "品号二维码"),
+                TextElement(left: 72, top: 10, width: 145, height: 18, field: "materialName", title: "物料名称", fontSize: 11, fontWeight: "700"),
+                TextElement(left: 72, top: 30, width: 145, height: 16, field: "materialCode", title: "品号"),
+                TextElement(left: 72, top: 48, width: 145, height: 16, field: "materialSpec", title: "规格"),
+                TextElement(left: 10, top: 68, width: 110, height: 15, field: "uomName", title: "单位"),
+                TextElement(left: 122, top: 68, width: 95, height: 15, field: "qty", title: "数量"),
+                TextElement(left: 10, top: 84, width: 205, height: 14, field: "lotNo", title: "批号"),
+                BarcodeElement(left: 10, top: 98, width: 205, height: 36, field: "materialCode", title: "品号条码")
+            ]);
+
+        var itemFieldsJson = JsonSerializer.Serialize(new
+        {
+            mainFields = new object[]
+            {
+                new { field = "materialCode", text = "品号", dataType = "string", required = true },
+                new { field = "materialName", text = "品名", dataType = "string" },
+                new { field = "materialSpec", text = "规格", dataType = "string" },
+                new { field = "uomName", text = "单位", dataType = "string" },
+                new { field = "qty", text = "数量", dataType = "decimal" },
+                new { field = "lotNo", text = "批号", dataType = "string" }
+            },
+            detailTables = Array.Empty<object>()
+        }, AdminJsonOptions.Default);
+
+        var itemSampleJson = JsonSerializer.Serialize(new
+        {
+            materialCode = "MAT-ITEM-01",
+            materialName = "标准紧固件 M8",
+            materialSpec = "304不锈钢",
+            uomName = "个",
+            qty = 100,
+            lotNo = "无码品号"
+        }, AdminJsonOptions.Default);
+
         return
         [
             new("bc_unit_label", "单品码标准标签", PrintTemplateTypes.UnitLabel, 80m, 50m, unitTemplateJson, unitFieldsJson, unitSampleJson),
             new("bc_lot_label", "批号码标准标签", PrintTemplateTypes.LotLabel, 80m, 50m, lotTemplateJson, lotFieldsJson, lotSampleJson),
-            new("bc_container_label", "容器码标准标签", PrintTemplateTypes.ContainerLabel, 100m, 60m, containerTemplateJson, containerFieldsJson, containerSampleJson)
+            new("bc_container_label", "容器码标准标签", PrintTemplateTypes.ContainerLabel, 100m, 60m, containerTemplateJson, containerFieldsJson, containerSampleJson),
+            new("bc_item_label", "品号物料标准标签", PrintTemplateTypes.ItemLabel, 80m, 50m, itemTemplateJson, itemFieldsJson, itemSampleJson)
         ];
     }
 

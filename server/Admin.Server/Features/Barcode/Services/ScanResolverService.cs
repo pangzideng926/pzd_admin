@@ -17,10 +17,11 @@ namespace Admin.Server.Features.Barcode.Services;
 public interface IScanResolverService
 {
     Task<ScanResolveResultDto> ResolveAsync(string value, CancellationToken ct = default);
+    Task<ScanResolveResultDto> ResolveAsync(string value, long? preferredWarehouseId, CancellationToken ct = default);
 }
 
 /// <summary>
-/// 统一扫码解析服务实现：按 条码/容器 -> 物料 -> 库位 -> 已发布低代码单据号 顺序识别。
+/// 统一扫码解析服务实现：支持前缀指令（WH:/LOC:/仓库:库位），并按 条码/容器 -> 物料 -> 仓库 -> 库位 -> 已发布低代码单据号 顺序识别。
 /// </summary>
 public sealed partial class ScanResolverService(
     ISqlSugarClient db,
@@ -31,7 +32,13 @@ public sealed partial class ScanResolverService(
     [GeneratedRegex("^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.Compiled)]
     private static partial Regex SafeTableNameRegex();
 
-    public async Task<ScanResolveResultDto> ResolveAsync(string value, CancellationToken ct = default)
+    public Task<ScanResolveResultDto> ResolveAsync(string value, CancellationToken ct = default)
+        => ResolveAsync(value, null, ct);
+
+    public async Task<ScanResolveResultDto> ResolveAsync(
+        string value,
+        long? preferredWarehouseId,
+        CancellationToken ct = default)
     {
         var raw = value?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(raw))
@@ -42,6 +49,86 @@ public sealed partial class ScanResolverService(
                 RawValue = raw,
                 Kind = ScanResolveKinds.Unknown
             };
+        }
+
+        // 0. 支持显式扫码指令（WH:仓库编码 / LOC:库位编码 / 仓库编码:库位编码）
+        if (raw.StartsWith("WH:", StringComparison.OrdinalIgnoreCase))
+        {
+            var whCode = raw[3..].Trim();
+            if (!string.IsNullOrEmpty(whCode))
+            {
+                var whMatch = await TryResolveWarehouseAsync(whCode, ct);
+                if (whMatch is not null)
+                {
+                    return new ScanResolveResultDto
+                    {
+                        Matched = true,
+                        RawValue = raw,
+                        Kind = ScanResolveKinds.Warehouse,
+                        Warehouse = whMatch
+                    };
+                }
+            }
+
+            return new ScanResolveResultDto
+            {
+                Matched = false,
+                RawValue = raw,
+                Kind = ScanResolveKinds.Unknown
+            };
+        }
+
+        if (raw.StartsWith("LOC:", StringComparison.OrdinalIgnoreCase))
+        {
+            var locCode = raw[4..].Trim();
+            if (!string.IsNullOrEmpty(locCode))
+            {
+                var locMatch = await TryResolveLocationAsync(locCode, preferredWarehouseId, ct);
+                if (locMatch is not null)
+                {
+                    return new ScanResolveResultDto
+                    {
+                        Matched = true,
+                        RawValue = raw,
+                        Kind = ScanResolveKinds.Location,
+                        Location = locMatch
+                    };
+                }
+            }
+
+            return new ScanResolveResultDto
+            {
+                Matched = false,
+                RawValue = raw,
+                Kind = ScanResolveKinds.Unknown
+            };
+        }
+
+        var colonIdx = raw.IndexOf(':');
+        if (colonIdx > 0 && colonIdx < raw.Length - 1)
+        {
+            var leftWhCode = raw[..colonIdx].Trim();
+            var rightLocCode = raw[(colonIdx + 1)..].Trim();
+            if (!string.IsNullOrEmpty(leftWhCode) && !string.IsNullOrEmpty(rightLocCode))
+            {
+                var prefixWh = await db.Queryable<MdWarehouse>()
+                    .Where(w => w.Code == leftWhCode)
+                    .FirstAsync(ct);
+                if (prefixWh is not null)
+                {
+                    var scopedLoc = await TryResolveLocationAsync(rightLocCode, prefixWh.Id, ct);
+                    if (scopedLoc is not null && scopedLoc.WarehouseId == prefixWh.Id)
+                    {
+                        return new ScanResolveResultDto
+                        {
+                            Matched = true,
+                            RawValue = raw,
+                            Kind = ScanResolveKinds.Location,
+                            Location = scopedLoc
+                        };
+                    }
+                }
+            }
         }
 
         // 1. 优先识别 bc_barcode（unit / lot / container）
@@ -117,42 +204,33 @@ public sealed partial class ScanResolverService(
             };
         }
 
-        // 3. 按库位编码识别 md_location
-        var location = await db.Queryable<MdLocation>()
-            .Where(l => l.Code == raw)
-            .OrderByDescending(l => l.Status)
-            .OrderBy(l => l.Id)
-            .FirstAsync(ct);
+        // 3. 按仓库编码识别 md_warehouse
+        var warehouse = await TryResolveWarehouseAsync(raw, ct);
+        if (warehouse is not null)
+        {
+            return new ScanResolveResultDto
+            {
+                Matched = true,
+                RawValue = raw,
+                Kind = ScanResolveKinds.Warehouse,
+                Warehouse = warehouse
+            };
+        }
 
+        // 4. 按库位编码识别 md_location（支持首选仓库消歧）
+        var location = await TryResolveLocationAsync(raw, preferredWarehouseId, ct);
         if (location is not null)
         {
-            var wh = await db.Queryable<MdWarehouse>()
-                .Where(w => w.Id == location.WarehouseId)
-                .Select(w => new { w.Code, w.Name })
-                .FirstAsync(ct);
-
             return new ScanResolveResultDto
             {
                 Matched = true,
                 RawValue = raw,
                 Kind = ScanResolveKinds.Location,
-                Location = new ScanLocationDto
-                {
-                    Id = location.Id,
-                    Code = location.Code,
-                    Name = location.Name,
-                    WarehouseId = location.WarehouseId,
-                    WarehouseCode = wh?.Code,
-                    WarehouseName = wh?.Name,
-                    Zone = location.Zone,
-                    IsDefault = location.IsDefault,
-                    IsFrozen = location.IsFrozen,
-                    Status = location.Status
-                }
+                Location = location
             };
         }
 
-        // 4. 检索已发布的低代码业务单据（检查表含 doc_no 列）
+        // 5. 检索已发布的低代码业务单据（检查表含 doc_no 列）
         var docMatch = await TryResolvePublishedDocumentAsync(raw, ct);
         if (docMatch is not null)
         {
@@ -283,5 +361,87 @@ public sealed partial class ScanResolverService(
         }
 
         return null;
+    }
+
+    private async Task<ScanWarehouseDto?> TryResolveWarehouseAsync(string code, CancellationToken ct)
+    {
+        var wh = await db.Queryable<MdWarehouse>()
+            .Where(w => w.Code == code)
+            .OrderByDescending(w => w.Status)
+            .OrderBy(w => w.Id)
+            .FirstAsync(ct);
+
+        if (wh is null)
+        {
+            return null;
+        }
+
+        var defaultLoc = await db.Queryable<MdLocation>()
+            .Where(l => l.WarehouseId == wh.Id && l.Status == 1 && !l.IsFrozen)
+            .OrderByDescending(l => l.IsDefault)
+            .OrderBy(l => l.Id)
+            .FirstAsync(ct);
+
+        if (defaultLoc is not null && !defaultLoc.IsDefault && wh.LocationRequired)
+        {
+            defaultLoc = null;
+        }
+
+        return new ScanWarehouseDto
+        {
+            Id = wh.Id,
+            Code = wh.Code,
+            Name = wh.Name,
+            Type = wh.Type,
+            LocationRequired = wh.LocationRequired,
+            Status = wh.Status,
+            DefaultLocationId = defaultLoc?.Id,
+            DefaultLocationCode = defaultLoc?.Code,
+            DefaultLocationName = defaultLoc?.Name
+        };
+    }
+
+    private async Task<ScanLocationDto?> TryResolveLocationAsync(
+        string code,
+        long? preferredWarehouseId,
+        CancellationToken ct)
+    {
+        var candidates = await db.Queryable<MdLocation>()
+            .Where(l => l.Code == code)
+            .OrderByDescending(l => l.Status)
+            .OrderBy(l => l.IsFrozen)
+            .OrderBy(l => l.Id)
+            .ToListAsync(ct);
+
+        if (candidates.Count == 0)
+        {
+            return null;
+        }
+
+        var location = candidates
+            .OrderByDescending(l => preferredWarehouseId is > 0 && l.WarehouseId == preferredWarehouseId.Value)
+            .ThenByDescending(l => l.Status)
+            .ThenBy(l => l.IsFrozen)
+            .ThenBy(l => l.Id)
+            .First();
+
+        var wh = await db.Queryable<MdWarehouse>()
+            .Where(w => w.Id == location.WarehouseId)
+            .Select(w => new { w.Code, w.Name })
+            .FirstAsync(ct);
+
+        return new ScanLocationDto
+        {
+            Id = location.Id,
+            Code = location.Code,
+            Name = location.Name,
+            WarehouseId = location.WarehouseId,
+            WarehouseCode = wh?.Code,
+            WarehouseName = wh?.Name,
+            Zone = location.Zone,
+            IsDefault = location.IsDefault,
+            IsFrozen = location.IsFrozen,
+            Status = location.Status
+        };
     }
 }
