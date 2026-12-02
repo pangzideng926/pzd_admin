@@ -31,12 +31,15 @@ export default function MoveTransferWorkPage() {
 
   const submitState = usePdaSubmit({ actionLabel: '移库调拨作业提交' });
 
-  const loadTransferTodos = useCallback(async () => {
+  const loadTransferTodos = useCallback(async (): Promise<PdaTodoDocDto[]> => {
     try {
       const list = await pdaApi.getTodos('inv_transfer', { mode: 'in_transit' });
-      setInTransitDocs(Array.isArray(list) ? list : []);
+      const items = Array.isArray(list) ? list : [];
+      setInTransitDocs(items);
+      return items;
     } catch {
       setInTransitDocs([]);
+      return [];
     }
   }, []);
 
@@ -128,13 +131,14 @@ export default function MoveTransferWorkPage() {
         scanner.setErrorFeedback('请先选择或扫描在途调拨单');
         return;
       }
+      const activeTransfer = selectedTransfer;
       void submitState.submit(async (key) => {
         const res = await pdaApi.executeDocumentAction(
           'inv_transfer',
-          selectedTransfer.id,
+          activeTransfer.id,
           'confirm_in',
           {
-            expectedVersion: selectedTransfer.version,
+            expectedVersion: activeTransfer.version,
             reason: shortReason || undefined,
             payload: {
               toLocationId,
@@ -147,9 +151,20 @@ export default function MoveTransferWorkPage() {
           },
           key,
         );
-        void loadTransferTodos();
+        setScannedEntries([]);
+        const nextList = await loadTransferTodos();
+        if (!nextList.some((d) => d.id === activeTransfer.id)) {
+          setSelectedTransfer(null);
+        } else {
+          try {
+            const refreshed = await pdaApi.getDocument('inv_transfer', activeTransfer.id);
+            setSelectedTransfer(refreshed.progress === 2 ? null : refreshed);
+          } catch {
+            setSelectedTransfer(null);
+          }
+        }
         return res;
-      }, `调拨调入确认 (${selectedTransfer.docNo})`);
+      }, `调拨调入确认 (${activeTransfer.docNo})`);
       return;
     }
 

@@ -12,6 +12,7 @@ import ContainerWorkPage from '@/pages/ContainerWorkPage';
 import HomePage from '@/pages/HomePage';
 import LoginPage from '@/pages/LoginPage';
 import PurchaseWorkPage from '@/pages/PurchaseWorkPage';
+import SalesWorkPage from '@/pages/SalesWorkPage';
 import ScanResolvePage from '@/pages/ScanResolvePage';
 import StocktakeWorkPage from '@/pages/StocktakeWorkPage';
 
@@ -639,5 +640,119 @@ describe('PDA pages integration flows', () => {
     await waitFor(() => {
       expect(screen.getByText('作业员：平台超级管理员')).toBeInTheDocument();
     });
+  });
+
+  it('SalesWorkPage refreshes selectedDoc after action and clears selection when removed from todos (#66)', async () => {
+    usePdaAuthStore.setState({
+      accessToken: 't',
+      user: {
+        id: '1',
+        tenantId: '1',
+        account: 'admin',
+        name: '管理员',
+        status: 1,
+        isSuperAdmin: true,
+        isTenantAdmin: true,
+      },
+      permissions: ['*'],
+      tenantCode: 'default',
+      meLoaded: true,
+    });
+
+    vi.spyOn(pdaApi, 'lookupWarehouses').mockResolvedValue([]);
+    vi.spyOn(pdaApi, 'lookupLocations').mockResolvedValue([]);
+    const getTodosSpy = vi
+      .spyOn(pdaApi, 'getTodos')
+      .mockResolvedValueOnce([]) // initial order_ship load
+      .mockResolvedValueOnce([
+        {
+          id: '900',
+          docNo: 'SD-20261202-0001',
+          docType: 'sal_delivery',
+          docStatus: 2,
+          progress: 0,
+          remainingQty: 10,
+        },
+      ]) // switch to delivery_exec
+      .mockResolvedValueOnce([
+        {
+          id: '900',
+          docNo: 'SD-20261202-0001',
+          docType: 'sal_delivery',
+          docStatus: 2,
+          progress: 1,
+          remainingQty: 6,
+        },
+      ]) // after 1st partial execute -> still in todos
+      .mockResolvedValueOnce([]); // after 2nd execute -> removed from todos
+
+    const getDocSpy = vi
+      .spyOn(pdaApi, 'getDocument')
+      .mockResolvedValueOnce({
+        id: '900',
+        docNo: 'SD-20261202-0001',
+        docType: 'sal_delivery',
+        docStatus: 2,
+        progress: 0,
+        version: 1,
+        lines: [],
+        barcodes: [],
+      })
+      .mockResolvedValueOnce({
+        id: '900',
+        docNo: 'SD-20261202-0001',
+        docType: 'sal_delivery',
+        docStatus: 2,
+        progress: 1,
+        version: 2,
+        lines: [],
+        barcodes: [],
+      });
+
+    const execSpy = vi
+      .spyOn(pdaApi, 'executeDocumentAction')
+      .mockResolvedValue({ duplicated: false });
+
+    render(
+      <MemoryRouter initialEntries={['/work/sales']}>
+        <SalesWorkPage />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '发货单出库' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('SD-20261202-0001')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('SD-20261202-0001'));
+
+    await waitFor(() => {
+      expect(screen.getByText('已选')).toBeInTheDocument();
+    });
+
+    // 1st execution -> version=1 submitted, then selectedDoc refreshed to version=2
+    fireEvent.click(screen.getByRole('button', { name: '执行发货出库' }));
+    await waitFor(() => {
+      expect(execSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(execSpy.mock.calls[0][3]).toEqual(expect.objectContaining({ expectedVersion: 1 }));
+
+    await waitFor(() => {
+      expect(getDocSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByText('已选')).toBeInTheDocument();
+
+    // Reset submit guard or trigger next action after clearing confirmation state -> check version=2 & clears selection when todos becomes []
+    fireEvent.click(screen.getByRole('button', { name: '执行发货出库' }));
+    await waitFor(() => {
+      expect(execSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(execSpy.mock.calls[1][3]).toEqual(expect.objectContaining({ expectedVersion: 2 }));
+
+    await waitFor(() => {
+      expect(screen.getByText('暂无待办单据')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('已选')).not.toBeInTheDocument();
+    expect(getTodosSpy).toHaveBeenCalledTimes(4);
   });
 });

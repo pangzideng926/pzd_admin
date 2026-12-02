@@ -37,14 +37,35 @@ export default function OtherScrapWorkPage() {
   const applyDocType =
     mode === 'oth_in' ? 'oth_in_apply' : mode === 'oth_out' ? 'oth_out_apply' : 'inv_scrap';
 
-  const loadTodos = useCallback(async (dt: string) => {
+  const loadTodos = useCallback(async (dt: string): Promise<PdaTodoDocDto[]> => {
     try {
       const list = await pdaApi.getTodos(dt);
-      setTodos(Array.isArray(list) ? list : []);
+      const items = Array.isArray(list) ? list : [];
+      setTodos(items);
+      return items;
     } catch {
       setTodos([]);
+      return [];
     }
   }, []);
+
+  const refreshActiveSelection = useCallback(
+    async (activeDoc: PdaDocumentDetailDto | null, dt: string) => {
+      const nextTodos = await loadTodos(dt);
+      if (!activeDoc) return;
+      if (!nextTodos.some((t) => t.id === activeDoc.id)) {
+        setSelectedApply(null);
+        return;
+      }
+      try {
+        const refreshed = await pdaApi.getDocument(activeDoc.docType || dt, activeDoc.id);
+        setSelectedApply(refreshed.progress === 2 ? null : refreshed);
+      } catch {
+        setSelectedApply(null);
+      }
+    },
+    [loadTodos],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -109,21 +130,22 @@ export default function OtherScrapWorkPage() {
 
   const handleSubmit = () => {
     if (mode === 'inv_scrap' && selectedApply && selectedApply.docType === 'inv_scrap') {
+      const activeDoc = selectedApply;
       void submitState.submit(async (key) => {
         const res = await pdaApi.executeDocumentAction(
           'inv_scrap',
-          selectedApply.id,
+          activeDoc.id,
           'Execute',
           {
-            expectedVersion: selectedApply.version,
+            expectedVersion: activeDoc.version,
             reason: reason || undefined,
             payload: { disposalMode, toWarehouseId, toLocationId },
           },
           key,
         );
-        void loadTodos(applyDocType);
+        await refreshActiveSelection(activeDoc, applyDocType);
         return res;
-      }, `报废执行 (${selectedApply.docNo})`);
+      }, `报废执行 (${activeDoc.docNo})`);
       return;
     }
 
@@ -132,27 +154,28 @@ export default function OtherScrapWorkPage() {
       return;
     }
 
+    const activeDoc = selectedApply;
     const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
       warehouseId,
       locationId,
       toWarehouseId: mode === 'inv_scrap' && disposalMode === 'scrap_transfer_in' ? toWarehouseId : undefined,
       toLocationId: mode === 'inv_scrap' && disposalMode === 'scrap_transfer_in' ? toLocationId : undefined,
-      sourcePage: selectedApply?.docType,
-      sourceId: selectedApply?.id,
+      sourcePage: activeDoc?.docType,
+      sourceId: activeDoc?.id,
     });
 
     void submitState.submit(async (key) => {
       const res = await pdaApi.submitDocument(
         mode,
         {
-          sourceDocType: selectedApply?.docType,
-          sourceDocId: selectedApply?.id,
-          warehouseId: warehouseId ?? selectedApply?.warehouseId,
+          sourceDocType: activeDoc?.docType,
+          sourceDocId: activeDoc?.id,
+          warehouseId: warehouseId ?? activeDoc?.warehouseId,
           toWarehouseId:
             mode === 'inv_scrap' && disposalMode === 'scrap_transfer_in'
               ? toWarehouseId
               : undefined,
-          noSource: !selectedApply,
+          noSource: !activeDoc,
           submitAndExecute: true,
           remark: reason || undefined,
           extraFields:
@@ -169,7 +192,7 @@ export default function OtherScrapWorkPage() {
         key,
       );
       setScannedEntries([]);
-      void loadTodos(applyDocType);
+      await refreshActiveSelection(activeDoc, applyDocType);
       return res;
     }, mode === 'oth_in' ? '其他入库' : mode === 'oth_out' ? '其他出库' : '报废执行');
   };

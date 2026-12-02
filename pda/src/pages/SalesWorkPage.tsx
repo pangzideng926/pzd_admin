@@ -36,14 +36,35 @@ export default function SalesWorkPage() {
         ? 'sal_delivery'
         : 'sal_delivery';
 
-  const loadTodos = useCallback(async (dt: string) => {
+  const loadTodos = useCallback(async (dt: string): Promise<PdaTodoDocDto[]> => {
     try {
       const list = await pdaApi.getTodos(dt);
-      setTodos(Array.isArray(list) ? list : []);
+      const items = Array.isArray(list) ? list : [];
+      setTodos(items);
+      return items;
     } catch {
       setTodos([]);
+      return [];
     }
   }, []);
+
+  const refreshActiveSelection = useCallback(
+    async (activeDoc: PdaDocumentDetailDto | null, dt: string) => {
+      const nextTodos = await loadTodos(dt);
+      if (!activeDoc) return;
+      if (!nextTodos.some((t) => t.id === activeDoc.id)) {
+        setSelectedDoc(null);
+        return;
+      }
+      try {
+        const refreshed = await pdaApi.getDocument(activeDoc.docType || dt, activeDoc.id);
+        setSelectedDoc(refreshed.progress === 2 ? null : refreshed);
+      } catch {
+        setSelectedDoc(null);
+      }
+    },
+    [loadTodos],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -119,13 +140,14 @@ export default function SalesWorkPage() {
     }
 
     if (mode === 'delivery_exec' && selectedDoc) {
+      const activeDoc = selectedDoc;
       void submitState.submit(async (key) => {
         const res = await pdaApi.executeDocumentAction(
           'sal_delivery',
-          selectedDoc.id,
+          activeDoc.id,
           'Execute',
           {
-            expectedVersion: selectedDoc.version,
+            expectedVersion: activeDoc.version,
             allowFifoOverride,
             overrideReason: allowFifoOverride ? overrideReason : undefined,
             payload:
@@ -142,28 +164,29 @@ export default function SalesWorkPage() {
           key,
         );
         setScannedEntries([]);
-        void loadTodos(todoDocType);
+        await refreshActiveSelection(activeDoc, todoDocType);
         return res;
-      }, `发货单出库 (${selectedDoc.docNo})`);
+      }, `发货单出库 (${activeDoc.docNo})`);
       return;
     }
 
+    const activeDoc = selectedDoc;
     const targetDocType = mode === 'sal_return' ? 'sal_return' : 'sal_delivery';
     const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
       warehouseId,
       locationId,
-      sourcePage: selectedDoc?.docType ?? undefined,
-      sourceId: selectedDoc?.id,
+      sourcePage: activeDoc?.docType ?? undefined,
+      sourceId: activeDoc?.id,
     });
 
     void submitState.submit(async (key) => {
       const res = await pdaApi.submitDocument(
         targetDocType,
         {
-          sourceDocNo: selectedDoc?.docNo,
-          partnerId: selectedDoc?.partnerId,
-          warehouseId: warehouseId ?? selectedDoc?.warehouseId,
-          noSource: mode === 'sal_return' && !selectedDoc,
+          sourceDocNo: activeDoc?.docNo,
+          partnerId: activeDoc?.partnerId,
+          warehouseId: warehouseId ?? activeDoc?.warehouseId,
+          noSource: mode === 'sal_return' && !activeDoc,
           submitAndExecute: true,
           extraFields: allowFifoOverride
             ? { allowFifoOverride: true, overrideReason }
@@ -174,7 +197,7 @@ export default function SalesWorkPage() {
         key,
       );
       setScannedEntries([]);
-      void loadTodos(todoDocType);
+      await refreshActiveSelection(activeDoc, todoDocType);
       return res;
     }, mode === 'sal_return' ? '销售退货入库' : '按单直接发货');
   };

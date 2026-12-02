@@ -44,14 +44,35 @@ export default function PurchaseWorkPage() {
 
   const submitState = usePdaSubmit({ actionLabel: '采购作业提交' });
 
-  const loadTodos = useCallback(async (docType: string) => {
+  const loadTodos = useCallback(async (docType: string): Promise<PdaTodoDocDto[]> => {
     try {
       const list = await pdaApi.getTodos(docType);
-      setTodos(Array.isArray(list) ? list : []);
+      const items = Array.isArray(list) ? list : [];
+      setTodos(items);
+      return items;
     } catch {
       setTodos([]);
+      return [];
     }
   }, []);
+
+  const refreshActiveSelection = useCallback(
+    async (activeDoc: PdaDocumentDetailDto | null, docType: string) => {
+      const nextTodos = await loadTodos(docType);
+      if (!activeDoc) return;
+      if (!nextTodos.some((t) => t.id === activeDoc.id)) {
+        setSelectedDoc(null);
+        return;
+      }
+      try {
+        const refreshed = await pdaApi.getDocument(activeDoc.docType || docType, activeDoc.id);
+        setSelectedDoc(refreshed.progress === 2 ? null : refreshed);
+      } catch {
+        setSelectedDoc(null);
+      }
+    },
+    [loadTodos],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -135,14 +156,15 @@ export default function PurchaseWorkPage() {
     if (!selectedDoc) return;
 
     if (mode === 'pur_iqc') {
-      const firstLine = selectedDoc.lines[0];
+      const activeDoc = selectedDoc;
+      const firstLine = activeDoc.lines[0];
       void submitState.submit(async (key) => {
-        return pdaApi.executeDocumentAction(
+        const res = await pdaApi.executeDocumentAction(
           'pur_iqc',
-          selectedDoc.id,
+          activeDoc.id,
           'Execute',
           {
-            expectedVersion: selectedDoc.version,
+            expectedVersion: activeDoc.version,
             lineId: firstLine?.id,
             payload: {
               conclusion: iqcConclusion,
@@ -152,7 +174,9 @@ export default function PurchaseWorkPage() {
           },
           key,
         );
-      }, `来料检验提交 (${selectedDoc.docNo})`);
+        await refreshActiveSelection(activeDoc, sourceDocType);
+        return res;
+      }, `来料检验提交 (${activeDoc.docNo})`);
       return;
     }
 
@@ -161,20 +185,21 @@ export default function PurchaseWorkPage() {
       return;
     }
 
+    const activeDoc = selectedDoc;
     const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
       warehouseId,
       locationId,
-      sourcePage: selectedDoc.docType || sourceDocType,
-      sourceId: selectedDoc.id,
+      sourcePage: activeDoc.docType || sourceDocType,
+      sourceId: activeDoc.id,
     });
 
     void submitState.submit(async (key) => {
       const res = await pdaApi.submitDocument(
         mode,
         {
-          sourceDocNo: selectedDoc.docNo,
-          partnerId: selectedDoc.partnerId,
-          warehouseId: warehouseId ?? selectedDoc.warehouseId,
+          sourceDocNo: activeDoc.docNo,
+          partnerId: activeDoc.partnerId,
+          warehouseId: warehouseId ?? activeDoc.warehouseId,
           submitAndExecute: true,
           lines,
           barcodes,
@@ -182,9 +207,9 @@ export default function PurchaseWorkPage() {
         key,
       );
       setScannedEntries([]);
-      void loadTodos(sourceDocType);
+      await refreshActiveSelection(activeDoc, sourceDocType);
       return res;
-    }, `${MODE_OPTIONS.find((m) => m.mode === mode)?.label} (${selectedDoc.docNo})`);
+    }, `${MODE_OPTIONS.find((m) => m.mode === mode)?.label} (${activeDoc.docNo})`);
   };
 
   const activeModeMeta = MODE_OPTIONS.find((m) => m.mode === mode)!;
