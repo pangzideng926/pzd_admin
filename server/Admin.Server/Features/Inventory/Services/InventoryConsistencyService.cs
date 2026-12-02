@@ -66,6 +66,13 @@ public sealed class InventoryConsistencyService(
                 .OrderBy(l => l.Id)
                 .ToListAsync(ct);
 
+            var barcodedLedgerIds = db.DbMaintenance.IsAnyTable("inv_ledger_barcode", false)
+                ? (await db.Queryable<InvLedgerBarcode>()
+                        .Select(lb => lb.LedgerId)
+                        .ToListAsync(ct))
+                    .ToHashSet()
+                : [];
+
             var transits = await db.Queryable<InvInTransit>()
                 .ToListAsync(ct);
 
@@ -79,6 +86,15 @@ public sealed class InventoryConsistencyService(
                          || string.Equals(m.ControlType, MaterialControlTypes.Lot, StringComparison.OrdinalIgnoreCase))
                 .Select(m => m.Id)
                 .ToHashSet();
+
+            var unbarcodedLedgerNetByDim = ledgers
+                .Where(l => trackedMaterialIds.Contains(l.MaterialId) && !barcodedLedgerIds.Contains(l.Id))
+                .GroupBy(l => new InventoryDimensionKey(l.MaterialId, l.WarehouseId, l.LocationId, l.LotNo))
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.Sum(x => string.Equals(x.Direction, InventoryDirections.In, StringComparison.OrdinalIgnoreCase)
+                        ? x.Qty
+                        : -x.Qty));
 
             var barcodeQtyByDim = barcodes
                 .Where(b => b.MaterialId.HasValue && (trackedMaterialIds.Contains(b.MaterialId.Value)
@@ -103,7 +119,9 @@ public sealed class InventoryConsistencyService(
                 balanceByDim.TryGetValue(dim, out var bal);
                 barcodeQtyByDim.TryGetValue(dim, out var bcQty);
                 var balQty = bal?.OnHand ?? 0m;
-                var diff = balQty - bcQty;
+                var unbarcodedNet = Math.Max(0m, unbarcodedLedgerNetByDim.GetValueOrDefault(dim, 0m));
+                var expectedBarcodeQty = Math.Max(0m, balQty - unbarcodedNet);
+                var diff = expectedBarcodeQty - bcQty;
 
                 if (diff != 0m)
                 {
@@ -114,14 +132,18 @@ public sealed class InventoryConsistencyService(
                         needsCheckBalanceIds.Add(bal.Id);
                     }
 
+                    var message = unbarcodedNet > 0m
+                        ? $"条码在库合计 {bcQty:0.######} 与应有条码在库 {expectedBarcodeQty:0.######}（账面 {balQty:0.######}，无码流水净额 {unbarcodedNet:0.######}）不一致"
+                        : $"条码在库合计 {bcQty:0.######} 与账面在库 {balQty:0.######} 不一致";
+
                     checkRows.Add(CreateCheckRow(
                         tenantId, userId, now, checkDate, runId, traceId,
                         InventoryCheckRules.C01, InventoryCheckStatuses.Mismatch,
                         dim.MaterialId, dim.WarehouseId, dim.LocationId, dim.NormalizedLotNo,
-                        balQty, bcQty, diff,
+                        expectedBarcodeQty, bcQty, diff,
                         diff > 0m ? "balance_over" : "balance_short",
                         marked,
-                        $"条码在库合计 {bcQty:0.######} 与账面在库 {balQty:0.######} 不一致"));
+                        message));
                 }
             }
 
@@ -290,11 +312,19 @@ public sealed class InventoryConsistencyService(
                     $"在途记录与调拨在途流水一致（在途合计 {openTransitSum:0.######}）"));
             }
 
-            // 标记待核（绝不修改 OnHand / Locked）
+            // 标记待核及恢复一致行复位（绝不修改 OnHand / Locked）
             var newlyMarkedCount = 0;
-            if (needsCheckBalanceIds.Count > 0)
+            var toResetBalances = balances
+                .Where(b => b.NeedsCheck && !needsCheckBalanceIds.Contains(b.Id))
+                .ToList();
+            var toTouchIds = needsCheckBalanceIds
+                .Concat(toResetBalances.Select(b => b.Id))
+                .Distinct()
+                .OrderBy(id => id)
+                .ToList();
+            if (toTouchIds.Count > 0)
             {
-                await dbLockManager.LockRowsAsync(db, "inv_balance", needsCheckBalanceIds.OrderBy(id => id), ct);
+                await dbLockManager.LockRowsAsync(db, "inv_balance", toTouchIds, ct);
                 foreach (var bal in balances.Where(b => needsCheckBalanceIds.Contains(b.Id)))
                 {
                     if (!bal.NeedsCheck)
@@ -302,6 +332,16 @@ public sealed class InventoryConsistencyService(
                         newlyMarkedCount++;
                     }
                     bal.NeedsCheck = true;
+                    bal.UpdatedBy = userId;
+                    bal.UpdatedAt = now;
+                    await db.Updateable(bal)
+                        .UpdateColumns(b => new { b.NeedsCheck, b.UpdatedBy, b.UpdatedAt })
+                        .ExecuteCommandAsync(ct);
+                }
+
+                foreach (var bal in toResetBalances)
+                {
+                    bal.NeedsCheck = false;
                     bal.UpdatedBy = userId;
                     bal.UpdatedAt = now;
                     await db.Updateable(bal)

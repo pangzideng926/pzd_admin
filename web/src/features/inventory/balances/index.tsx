@@ -253,17 +253,19 @@ export default function InventoryBalancesPage() {
     {
       accessorKey: 'available',
       header: '可用',
-      cell: ({ row }) => (
-        <span
-          className={`font-semibold tabular-nums ${
-            row.original.needsCheck
-              ? 'text-destructive line-through'
-              : 'text-emerald-600 dark:text-emerald-400'
-          }`}
-        >
-          {formatQty(row.original.available)}
-        </span>
-      ),
+      cell: ({ row }) =>
+        row.original.needsCheck ? (
+          <span className="inline-flex items-center gap-1.5 font-semibold text-amber-600 tabular-nums dark:text-amber-400">
+            <span>{formatQty(0)}</span>
+            <Badge variant="warning" className="px-1 py-0 text-[10px]">
+              待核
+            </Badge>
+          </span>
+        ) : (
+          <span className="font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
+            {formatQty(row.original.available)}
+          </span>
+        ),
     },
     {
       accessorKey: 'inTransitQty',
@@ -607,9 +609,17 @@ export default function InventoryBalancesPage() {
                     </div>
                   </div>
                   <div className="rounded-md border border-border bg-background px-3 py-2">
-                    <div className="text-xs text-muted-foreground">可用数量</div>
-                    <div className="mt-0.5 text-lg font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
-                      {formatQty(drillBalance.available)}
+                    <div className="text-xs text-muted-foreground">
+                      {drillBalance.needsCheck ? '可用数量（待核冻结）' : '可用数量'}
+                    </div>
+                    <div
+                      className={`mt-0.5 text-lg font-semibold tabular-nums ${
+                        drillBalance.needsCheck
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {formatQty(drillBalance.needsCheck ? 0 : drillBalance.available)}
                     </div>
                   </div>
                   <div className="rounded-md border border-border bg-background px-3 py-2">

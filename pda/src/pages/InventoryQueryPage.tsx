@@ -185,9 +185,15 @@ export default function InventoryQueryPage() {
                     <span>
                       {b.materialCode} · {b.materialName}
                     </span>
-                    <span className="font-mono text-sm text-emerald-700 tabular-nums">
-                      可用 {b.available}
-                    </span>
+                    {b.needsCheck ? (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-amber-800 tabular-nums">
+                        可用 0（待核）
+                      </span>
+                    ) : (
+                      <span className="font-mono text-sm text-emerald-700 tabular-nums">
+                        可用 {b.available}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-1 text-[11px] text-slate-600">
                     {b.warehouseName} / {b.locationCode} · 批次 {b.lotNo || '无'}

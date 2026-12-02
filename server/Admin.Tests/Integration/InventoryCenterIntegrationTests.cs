@@ -1183,7 +1183,7 @@ public sealed class InventoryCenterIntegrationTests
         c04DiffTypes.Should().Contain("transit_invalid");
         c04DiffTypes.Should().Contain("transit_short");
 
-        // 现存量不应被静默修正，仍为 99 且 NeedsCheck=true
+        // 待核行在现存量接口与 PDA 查询中也应将可用量返回为 0（与出库口径一致）
         var balRes = await client.SendAsync(Authorized(
             HttpMethod.Get,
             $"/api/v1/inventory/balances?materialId={fx.MatLot.Id}&needsCheckOnly=true",
@@ -1193,7 +1193,20 @@ public sealed class InventoryCenterIntegrationTests
             .GetProperty("data").GetProperty("items").EnumerateArray().ToList();
         balItems.Should().ContainSingle();
         balItems[0].GetProperty("onHand").GetDecimal().Should().Be(99m);
+        balItems[0].GetProperty("available").GetDecimal().Should().Be(0m);
         balItems[0].GetProperty("needsCheck").GetBoolean().Should().BeTrue();
+
+        var pdaBalRes = await client.SendAsync(Authorized(
+            HttpMethod.Get,
+            $"/api/v1/pda/inventory/balances?materialId={fx.MatLot.Id}&warehouseId={fx.Wh1.Id}",
+            token));
+        pdaBalRes.StatusCode.Should().Be(HttpStatusCode.OK, await pdaBalRes.Content.ReadAsStringAsync());
+        var pdaBalItems = (await pdaBalRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        pdaBalItems.Should().Contain(b =>
+            b.GetProperty("needsCheck").GetBoolean()
+            && b.GetProperty("onHand").GetDecimal() == 99m
+            && b.GetProperty("available").GetDecimal() == 0m);
 
         // 待核行出库可用按 0 拦截
         using (var scope = app.Factory.Services.CreateScope())
@@ -1390,5 +1403,110 @@ public sealed class InventoryCenterIntegrationTests
         brokenData.GetProperty("hasBrokenLink").GetBoolean().Should().BeTrue();
         brokenData.GetProperty("nodes").EnumerateArray().Should().Contain(n =>
             !string.IsNullOrWhiteSpace(n.GetProperty("brokenReason").GetString()));
+    }
+
+    [Fact]
+    public async Task ConsistencyCheck_LotMaterialWithoutBarcodes_ShouldNotMarkNeedsCheck_AndAllowOutbound()
+    {
+        using var app = new InventoryAppFactory();
+        var client = app.CreateClient();
+        var fx = await SeedFixtureAsync(app.Factory.Services);
+        var token = await LoginAsync(client);
+
+        // 批号管控物料无条码入库（模拟批号物料暂收入库不生成批号条码）
+        using (var scope = app.Factory.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            using var _ = ActAs(sp, fx.TenantId, fx.AdminUserId);
+            var stockExec = sp.GetRequiredService<IStockExecution>();
+
+            await stockExec.InboundAsync(new StockInboundRequest
+            {
+                IdempotencyKey = "lot-nobc-in-1",
+                SourcePage = "pur_temp_receipt",
+                SourceId = 9601,
+                SourceNo = "PTR-NOBC-1",
+                ChangeType = InventoryChangeTypes.TempReceiveInbound,
+                Lines =
+                [
+                    new StockInboundLine
+                    {
+                        MaterialId = fx.MatLot.Id,
+                        WarehouseId = fx.Wh1.Id,
+                        LocationId = fx.Loc1.Id,
+                        LotNo = "LOT-NOBC-01",
+                        Qty = 5m
+                    }
+                ]
+            });
+        }
+
+        // 手动触发一致性核对
+        var runRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/inventory/checks/run", token));
+        runRes.StatusCode.Should().Be(HttpStatusCode.OK, await runRes.Content.ReadAsStringAsync());
+        var runData = (await runRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var results = runData.GetProperty("results").EnumerateArray().ToList();
+        results.Should().NotContain(r => r.GetProperty("ruleCode").GetString() == "C-01" && r.GetProperty("status").GetString() == "mismatch");
+
+        // 现存量与 PDA 查询均不应标记待核，且可用量 = 5
+        var balRes = await client.SendAsync(Authorized(
+            HttpMethod.Get,
+            $"/api/v1/inventory/balances?materialId={fx.MatLot.Id}",
+            token));
+        balRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var balItems = (await balRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        balItems.Should().ContainSingle();
+        balItems[0].GetProperty("needsCheck").GetBoolean().Should().BeFalse();
+        balItems[0].GetProperty("onHand").GetDecimal().Should().Be(5m);
+        balItems[0].GetProperty("available").GetDecimal().Should().Be(5m);
+
+        var pdaBalRes = await client.SendAsync(Authorized(
+            HttpMethod.Get,
+            $"/api/v1/pda/inventory/balances?materialId={fx.MatLot.Id}&warehouseId={fx.Wh1.Id}",
+            token));
+        pdaBalRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var pdaBalItems = (await pdaBalRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        pdaBalItems.Should().ContainSingle();
+        pdaBalItems[0].GetProperty("needsCheck").GetBoolean().Should().BeFalse();
+        pdaBalItems[0].GetProperty("available").GetDecimal().Should().Be(5m);
+
+        // 出库 1 件应顺利通过，剩余可用量 = 4
+        using (var scope = app.Factory.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            using var _ = ActAs(sp, fx.TenantId, fx.AdminUserId);
+            var stockExec = sp.GetRequiredService<IStockExecution>();
+
+            await stockExec.OutboundAsync(new StockOutboundRequest
+            {
+                IdempotencyKey = "lot-nobc-out-1",
+                SourcePage = "oth_out",
+                SourceId = 9602,
+                SourceNo = "OO-NOBC-1",
+                ChangeType = InventoryChangeTypes.OtherOutbound,
+                Lines =
+                [
+                    new StockOutboundLine
+                    {
+                        MaterialId = fx.MatLot.Id,
+                        WarehouseId = fx.Wh1.Id,
+                        LocationId = fx.Loc1.Id,
+                        LotNo = "LOT-NOBC-01",
+                        Qty = 1m
+                    }
+                ]
+            });
+        }
+
+        var afterBalRes = await client.SendAsync(Authorized(
+            HttpMethod.Get,
+            $"/api/v1/inventory/balances?materialId={fx.MatLot.Id}",
+            token));
+        var afterItem = (await afterBalRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("items")[0];
+        afterItem.GetProperty("onHand").GetDecimal().Should().Be(4m);
+        afterItem.GetProperty("available").GetDecimal().Should().Be(4m);
     }
 }

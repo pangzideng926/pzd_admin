@@ -1048,7 +1048,7 @@ public sealed partial class InventoryQueryService(
             locations.TryGetValue(b.LocationId, out var loc);
             transitByDim.TryGetValue((b.MaterialId, b.WarehouseId, b.LocationId, b.LotNo), out var inTransit);
 
-            var available = b.Available;
+            var available = b.NeedsCheck ? 0m : Math.Max(0m, b.Available);
             var safetyStock = mat?.SafetyStock ?? 0m;
             var isBelowSafety = safetyStock > 0m && available < safetyStock;
 
