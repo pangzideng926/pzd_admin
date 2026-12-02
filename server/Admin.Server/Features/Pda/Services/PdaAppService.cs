@@ -163,6 +163,10 @@ public sealed partial class PdaAppService(
                 $"条码「{resolved.Barcode.Code}」已在本单扫描，请勿重复作业");
         }
 
+        var effectiveDocType = request.GetEffectiveDocType();
+        var effectiveDocId = request.GetEffectiveDocumentId();
+        var isQueryOnly = string.Equals(request.Scene?.Trim(), "query", StringComparison.OrdinalIgnoreCase);
+
         // 3. 解析预期物料集合与预期批号
         var (expectedMaterialIds, expectedLotNo) = await ResolveExpectedMaterialContextAsync(request, ct);
 
@@ -179,10 +183,42 @@ public sealed partial class PdaAppService(
                 return BuildInvalidScan(resolved, "container_held", $"容器「{resolved.Container.Code}」已挂起（原因：{resolved.Container.HoldReason}）");
             }
 
-            if ((expectedMaterialIds.Count > 0 || !string.IsNullOrWhiteSpace(request.DocType))
+            if ((expectedMaterialIds.Count > 0 || !string.IsNullOrWhiteSpace(effectiveDocType))
                 && resolved.ExpandedBarcodes.Count == 0)
             {
                 return BuildInvalidScan(resolved, "empty_container", $"容器「{resolved.Container?.Code ?? raw}」为空，没有可核对的物料条码");
+            }
+        }
+
+        // 3b. 作业场景下校验条码生效状态（作废/挂起）与流转状态
+        if (!isQueryOnly)
+        {
+            var statusCheckBarcodes = string.Equals(resolved.Kind, ScanResolveKinds.Container, StringComparison.OrdinalIgnoreCase)
+                ? resolved.ExpandedBarcodes
+                : resolved.Barcode is not null
+                    ? (IReadOnlyList<BcBarcodeDto>)[resolved.Barcode]
+                    : [];
+
+            foreach (var bc in statusCheckBarcodes)
+            {
+                if (!string.Equals(bc.ValidStatus, BarcodeValidStatuses.Normal, StringComparison.OrdinalIgnoreCase))
+                {
+                    return BuildInvalidScan(resolved, "barcode_void", $"条码「{bc.Code}」已作废，不允许作业");
+                }
+
+                if (bc.IsHeld)
+                {
+                    return BuildInvalidScan(resolved, "barcode_held", $"条码「{bc.Code}」已挂起（原因：{bc.HoldReason}）");
+                }
+
+                if (!string.IsNullOrWhiteSpace(effectiveDocType))
+                {
+                    var flowError = CheckBarcodeFlowStatusForOperation(bc, effectiveDocType, request.Scene);
+                    if (flowError is not null)
+                    {
+                        return BuildInvalidScan(resolved, "barcode_flow_status_invalid", flowError);
+                    }
+                }
             }
         }
 
@@ -207,7 +243,7 @@ public sealed partial class PdaAppService(
         }
 
         // 6. 校验暂收/入库跨未完成单据条码占用冲突
-        if (PdaBizDedupService.IsPurchaseDedupDocType(request.DocType))
+        if (PdaBizDedupService.IsPurchaseDedupDocType(effectiveDocType))
         {
             var conflict = await CheckPurchaseDedupForScanAsync(request, resolved, ct);
             if (conflict is not null)
@@ -219,9 +255,9 @@ public sealed partial class PdaAppService(
         // 7. 若传入已有单据上下文，触发通用单据内核 ScanAsync 门禁校验
         long? matchedLineId = null;
         IReadOnlyList<string> warnings = [];
-        if (!string.IsNullOrWhiteSpace(request.DocType)
-            && request.DocumentId is > 0
-            && docTypeRegistry.TryGet(request.DocType.Trim(), out var def))
+        if (!string.IsNullOrWhiteSpace(effectiveDocType)
+            && effectiveDocId is > 0
+            && docTypeRegistry.TryGet(effectiveDocType, out var def))
         {
             try
             {
@@ -229,7 +265,7 @@ public sealed partial class PdaAppService(
                 {
                     DocType = def.Code,
                     ScanValue = raw,
-                    DocumentId = request.DocumentId,
+                    DocumentId = effectiveDocId,
                     LineId = request.LineId
                 }, ct);
                 matchedLineId = docScanRes.MatchedLineId;
@@ -1153,10 +1189,10 @@ public sealed partial class PdaAppService(
             lookupType = request.SourceDocType.Trim();
             lookupId = request.SourceDocId.Value;
         }
-        else if (!string.IsNullOrWhiteSpace(request.DocType) && request.DocumentId is > 0)
+        else if (!string.IsNullOrWhiteSpace(request.GetEffectiveDocType()) && request.GetEffectiveDocumentId() is > 0)
         {
-            lookupType = request.DocType.Trim();
-            lookupId = request.DocumentId.Value;
+            lookupType = request.GetEffectiveDocType();
+            lookupId = request.GetEffectiveDocumentId();
         }
 
         if (lookupType is not null && lookupId is > 0 && docTypeRegistry.TryGet(lookupType, out _))
@@ -1294,15 +1330,84 @@ public sealed partial class PdaAppService(
         }
 
         return await bizDedupService.CheckScanConflictAsync(
-            request.DocType!,
+            request.GetEffectiveDocType()!,
             ids,
             codes,
             containers,
-            request.DocumentId,
+            request.GetEffectiveDocumentId(),
             request.SourceDocType,
             request.SourceDocId,
             ct);
     }
+
+    private static string? CheckBarcodeFlowStatusForOperation(BcBarcodeDto bc, string docType, string? scene)
+    {
+        var normalizedType = docType.Trim().ToLowerInvariant();
+        var flow = BarcodeFlowStatuses.Normalize(bc.FlowStatus);
+        var normalizedScene = scene?.Trim().ToLowerInvariant();
+
+        switch (normalizedType)
+        {
+            case "pur_receive":
+                if (flow is not (BarcodeFlowStatuses.Created or BarcodeFlowStatuses.Issued))
+                {
+                    return $"条码「{bc.Code}」当前状态为「{FormatFlowStatusLabel(flow)}」，暂收仅允许未入库条码";
+                }
+                return null;
+
+            case "pur_receipt":
+            case "pur_temp_receipt":
+            case "oth_in":
+            case "sal_return":
+            case "stk_adjust":
+                if (flow == BarcodeFlowStatuses.InStock)
+                {
+                    return $"条码「{bc.Code}」已在库，不能重复入库";
+                }
+                if (flow == BarcodeFlowStatuses.InTransit)
+                {
+                    return $"条码「{bc.Code}」处于在途状态，请走调入确认";
+                }
+                if (flow is not (BarcodeFlowStatuses.Created or BarcodeFlowStatuses.Received or BarcodeFlowStatuses.Issued))
+                {
+                    return $"条码「{bc.Code}」当前状态为「{FormatFlowStatusLabel(flow)}」，不允许入库作业";
+                }
+                return null;
+
+            case "inv_transfer" when normalizedScene == "transfer_in":
+                if (flow != BarcodeFlowStatuses.InTransit)
+                {
+                    return $"条码「{bc.Code}」当前状态为「{FormatFlowStatusLabel(flow)}」，调入确认仅允许在途条码";
+                }
+                return null;
+
+            case "sal_delivery":
+            case "pur_return":
+            case "oth_out":
+            case "inv_scrap":
+            case "inv_move":
+            case "inv_transfer":
+                if (flow != BarcodeFlowStatuses.InStock)
+                {
+                    return $"条码「{bc.Code}」尚未入库（当前状态：{FormatFlowStatusLabel(flow)}），不允许出库/移库";
+                }
+                return null;
+
+            default:
+                return null;
+        }
+    }
+
+    private static string FormatFlowStatusLabel(string flowStatus)
+        => BarcodeFlowStatuses.Normalize(flowStatus) switch
+        {
+            BarcodeFlowStatuses.Created => "创建",
+            BarcodeFlowStatuses.Received => "暂收",
+            BarcodeFlowStatuses.InStock => "在库",
+            BarcodeFlowStatuses.InTransit => "在途",
+            BarcodeFlowStatuses.Issued => "已出库",
+            _ => flowStatus
+        };
 
     private static PdaScanCheckResultDto BuildInvalidScan(
         ScanResolveResultDto resolved,

@@ -179,12 +179,16 @@ export interface ScanDocumentDto {
 
 export interface PdaScanRequest {
   scanValue: string;
+  docType?: string;
+  documentId?: string;
+  scene?: string;
   expectedMaterialId?: string;
   sourceDocType?: string;
   sourceDocId?: string;
   targetDocType?: string;
   currentDocId?: string;
   alreadyScannedContainers?: string[];
+  alreadyScannedBarcodes?: string[];
   lineId?: string;
 }
 

@@ -90,7 +90,10 @@ public sealed class PdaScanRequest
     public string Value { get; set; } = string.Empty;
     public string? ScanValue { get; set; }
     public string? DocType { get; set; }
+    public string? TargetDocType { get; set; }
     public long? DocumentId { get; set; }
+    public long? CurrentDocId { get; set; }
+    public string? Scene { get; set; }
     public long? LineId { get; set; }
     public long? ExpectedMaterialId { get; set; }
     public string? ExpectedLotNo { get; set; }
@@ -101,6 +104,16 @@ public sealed class PdaScanRequest
 
     public string GetEffectiveValue()
         => !string.IsNullOrWhiteSpace(Value) ? Value.Trim() : ScanValue?.Trim() ?? string.Empty;
+
+    public string? GetEffectiveDocType()
+        => !string.IsNullOrWhiteSpace(DocType)
+            ? DocType.Trim()
+            : string.IsNullOrWhiteSpace(TargetDocType) ? null : TargetDocType.Trim();
+
+    public long? GetEffectiveDocumentId()
+        => DocumentId is > 0
+            ? DocumentId
+            : CurrentDocId is > 0 ? CurrentDocId : null;
 }
 
 /// <summary>

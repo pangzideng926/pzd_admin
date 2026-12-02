@@ -871,6 +871,101 @@ public sealed class PdaFlowTests
     }
 
     [Fact]
+    public async Task PdaScan_VoidHeldAndInvalidFlowStatus_ShouldBeRejectedImmediately()
+    {
+        using var app = new PdaAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedMasterDataAsync(app);
+
+        using var client = app.CreateClient();
+        var token = await LoginAppAsync(client);
+
+        // 生成 3 个批号码：一个作废，一个保持 created（未入库），一个入库（in_stock）
+        var genRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/barcodes/generate",
+            token,
+            new { previewOnly = false, kind = "lot", materialId = fx.LotMaterialAId, lotNo = "LOT-SCAN-01", totalQty = 15m, perPackQty = 5m }));
+        genRes.StatusCode.Should().Be(HttpStatusCode.OK, await genRes.Content.ReadAsStringAsync());
+        var bcs = JsonSerializer.Deserialize<JsonElement>(await genRes.Content.ReadAsStringAsync(), JsonOptions)
+            .GetProperty("data").GetProperty("barcodes").EnumerateArray().ToList();
+        var voidCode = bcs[0].GetProperty("code").GetString()!;
+        var createdCode = bcs[1].GetProperty("code").GetString()!;
+        var inStockId = ReadLong(bcs[2].GetProperty("id"));
+        var inStockCode = bcs[2].GetProperty("code").GetString()!;
+
+        var voidRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/barcodes/{voidCode}/actions/void",
+            token,
+            new { reason = "扫码测试作废" }));
+        voidRes.StatusCode.Should().Be(HttpStatusCode.OK, await voidRes.Content.ReadAsStringAsync());
+
+        var putInRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/oth_in/submit",
+            token,
+            new
+            {
+                warehouseId = fx.Wh1Id,
+                submitAndExecute = true,
+                lines = new[]
+                {
+                    new { sort = 1, materialId = fx.LotMaterialAId, uomId = fx.UomId, qty = 5m, warehouseId = fx.Wh1Id, locationId = fx.Loc1AId, lotNo = "LOT-SCAN-01" }
+                },
+                barcodes = new[]
+                {
+                    new { lineSort = 1, barcodeId = inStockId, barcodeCode = inStockCode, materialId = fx.LotMaterialAId, lotNo = "LOT-SCAN-01", qty = 5m }
+                }
+            },
+            $"in-lot-{Guid.NewGuid():N}"));
+        putInRes.StatusCode.Should().Be(HttpStatusCode.OK, await putInRes.Content.ReadAsStringAsync());
+
+        // 1. 采购入库扫作废条码 -> valid=false
+        var scanVoidRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/scan",
+            token,
+            new { value = voidCode, docType = "pur_receipt" }));
+        scanVoidRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var scanVoidData = JsonSerializer.Deserialize<JsonElement>(await scanVoidRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        scanVoidData.GetProperty("valid").GetBoolean().Should().BeFalse();
+        scanVoidData.GetProperty("errorCode").GetString().Should().Be("barcode_void");
+
+        // 2. 销售发货扫未入库（created）条码 -> valid=false
+        var scanCreatedOutRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/scan",
+            token,
+            new { value = createdCode, docType = "sal_delivery" }));
+        scanCreatedOutRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var scanCreatedOutData = JsonSerializer.Deserialize<JsonElement>(await scanCreatedOutRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        scanCreatedOutData.GetProperty("valid").GetBoolean().Should().BeFalse();
+        scanCreatedOutData.GetProperty("errorCode").GetString().Should().Be("barcode_flow_status_invalid");
+
+        // 3. 采购入库扫已在库（in_stock）条码 -> valid=false（兼容旧参数 targetDocType）
+        var scanInStockInRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/scan",
+            token,
+            new { scanValue = inStockCode, targetDocType = "pur_receipt" }));
+        scanInStockInRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var scanInStockInData = JsonSerializer.Deserialize<JsonElement>(await scanInStockInRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        scanInStockInData.GetProperty("valid").GetBoolean().Should().BeFalse();
+        scanInStockInData.GetProperty("errorCode").GetString().Should().Be("barcode_flow_status_invalid");
+
+        // 4. 万能扫码 GET /pda/scan/{value} 仍能识别并查看作废条码信息
+        var scanQueryRes = await client.SendAsync(Authorized(
+            HttpMethod.Get,
+            $"/api/v1/pda/scan/{voidCode}",
+            token));
+        scanQueryRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var scanQueryData = JsonSerializer.Deserialize<JsonElement>(await scanQueryRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        scanQueryData.GetProperty("matched").GetBoolean().Should().BeTrue();
+        scanQueryData.GetProperty("valid").GetBoolean().Should().BeTrue();
+    }
+
+    [Fact]
     public async Task PdaBarcodeAndContainerOps_GenerateReprintSplitMerge_PackUnpackTransfer_ShouldSucceed()
     {
         using var app = new PdaAppFactory();

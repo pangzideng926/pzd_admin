@@ -109,10 +109,13 @@ export default function PurchaseWorkPage() {
       try {
         const res = await pdaApi.checkScan({
           scanValue: value,
+          docType: mode,
+          documentId:
+            selectedDoc.docType === mode ? selectedDoc.id : undefined,
           sourceDocType: selectedDoc.docType || sourceDocType,
           sourceDocId: selectedDoc.id,
-          targetDocType: mode,
           alreadyScannedContainers: getScannedContainers(scannedEntries),
+          alreadyScannedBarcodes: scannedEntries.map((e) => e.barcodeCode),
         });
 
         const merged = mergeScanResultIntoEntries(scannedEntries, res, selectedDoc.lines);

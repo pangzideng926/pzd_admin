@@ -30,7 +30,11 @@ public sealed class PdaController(
 
     [HttpGet("scan/{value}")]
     public async Task<ApiResult<PdaScanCheckResultDto>> ScanGet(string value, CancellationToken ct)
-        => ApiResult.Ok(await pdaAppService.ScanAsync(new PdaScanRequest { Value = Uri.UnescapeDataString(value) }, ct));
+        => ApiResult.Ok(await pdaAppService.ScanAsync(new PdaScanRequest
+        {
+            Value = Uri.UnescapeDataString(value),
+            Scene = "query"
+        }, ct));
 
     [HttpPost("scan")]
     public async Task<ApiResult<PdaScanCheckResultDto>> ScanPost(

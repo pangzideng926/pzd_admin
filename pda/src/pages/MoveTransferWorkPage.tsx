@@ -80,8 +80,14 @@ export default function MoveTransferWorkPage() {
       try {
         const res = await pdaApi.checkScan({
           scanValue: value,
-          targetDocType: mode === 'inv_move' ? 'inv_move' : 'inv_transfer',
+          docType: mode === 'inv_move' ? 'inv_move' : 'inv_transfer',
+          documentId:
+            mode === 'transfer_in' && selectedTransfer
+              ? selectedTransfer.id
+              : undefined,
+          scene: mode,
           alreadyScannedContainers: getScannedContainers(scannedEntries),
+          alreadyScannedBarcodes: scannedEntries.map((e) => e.barcodeCode),
         });
 
         if (mode === 'transfer_in' && res.kind === 'document' && res.document) {

@@ -80,12 +80,15 @@ export default function OtherScrapWorkPage() {
   const scanner = usePdaScanner({
     onScan: async (value) => {
       try {
+        const isExistingDoc = selectedApply?.docType === mode;
         const res = await pdaApi.checkScan({
           scanValue: value,
-          sourceDocType: selectedApply?.docType,
-          sourceDocId: selectedApply?.id,
-          targetDocType: mode,
+          docType: mode,
+          documentId: isExistingDoc ? selectedApply?.id : undefined,
+          sourceDocType: isExistingDoc ? undefined : selectedApply?.docType,
+          sourceDocId: isExistingDoc ? undefined : selectedApply?.id,
           alreadyScannedContainers: getScannedContainers(scannedEntries),
+          alreadyScannedBarcodes: scannedEntries.map((e) => e.barcodeCode),
         });
         const merged = mergeScanResultIntoEntries(
           scannedEntries,

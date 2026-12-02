@@ -107,6 +107,27 @@ public sealed class BarcodeMatchesLineGate(
                 throw new BizException($"条码「{bc.Code}」已挂起（原因：{bc.HoldReason}）", 422, 422);
             }
 
+            if (context.Definition.Execution.Values.FirstOrDefault(e => e.PostingMode != DocPostingMode.None) is { } execSpec)
+            {
+                var flow = BarcodeFlowStatuses.Normalize(bc.FlowStatus);
+                if (execSpec.PostingMode is DocPostingMode.StockOutbound or DocPostingMode.StockMove or DocPostingMode.StockTransitOut
+                    && flow != BarcodeFlowStatuses.InStock)
+                {
+                    throw new BizException($"条码「{bc.Code}」不在库，不允许出库/移库操作", 422, 422);
+                }
+
+                if (execSpec.PostingMode == DocPostingMode.StockTransitIn && flow != BarcodeFlowStatuses.InTransit)
+                {
+                    throw new BizException($"条码「{bc.Code}」不处于在途状态，不允许调入确认", 422, 422);
+                }
+
+                if (execSpec.PostingMode == DocPostingMode.StockInbound
+                    && flow is not (BarcodeFlowStatuses.Created or BarcodeFlowStatuses.Received or BarcodeFlowStatuses.Issued))
+                {
+                    throw new BizException($"条码「{bc.Code}」已在库或在途，不允许重复入库", 422, 422);
+                }
+            }
+
             if (candidateLines.Count == 0)
             {
                 continue;

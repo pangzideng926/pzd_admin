@@ -80,12 +80,19 @@ export default function SalesWorkPage() {
   const scanner = usePdaScanner({
     onScan: async (value) => {
       try {
+        const targetType = mode === 'sal_return' ? 'sal_return' : 'sal_delivery';
         const res = await pdaApi.checkScan({
           scanValue: value,
-          sourceDocType: selectedDoc?.docType ?? todoDocType,
-          sourceDocId: selectedDoc?.id,
-          targetDocType: mode === 'sal_return' ? 'sal_return' : 'sal_delivery',
+          docType: targetType,
+          documentId:
+            mode === 'delivery_exec' && selectedDoc ? selectedDoc.id : undefined,
+          sourceDocType:
+            mode === 'delivery_exec'
+              ? undefined
+              : (selectedDoc?.docType ?? todoDocType),
+          sourceDocId: mode === 'delivery_exec' ? undefined : selectedDoc?.id,
           alreadyScannedContainers: getScannedContainers(scannedEntries),
+          alreadyScannedBarcodes: scannedEntries.map((e) => e.barcodeCode),
         });
 
         const merged = mergeScanResultIntoEntries(

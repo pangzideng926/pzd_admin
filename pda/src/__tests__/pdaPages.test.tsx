@@ -229,6 +229,22 @@ describe('PDA pages integration flows', () => {
       expect(screen.getAllByText('BC-M001').length).toBeGreaterThanOrEqual(1);
     });
     expect(checkScanSpy).toHaveBeenCalledTimes(2);
+    expect(checkScanSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        scanValue: 'BC-M002',
+        docType: 'pur_receipt',
+        alreadyScannedBarcodes: [],
+      }),
+    );
+    expect(checkScanSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        scanValue: 'BC-M001',
+        docType: 'pur_receipt',
+        alreadyScannedBarcodes: [],
+      }),
+    );
 
     // 3. Submit -> times out -> enters pending_confirm & locks submit button
     fireEvent.click(screen.getByRole('button', { name: '一次性提交作业' }));
