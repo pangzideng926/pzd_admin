@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
@@ -43,61 +43,93 @@ export default function StocktakeWorkPage() {
     };
   }, []);
 
-  const handleSelectPlan = async (plan: PdaTodoDocDto) => {
-    try {
-      const detail = await pdaApi.getDocument('stk_plan', plan.id);
-      setSelectedPlan(detail);
-      const nextCounts: Record<string, string> = {};
-      for (const line of detail.lines) {
-        const existing = isRecount ? line.recountQty : line.firstCountQty;
-        if (existing !== undefined && existing !== null) {
-          nextCounts[line.id] = String(existing);
+  const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
+  const scanner = usePdaScanner({
+    refocusKey: `${isRecount}:${selectedPlan?.id ?? 'none'}`,
+    onScan: (value) => scanHandlerRef.current(value),
+  });
+
+  const handleSelectPlan = useCallback(
+    async (plan: PdaTodoDocDto) => {
+      try {
+        const detail = await pdaApi.getDocument('stk_plan', plan.id);
+        setSelectedPlan(detail);
+        const nextCounts: Record<string, string> = {};
+        for (const line of detail.lines) {
+          const existing = isRecount ? line.recountQty : line.firstCountQty;
+          if (existing !== undefined && existing !== null) {
+            nextCounts[line.id] = String(existing);
+          }
         }
+        setCounts(nextCounts);
+        setActiveLineId(detail.lines[0]?.id ?? null);
+      } catch (err) {
+        scanner.setErrorFeedback(
+          err instanceof Error ? err.message : '加载盘点计划失败',
+        );
       }
-      setCounts(nextCounts);
-      setActiveLineId(detail.lines[0]?.id ?? null);
+    },
+    [isRecount, scanner],
+  );
+
+  const handleScanValue = async (value: string) => {
+    if (!selectedPlan) {
+      const matchedPlan = plans.find(
+        (p) => p.docNo.toLowerCase() === value.trim().toLowerCase(),
+      );
+      if (matchedPlan) {
+        await handleSelectPlan(matchedPlan);
+        scanner.setSuccessFeedback(`已打开盘点计划 ${matchedPlan.docNo}`);
+        return;
+      }
+      scanner.setErrorFeedback('请先选择已审核盘点计划单（或扫入盘点单号）', {
+        rawValue: value,
+      });
+      return;
+    }
+    try {
+      const res = await pdaApi.resolveScanGet(value);
+      if (!res.matched) {
+        scanner.setErrorFeedback(res.reason || `未识别盘点编码「${value}」`, {
+          errorCode: res.errorCode ?? 'unknown',
+          guidance: res.guidance ?? undefined,
+          rawValue: value,
+        });
+        return;
+      }
+      const matId = res.barcode?.materialId ?? res.material?.id;
+      const locId = res.location?.id ?? res.barcode?.locationId;
+      const lotNo = res.barcode?.lotNo;
+
+      const matchedLine = selectedPlan.lines.find((line) => {
+        if (matId && line.materialId !== matId) return false;
+        if (locId && line.locationId && line.locationId !== locId) return false;
+        if (lotNo && line.lotNo && line.lotNo !== lotNo) return false;
+        return true;
+      });
+
+      if (!matchedLine) {
+        scanner.setErrorFeedback('未在当前盘点计划单中找到匹配物料/库位行', {
+          errorCode: 'material_mismatch',
+          rawValue: value,
+        });
+        return;
+      }
+
+      setActiveLineId(matchedLine.id);
+      scanner.setSuccessFeedback(
+        `已定位行 #${matchedLine.sort}：${matchedLine.materialCode || matchedLine.materialId}`,
+        `账面数量 ${matchedLine.bookQty ?? matchedLine.qty}`,
+      );
     } catch (err) {
-      scanner.setErrorFeedback(err instanceof Error ? err.message : '加载盘点计划失败');
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '盘点扫码定位失败', {
+        rawValue: value,
+      });
     }
   };
 
-  const scanner = usePdaScanner({
-    onScan: async (value) => {
-      if (!selectedPlan) {
-        scanner.setErrorFeedback('请先选择已审核盘点计划单');
-        return;
-      }
-      try {
-        const res = await pdaApi.resolveScanGet(value);
-        if (!res.matched) {
-          scanner.setErrorFeedback(res.reason || `未识别盘点编码「${value}」`);
-          return;
-        }
-        const matId = res.barcode?.materialId ?? res.material?.id;
-        const locId = res.location?.id ?? res.barcode?.locationId;
-        const lotNo = res.barcode?.lotNo;
-
-        const matchedLine = selectedPlan.lines.find((line) => {
-          if (matId && line.materialId !== matId) return false;
-          if (locId && line.locationId && line.locationId !== locId) return false;
-          if (lotNo && line.lotNo && line.lotNo !== lotNo) return false;
-          return true;
-        });
-
-        if (!matchedLine) {
-          scanner.setErrorFeedback('未在当前盘点计划单中找到匹配物料/库位行');
-          return;
-        }
-
-        setActiveLineId(matchedLine.id);
-        scanner.setSuccessFeedback(
-          `已定位行 #${matchedLine.sort}：${matchedLine.materialCode || matchedLine.materialId}`,
-          `账面数量 ${matchedLine.bookQty ?? matchedLine.qty}`,
-        );
-      } catch (err) {
-        scanner.setErrorFeedback(err instanceof Error ? err.message : '盘点扫码定位失败');
-      }
-    },
+  useEffect(() => {
+    scanHandlerRef.current = handleScanValue;
   });
 
   const handleSubmit = () => {
@@ -180,6 +212,24 @@ export default function StocktakeWorkPage() {
         )}
       </div>
 
+      <PdaScanBar
+        value={scanner.inputValue}
+        onChange={scanner.setInputValue}
+        onKeyDown={scanner.handleInputKeyDown}
+        onScanClick={scanner.submitManual}
+        onCameraScan={scanner.submitCameraScan}
+        inputRef={scanner.inputRef}
+        scanning={scanner.scanning}
+        feedback={scanner.feedback}
+        errorOverlay={scanner.errorOverlay}
+        onDismissErrorOverlay={scanner.dismissErrorOverlay}
+        placeholder={
+          selectedPlan
+            ? '扫条码 / 物料 / 库位快速定位盘点行'
+            : '扫描盘点计划单号快速打开'
+        }
+      />
+
       {selectedPlan ? (
         <>
           <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
@@ -202,17 +252,6 @@ export default function StocktakeWorkPage() {
               复盘录入
             </button>
           </div>
-
-          <PdaScanBar
-            value={scanner.inputValue}
-            onChange={scanner.setInputValue}
-            onKeyDown={scanner.handleInputKeyDown}
-            onScanClick={scanner.submitManual}
-            inputRef={scanner.inputRef}
-            scanning={scanner.scanning}
-            feedback={scanner.feedback}
-            placeholder="扫条码 / 物料 / 库位快速定位盘点行"
-          />
 
           <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
             <div className="text-xs font-bold text-slate-700">

@@ -34,6 +34,7 @@ export default function ContainerWorkPage() {
   };
 
   const scanner = usePdaScanner({
+    refocusKey: tab,
     onScan: async (value) => {
       if (!containerCode) {
         await loadContainer(value);
@@ -153,9 +154,12 @@ export default function ContainerWorkPage() {
         onChange={scanner.setInputValue}
         onKeyDown={scanner.handleInputKeyDown}
         onScanClick={scanner.submitManual}
+        onCameraScan={scanner.submitCameraScan}
         inputRef={scanner.inputRef}
         scanning={scanner.scanning}
         feedback={scanner.feedback}
+        errorOverlay={scanner.errorOverlay}
+        onDismissErrorOverlay={scanner.dismissErrorOverlay}
         placeholder={
           !containerCode
             ? '先扫描源容器码'

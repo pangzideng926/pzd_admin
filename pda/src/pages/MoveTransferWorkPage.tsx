@@ -28,6 +28,7 @@ export default function MoveTransferWorkPage() {
   const [selectedTransfer, setSelectedTransfer] = useState<PdaDocumentDetailDto | null>(null);
   const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>([]);
   const [shortReason, setShortReason] = useState('');
+  const [scanWhTarget, setScanWhTarget] = useState<'to' | 'from'>('to');
 
   const submitState = usePdaSubmit({ actionLabel: '移库调拨作业提交' });
 
@@ -79,6 +80,7 @@ export default function MoveTransferWorkPage() {
   };
 
   const scanner = usePdaScanner({
+    refocusKey: `${mode}:${selectedTransfer?.id ?? 'none'}`,
     onScan: async (value) => {
       try {
         const res = await pdaApi.checkScan({
@@ -89,22 +91,58 @@ export default function MoveTransferWorkPage() {
               ? selectedTransfer.id
               : undefined,
           scene: mode,
+          warehouseId: scanWhTarget === 'from' ? fromWarehouseId : toWarehouseId,
           alreadyScannedContainers: getScannedContainers(scannedEntries),
-          alreadyScannedBarcodes: scannedEntries.map((e) => e.barcodeCode),
+          alreadyScannedBarcodes: scannedEntries
+            .filter((e) => Boolean(e.barcodeCode))
+            .map((e) => e.barcodeCode),
         });
+
+        if (!res.valid) {
+          scanner.setErrorFeedback(res.reason || '扫码校验失败', {
+            errorCode: res.errorCode ?? undefined,
+            guidance: res.guidance ?? undefined,
+            rawValue: value,
+          });
+          return;
+        }
 
         if (mode === 'transfer_in' && res.kind === 'document' && res.document) {
           await handleSelectTransfer(res.document.recordId);
           return;
         }
 
+        if (res.kind === 'warehouse' && res.warehouse) {
+          if (scanWhTarget === 'from' && mode !== 'transfer_in') {
+            setFromWarehouseId(res.warehouse.id);
+            setFromLocationId(res.warehouse.defaultLocationId ?? undefined);
+            if (mode === 'inv_move') setToWarehouseId(res.warehouse.id);
+            scanner.setSuccessFeedback(`已设定移出仓库：${res.warehouse.code}`);
+          } else {
+            setToWarehouseId(res.warehouse.id);
+            setToLocationId(res.warehouse.defaultLocationId ?? undefined);
+            scanner.setSuccessFeedback(`已设定目标仓库：${res.warehouse.code}`);
+          }
+          return;
+        }
+
         if (res.kind === 'location' && res.location) {
-          setToWarehouseId(res.location.warehouseId);
-          setToLocationId(res.location.id);
-          scanner.setSuccessFeedback(
-            `已设置目标库位：${res.location.code}`,
-            res.location.name,
-          );
+          if (scanWhTarget === 'from' && mode !== 'transfer_in') {
+            setFromWarehouseId(res.location.warehouseId);
+            setFromLocationId(res.location.id);
+            if (mode === 'inv_move') setToWarehouseId(res.location.warehouseId);
+            scanner.setSuccessFeedback(
+              `已设置移出库位：${res.location.code}`,
+              res.location.name,
+            );
+          } else {
+            setToWarehouseId(res.location.warehouseId);
+            setToLocationId(res.location.id);
+            scanner.setSuccessFeedback(
+              `已设置目标库位：${res.location.code}`,
+              res.location.name,
+            );
+          }
           return;
         }
 
@@ -114,13 +152,19 @@ export default function MoveTransferWorkPage() {
           selectedTransfer?.lines,
         );
         if (!merged.ok) {
-          scanner.setErrorFeedback(merged.error || '扫码校验失败');
+          scanner.setErrorFeedback(merged.error || '扫码校验失败', {
+            errorCode: res.errorCode ?? undefined,
+            guidance: res.guidance ?? undefined,
+            rawValue: value,
+          });
           return;
         }
         setScannedEntries(merged.entries);
         scanner.setSuccessFeedback(`已加入 ${merged.addedCount} 条明细`, value);
       } catch (err) {
-        scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码失败');
+        scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码失败', {
+          rawValue: value,
+        });
       }
     },
   });
@@ -300,17 +344,49 @@ export default function MoveTransferWorkPage() {
         onChange={scanner.setInputValue}
         onKeyDown={scanner.handleInputKeyDown}
         onScanClick={scanner.submitManual}
+        onCameraScan={scanner.submitCameraScan}
         inputRef={scanner.inputRef}
         scanning={scanner.scanning}
         feedback={scanner.feedback}
+        errorOverlay={scanner.errorOverlay}
+        onDismissErrorOverlay={scanner.dismissErrorOverlay}
         placeholder={
           mode === 'transfer_in'
             ? '扫描调拨单号、收货库位码或条码'
-            : '扫描待移/调出条码、容器或目标库位'
+            : '扫描待移/调出条码、容器或仓库/库位'
         }
       />
 
       <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
+        {mode !== 'transfer_in' ? (
+          <div className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px]">
+            <span className="font-semibold text-slate-600">扫仓库/库位码写入：</span>
+            <div className="flex gap-1">
+              <button
+                type="button"
+                onClick={() => setScanWhTarget('from')}
+                className={`rounded px-2 py-0.5 font-bold ${
+                  scanWhTarget === 'from'
+                    ? 'bg-teal-600 text-white'
+                    : 'bg-white text-slate-600'
+                }`}
+              >
+                移出/调出方
+              </button>
+              <button
+                type="button"
+                onClick={() => setScanWhTarget('to')}
+                className={`rounded px-2 py-0.5 font-bold ${
+                  scanWhTarget === 'to'
+                    ? 'bg-teal-600 text-white'
+                    : 'bg-white text-slate-600'
+                }`}
+              >
+                移入/调入目标
+              </button>
+            </div>
+          </div>
+        ) : null}
         {mode !== 'transfer_in' ? (
           <PdaWarehouseLocationPicker
             warehouseId={fromWarehouseId}
@@ -353,6 +429,11 @@ export default function MoveTransferWorkPage() {
 
       <PdaScannedItemsList
         entries={scannedEntries}
+        onQtyChange={(key, nextQty) =>
+          setScannedEntries((prev) =>
+            prev.map((item) => (item.key === key ? { ...item, qty: nextQty } : item)),
+          )
+        }
         onRemove={(key) =>
           setScannedEntries((prev) => prev.filter((item) => item.key !== key))
         }

@@ -99,6 +99,7 @@ export default function OtherScrapWorkPage() {
   };
 
   const scanner = usePdaScanner({
+    refocusKey: `${mode}:${selectedApply?.id ?? 'none'}`,
     onScan: async (value) => {
       try {
         const isExistingDoc = selectedApply?.docType === mode;
@@ -108,22 +109,59 @@ export default function OtherScrapWorkPage() {
           documentId: isExistingDoc ? selectedApply?.id : undefined,
           sourceDocType: isExistingDoc ? undefined : selectedApply?.docType,
           sourceDocId: isExistingDoc ? undefined : selectedApply?.id,
+          warehouseId,
           alreadyScannedContainers: getScannedContainers(scannedEntries),
-          alreadyScannedBarcodes: scannedEntries.map((e) => e.barcodeCode),
+          alreadyScannedBarcodes: scannedEntries
+            .filter((e) => Boolean(e.barcodeCode))
+            .map((e) => e.barcodeCode),
         });
+
+        if (!res.valid) {
+          scanner.setErrorFeedback(res.reason || '扫码校验失败', {
+            errorCode: res.errorCode ?? undefined,
+            guidance: res.guidance ?? undefined,
+            rawValue: value,
+          });
+          return;
+        }
+
+        if (res.kind === 'warehouse' && res.warehouse) {
+          setWarehouseId(res.warehouse.id);
+          setLocationId(res.warehouse.defaultLocationId ?? undefined);
+          scanner.setSuccessFeedback(
+            `已切换仓库：${res.warehouse.code} - ${res.warehouse.name}`,
+          );
+          return;
+        }
+
+        if (res.kind === 'location' && res.location) {
+          setWarehouseId(res.location.warehouseId);
+          setLocationId(res.location.id);
+          scanner.setSuccessFeedback(
+            `已切换库位：${res.location.code} (${res.location.name})`,
+          );
+          return;
+        }
+
         const merged = mergeScanResultIntoEntries(
           scannedEntries,
           res,
           selectedApply?.lines,
         );
         if (!merged.ok) {
-          scanner.setErrorFeedback(merged.error || '扫码校验失败');
+          scanner.setErrorFeedback(merged.error || '扫码校验失败', {
+            errorCode: res.errorCode ?? undefined,
+            guidance: res.guidance ?? undefined,
+            rawValue: value,
+          });
           return;
         }
         setScannedEntries(merged.entries);
         scanner.setSuccessFeedback(`已加入 ${merged.addedCount} 条明细`, value);
       } catch (err) {
-        scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码失败');
+        scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码失败', {
+          rawValue: value,
+        });
       }
     },
   });
@@ -261,9 +299,12 @@ export default function OtherScrapWorkPage() {
         onChange={scanner.setInputValue}
         onKeyDown={scanner.handleInputKeyDown}
         onScanClick={scanner.submitManual}
+        onCameraScan={scanner.submitCameraScan}
         inputRef={scanner.inputRef}
         scanning={scanner.scanning}
         feedback={scanner.feedback}
+        errorOverlay={scanner.errorOverlay}
+        onDismissErrorOverlay={scanner.dismissErrorOverlay}
       />
 
       <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
@@ -340,6 +381,11 @@ export default function OtherScrapWorkPage() {
 
       <PdaScannedItemsList
         entries={scannedEntries}
+        onQtyChange={(key, nextQty) =>
+          setScannedEntries((prev) =>
+            prev.map((item) => (item.key === key ? { ...item, qty: nextQty } : item)),
+          )
+        }
         onRemove={(key) =>
           setScannedEntries((prev) => prev.filter((item) => item.key !== key))
         }

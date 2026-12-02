@@ -137,9 +137,12 @@ export default function InventoryQueryPage() {
         onChange={scanner.setInputValue}
         onKeyDown={scanner.handleInputKeyDown}
         onScanClick={scanner.submitManual}
+        onCameraScan={scanner.submitCameraScan}
         inputRef={scanner.inputRef}
         scanning={scanner.scanning || loading}
         feedback={scanFeedback ?? scanner.feedback}
+        errorOverlay={scanner.errorOverlay}
+        onDismissErrorOverlay={scanner.dismissErrorOverlay}
         placeholder={tab === 'balances' ? '扫描物料码 / 批次过滤现存量' : '扫描条码查询全生命周期履历'}
       />
 

@@ -1,7 +1,12 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { PdaScanBar } from '@/components/PdaScanBar';
-import { mergeScanResultIntoEntries, type ScannedEntry } from '@/core/pdaScanHelpers';
+import {
+  buildSubmitPayloadFromEntries,
+  mergeScanResultIntoEntries,
+  upsertManualEntry,
+  type ScannedEntry,
+} from '@/core/pdaScanHelpers';
 import { usePdaScanner } from '@/core/pdaScanner';
 import type { PdaScanCheckResultDto } from '@/core/pdaTypes';
 
@@ -19,9 +24,12 @@ function ScannerHarness({
       onChange={scanner.setInputValue}
       onKeyDown={scanner.handleInputKeyDown}
       onScanClick={scanner.submitManual}
+      onCameraScan={scanner.submitCameraScan}
       inputRef={scanner.inputRef}
       scanning={scanner.scanning}
       feedback={scanner.feedback}
+      errorOverlay={scanner.errorOverlay}
+      onDismissErrorOverlay={scanner.dismissErrorOverlay}
     />
   );
 }
@@ -182,5 +190,107 @@ describe('pdaScanner & scan validation helpers', () => {
     expect(r3.ok).toBe(false);
     expect(r3.error).toContain('只能扫入一次');
     expect(r3.entries).toHaveLength(2);
+  });
+
+  it('auto-focuses scan input, triggers distinct vibrate feedback + error overlay, and omits manual entries from barcodes[]', async () => {
+    const vibrateSpy = vi.fn(() => true);
+    Object.defineProperty(window.navigator, 'vibrate', {
+      configurable: true,
+      value: vibrateSpy,
+    });
+
+    function FeedbackHarness() {
+      const scanner = usePdaScanner({
+        onScan: async (val) => {
+          if (val === 'BAD-CODE') {
+            scanner.setErrorFeedback('条码「BAD-CODE」已作废，不允许作业', {
+              errorCode: 'barcode_void',
+              rawValue: val,
+            });
+          } else {
+            scanner.setSuccessFeedback(`已扫入 ${val}`);
+          }
+        },
+      });
+      return (
+        <PdaScanBar
+          value={scanner.inputValue}
+          onChange={scanner.setInputValue}
+          onKeyDown={scanner.handleInputKeyDown}
+          onScanClick={scanner.submitManual}
+          onCameraScan={scanner.submitCameraScan}
+          inputRef={scanner.inputRef}
+          scanning={scanner.scanning}
+          feedback={scanner.feedback}
+          errorOverlay={scanner.errorOverlay}
+          onDismissErrorOverlay={scanner.dismissErrorOverlay}
+        />
+      );
+    }
+
+    render(<FeedbackHarness />);
+    const input = screen.getByRole('textbox');
+    expect(document.activeElement).toBe(input);
+
+    // 1. Valid HID Enter scan -> short vibrate (45)
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'OK-01' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+    });
+    expect(vibrateSpy).toHaveBeenLastCalledWith(45);
+    expect(screen.queryByTestId('pda-scan-error-overlay')).not.toBeInTheDocument();
+
+    // 2. Error scan -> long alert vibrate pattern + full-screen error overlay with guidance
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'BAD-CODE' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+    });
+    expect(vibrateSpy).toHaveBeenLastCalledWith([120, 60, 180, 60, 180]);
+    const overlay = screen.getByTestId('pda-scan-error-overlay');
+    expect(overlay).toHaveTextContent('条码「BAD-CODE」已作废，不允许作业');
+    expect(overlay).toHaveTextContent('现场处理建议');
+    expect(overlay).toHaveTextContent('撕除旧标签');
+
+    // Dismiss overlay restores focus to scan input
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '我知道了，继续扫码' }));
+    });
+    expect(screen.queryByTestId('pda-scan-error-overlay')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(input);
+
+    // 3. Item-control material scan & manual qty entries omit barcodes[]
+    const matRes: PdaScanCheckResultDto = {
+      valid: true,
+      matched: true,
+      rawValue: 'MAT-ITEM-01',
+      kind: 'material',
+      material: {
+        id: '201',
+        code: 'MAT-ITEM-01',
+        name: '不锈钢螺丝',
+        controlType: 'item',
+        inspectMode: 'exempt',
+        stockUomId: '10',
+        status: 1,
+      },
+      expandedBarcodes: [],
+    };
+    const mergedMat = mergeScanResultIntoEntries([], matRes);
+    expect(mergedMat.ok).toBe(true);
+    const updatedMat = upsertManualEntry(mergedMat.entries, {
+      materialId: '201',
+      materialCode: 'MAT-ITEM-01',
+      materialName: '不锈钢螺丝',
+      controlType: 'item',
+      qty: 12,
+      mode: 'replace',
+    });
+    const payload = buildSubmitPayloadFromEntries(updatedMat, {
+      warehouseId: '1',
+      locationId: '2',
+    });
+    expect(payload.lines).toHaveLength(1);
+    expect(payload.lines[0].qty).toBe(12);
+    expect(payload.barcodes).toHaveLength(0);
   });
 });

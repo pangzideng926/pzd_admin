@@ -756,4 +756,221 @@ describe('PDA pages integration flows', () => {
     expect(screen.queryByText('已选')).not.toBeInTheDocument();
     expect(getTodosSpy).toHaveBeenCalledTimes(4);
   });
+
+  it('PurchaseWorkPage supports warehouse/location scan, manual qty for item material, dock label reprint, and camera modal', async () => {
+    usePdaAuthStore.setState({
+      accessToken: 't',
+      user: {
+        id: '1',
+        tenantId: '1',
+        account: 'admin',
+        name: '管理员',
+        status: 1,
+        isSuperAdmin: true,
+        isTenantAdmin: true,
+      },
+      permissions: ['*'],
+      tenantCode: 'default',
+      meLoaded: true,
+    });
+
+    vi.spyOn(pdaApi, 'lookupWarehouses').mockResolvedValue([
+      { id: '1', code: 'WH01', name: '主仓', locationRequired: true },
+      { id: '2', code: 'WH02', name: '二号仓', locationRequired: true },
+    ]);
+    vi.spyOn(pdaApi, 'lookupLocations').mockImplementation(async (whId) =>
+      whId === '2'
+        ? [{ id: '21', code: 'B-02', name: 'B区02', warehouseId: '2', isDefault: true }]
+        : [{ id: '11', code: 'A-01', name: 'A区01', warehouseId: '1', isDefault: true }],
+    );
+    vi.spyOn(pdaApi, 'getTodos').mockResolvedValue([
+      {
+        id: '188',
+        docNo: 'PO-20261202-0099',
+        docType: 'pur_receive',
+        docStatus: 2,
+        progress: 0,
+        warehouseId: '1',
+        remainingQty: 15,
+      },
+    ]);
+    vi.spyOn(pdaApi, 'getDocument').mockResolvedValue({
+      id: '188',
+      docNo: 'PO-20261202-0099',
+      docType: 'pur_receive',
+      docStatus: 2,
+      progress: 0,
+      warehouseId: '1',
+      lines: [
+        {
+          id: '1881',
+          headerId: '188',
+          sort: 1,
+          version: 1,
+          progress: 0,
+          materialId: '301',
+          materialCode: 'MAT-ITEM-301',
+          materialName: '紧固螺栓',
+          controlType: 'item',
+          qty: 15,
+          executedQty: 0,
+          remainingQty: 15,
+        },
+      ],
+      barcodes: [],
+    });
+
+    const checkScanSpy = vi
+      .spyOn(pdaApi, 'checkScan')
+      .mockResolvedValueOnce({
+        valid: true,
+        matched: true,
+        rawValue: 'WH02',
+        kind: 'warehouse',
+        warehouse: {
+          id: '2',
+          code: 'WH02',
+          name: '二号仓',
+          type: 'normal',
+          locationRequired: true,
+          status: 1,
+          defaultLocationId: '21',
+          defaultLocationCode: 'B-02',
+          defaultLocationName: 'B区02',
+        },
+        expandedBarcodes: [],
+      })
+      .mockResolvedValueOnce({
+        valid: true,
+        matched: true,
+        rawValue: 'B-02',
+        kind: 'location',
+        location: {
+          id: '21',
+          code: 'B-02',
+          name: 'B区02',
+          warehouseId: '2',
+          warehouseCode: 'WH02',
+          warehouseName: '二号仓',
+          isDefault: true,
+          isFrozen: false,
+          status: 1,
+        },
+        expandedBarcodes: [],
+      });
+
+    const reprintSpy = vi.spyOn(pdaApi, 'reprintBarcode').mockResolvedValue({
+      duplicated: false,
+      idempotencyKey: 'k1',
+      data: {
+        barcode: {
+          id: '501',
+          code: 'L-20261202-0001',
+          kind: 'lot',
+          materialId: '302',
+          materialCode: 'MAT-LOT-01',
+          materialName: '铝型材',
+          qty: 10,
+          flowStatus: 'received',
+          validStatus: 'valid',
+          qualityStatus: 'qualified',
+          printCount: 2,
+          isHeld: false,
+        },
+      },
+    });
+    const submitDocSpy = vi.spyOn(pdaApi, 'submitDocument').mockResolvedValue({
+      duplicated: false,
+    });
+    window.print = vi.fn();
+
+    render(
+      <MemoryRouter initialEntries={['/work/purchase']}>
+        <PurchaseWorkPage />
+      </MemoryRouter>,
+    );
+
+    // 1. Scan bar is immediately rendered & autofocused before selecting any doc
+    const scanInput = screen.getByPlaceholderText('请扫描待办单据号 / 仓库 / 库位编码');
+    expect(document.activeElement).toBe(scanInput);
+
+    // Camera modal button opens fallback view cleanly
+    fireEvent.click(screen.getByRole('button', { name: '摄像头扫码' }));
+    expect(await screen.findByTestId('pda-camera-modal')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭摄像头扫码' }));
+    expect(screen.queryByTestId('pda-camera-modal')).not.toBeInTheDocument();
+
+    // Select todo doc -> scan warehouse & location codes directly
+    await waitFor(() => {
+      expect(screen.getByText('PO-20261202-0099')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('PO-20261202-0099'));
+    await waitFor(() => {
+      expect(screen.getByText(/当前单据：PO-20261202-0099/)).toBeInTheDocument();
+    });
+
+    const activeScanInput = screen.getByPlaceholderText('请扫描条码 / 箱码 / 库位码 / 单号');
+    fireEvent.change(activeScanInput, { target: { value: 'WH02' } });
+    fireEvent.keyDown(activeScanInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(checkScanSpy).toHaveBeenCalledTimes(1);
+    });
+    expect((screen.getByLabelText('入库/收货仓库') as HTMLSelectElement).value).toBe('2');
+
+    fireEvent.change(activeScanInput, { target: { value: 'B-02' } });
+    fireEvent.keyDown(activeScanInput, { key: 'Enter' });
+    await waitFor(() => {
+      expect((screen.getByLabelText('目标库位') as HTMLSelectElement).value).toBe('21');
+    });
+
+    // 2. Manual qty receiving for unbarcoded item material -> submits with barcodes: []
+    fireEvent.click(screen.getByRole('button', { name: '无码手填数量' }));
+    const qtyInput = await screen.findByLabelText('无码手填数量');
+    fireEvent.change(qtyInput, { target: { value: '8' } });
+    fireEvent.click(screen.getByRole('button', { name: '加入无码收货明细' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('无码手工')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '一次性提交作业' }));
+    await waitFor(() => {
+      expect(submitDocSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(submitDocSpy.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        warehouseId: '2',
+        lines: [
+          expect.objectContaining({
+            materialId: '301',
+            qty: 8,
+            warehouseId: '2',
+            locationId: '21',
+          }),
+        ],
+        barcodes: [],
+      }),
+    );
+
+    // 3. Receiving dock on-site reprint opens PdaLabelPrintSheet and prints with terminal='Pda'
+    fireEvent.click(screen.getByRole('button', { name: '收货口打标/补打' }));
+    const printSheet = await screen.findByTestId('pda-label-print-sheet');
+    expect(printSheet).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '补打已有条码' }));
+    fireEvent.change(screen.getByPlaceholderText('输入或粘贴 U-/L-/C- 条码号'), {
+      target: { value: 'L-20261202-0001' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '确认补打并预览打印' }));
+
+    await waitFor(() => {
+      expect(reprintSpy).toHaveBeenCalledWith(
+        'L-20261202-0001',
+        expect.objectContaining({ copies: 1, terminal: 'Pda' }),
+        expect.any(String),
+      );
+    });
+    expect(await screen.findByTestId('pda-label-print-area')).toBeInTheDocument();
+    expect(window.print).toHaveBeenCalled();
+  });
 });

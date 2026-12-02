@@ -1,11 +1,13 @@
+import { Printer } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { PdaLabelPrintSheet } from '@/components/PdaLabelPrintSheet';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
 import { usePdaSubmit } from '@/core/pdaSubmitGuard';
-import type { LookupMaterialDto } from '@/core/pdaTypes';
+import type { BcBarcodeDto, LookupMaterialDto } from '@/core/pdaTypes';
 
 type BarcodeTab = 'generate' | 'reprint' | 'split' | 'merge';
 
@@ -26,6 +28,8 @@ export default function BarcodeWorkPage() {
   const [splitQty, setSplitQty] = useState('1');
   const [mergeCodes, setMergeCodes] = useState<string[]>([]);
   const [remark, setRemark] = useState('');
+  const [generatedBarcodes, setGeneratedBarcodes] = useState<BcBarcodeDto[]>([]);
+  const [printSheetOpen, setPrintSheetOpen] = useState(false);
 
   const submitState = usePdaSubmit({ actionLabel: '条码现场作业' });
 
@@ -39,6 +43,7 @@ export default function BarcodeWorkPage() {
   }, []);
 
   const scanner = usePdaScanner({
+    refocusKey: tab,
     onScan: (value) => {
       if (tab === 'merge') {
         if (!targetCode) {
@@ -66,8 +71,8 @@ export default function BarcodeWorkPage() {
         return;
       }
       void submitState.submit(
-        (key) =>
-          pdaApi.generateBarcodes(
+        async (key) => {
+          const res = await pdaApi.generateBarcodes(
             {
               kind,
               materialId,
@@ -77,7 +82,14 @@ export default function BarcodeWorkPage() {
               remark: remark || undefined,
             },
             key,
-          ),
+          );
+          const created = res.data?.barcodes ?? [];
+          if (created.length > 0) {
+            setGeneratedBarcodes(created);
+            setTargetCode(created[0].code);
+          }
+          return res;
+        },
         '现场生成条码',
       );
       return;
@@ -93,7 +105,7 @@ export default function BarcodeWorkPage() {
         (key) =>
           pdaApi.reprintBarcode(
             targetCode.trim(),
-            { copies: Number(copies || 1), remark: remark || undefined },
+            { copies: Number(copies || 1), terminal: 'Pda', remark: remark || undefined },
             key,
           ),
         `补打条码 (${targetCode.trim()})`,
@@ -227,6 +239,29 @@ export default function BarcodeWorkPage() {
               />
             </div>
           </div>
+
+          {generatedBarcodes.length > 0 ? (
+            <div className="space-y-1.5 rounded-lg border border-violet-200 bg-violet-50 p-2">
+              <div className="flex items-center justify-between font-bold text-violet-900">
+                <span>已生成 {generatedBarcodes.length} 个条码</span>
+                <button
+                  type="button"
+                  onClick={() => setPrintSheetOpen(true)}
+                  className="inline-flex items-center gap-1 rounded bg-violet-600 px-2 py-1 text-[11px] text-white"
+                >
+                  <Printer className="h-3 w-3" />
+                  预览并打印
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1 font-mono text-[11px] text-violet-900">
+                {generatedBarcodes.map((b) => (
+                  <span key={b.code} className="rounded bg-white px-1.5 py-0.5">
+                    {b.code} (×{b.qty})
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : (
         <>
@@ -235,9 +270,12 @@ export default function BarcodeWorkPage() {
             onChange={scanner.setInputValue}
             onKeyDown={scanner.handleInputKeyDown}
             onScanClick={scanner.submitManual}
+            onCameraScan={scanner.submitCameraScan}
             inputRef={scanner.inputRef}
             scanning={scanner.scanning}
             feedback={scanner.feedback}
+            errorOverlay={scanner.errorOverlay}
+            onDismissErrorOverlay={scanner.dismissErrorOverlay}
             placeholder={
               tab === 'merge'
                 ? '先扫主条码，再依次扫描待并入条码'
@@ -258,15 +296,25 @@ export default function BarcodeWorkPage() {
             </div>
 
             {tab === 'reprint' ? (
-              <div>
-                <label className="mb-1 block font-semibold text-slate-600">补打份数</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={copies}
-                  onChange={(e) => setCopies(e.target.value)}
-                  className="h-10 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-sm"
-                />
+              <div className="space-y-2">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-600">补打份数</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={copies}
+                    onChange={(e) => setCopies(e.target.value)}
+                    className="h-10 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-sm"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPrintSheetOpen(true)}
+                  className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 font-bold text-violet-800"
+                >
+                  <Printer className="h-4 w-4" />
+                  打开标签预览并现场补打
+                </button>
               </div>
             ) : null}
 
@@ -334,6 +382,24 @@ export default function BarcodeWorkPage() {
         onSubmit={handleSubmit}
         onQueryResult={() => void submitState.queryResult()}
         onConfirmReset={submitState.confirmReset}
+      />
+
+      <PdaLabelPrintSheet
+        open={printSheetOpen}
+        onClose={() => {
+          setPrintSheetOpen(false);
+          scanner.focusInput();
+        }}
+        initialTab={tab === 'generate' ? 'generate' : 'reprint'}
+        initialCode={targetCode}
+        initialMaterialId={materialId}
+        initialLotNo={lotNo}
+        initialQty={Number(totalQty || 1)}
+        defaultGenerateKind={kind}
+        materials={materials}
+        onPrinted={(items) =>
+          scanner.setSuccessFeedback(`已提交打印任务（${items.length} 张标签）`)
+        }
       />
     </PdaShell>
   );

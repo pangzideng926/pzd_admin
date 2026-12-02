@@ -201,6 +201,7 @@ export default function HomePage() {
         onChange={scanner.setInputValue}
         onKeyDown={scanner.handleInputKeyDown}
         onScanClick={scanner.submitManual}
+        onCameraScan={scanner.submitCameraScan}
         inputRef={scanner.inputRef}
         scanning={scanner.scanning}
         feedback={scanner.feedback}

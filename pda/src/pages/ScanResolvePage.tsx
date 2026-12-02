@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Box, FileText, MapPin, Package, QrCode } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Box, Building2, FileText, MapPin, Package, QrCode } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
@@ -12,6 +12,7 @@ const KIND_LABELS: Record<string, string> = {
   lot: '批号码',
   container: '容器码',
   material: '物料编码',
+  warehouse: '仓库编码',
   location: '库位编码',
   document: '业务单据',
   unknown: '未识别',
@@ -22,39 +23,42 @@ export default function ScanResolvePage() {
   const [searchParams] = useSearchParams();
   const initialCode = searchParams.get('code') ?? '';
   const [result, setResult] = useState<PdaScanCheckResultDto | null>(null);
-  const [scanFeedback, setScanFeedback] = useState<{
-    type: 'success' | 'error' | 'info';
-    message: string;
-    detail?: string;
-  } | null>(null);
 
-  const handleResolve = useCallback(async (raw: string) => {
-    try {
-      const res = await pdaApi.resolveScanGet(raw);
-      setResult(res);
-      if (!res.matched || res.kind === 'unknown') {
-        setScanFeedback({
-          type: 'error',
-          message: res.reason || `未识别编码「${raw}」`,
-        });
-      } else {
-        setScanFeedback({
-          type: 'success',
-          message: `识别成功：${KIND_LABELS[res.kind] || res.kind}`,
-          detail: res.rawValue || raw,
+  const scanHandlerRef = useRef<(raw: string) => Promise<void> | void>(() => {});
+  const scanner = usePdaScanner({
+    refocusKey: initialCode,
+    onScan: (raw: string) => scanHandlerRef.current(raw),
+  });
+
+  const handleResolve = useCallback(
+    async (raw: string) => {
+      try {
+        const res = await pdaApi.resolveScanGet(raw);
+        setResult(res);
+        if (!res.matched || res.kind === 'unknown') {
+          scanner.setErrorFeedback(res.reason || `未识别编码「${raw}」`, {
+            errorCode: res.errorCode ?? 'unknown',
+            guidance: res.guidance ?? undefined,
+            rawValue: raw,
+          });
+        } else {
+          scanner.setSuccessFeedback(
+            `识别成功：${KIND_LABELS[res.kind] || res.kind}`,
+            res.rawValue || raw,
+          );
+        }
+      } catch (err) {
+        setResult(null);
+        scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码解析失败', {
+          rawValue: raw,
         });
       }
-    } catch (err) {
-      setResult(null);
-      setScanFeedback({
-        type: 'error',
-        message: err instanceof Error ? err.message : '扫码解析失败',
-      });
-    }
-  }, []);
+    },
+    [scanner],
+  );
 
-  const scanner = usePdaScanner({
-    onScan: handleResolve,
+  useEffect(() => {
+    scanHandlerRef.current = handleResolve;
   });
 
   useEffect(() => {
@@ -66,29 +70,29 @@ export default function ScanResolvePage() {
         if (cancelled) return;
         setResult(res);
         if (!res.matched || res.kind === 'unknown') {
-          setScanFeedback({
-            type: 'error',
-            message: res.reason || `未识别编码「${initialCode}」`,
+          scanner.setErrorFeedback(res.reason || `未识别编码「${initialCode}」`, {
+            errorCode: res.errorCode ?? 'unknown',
+            guidance: res.guidance ?? undefined,
+            rawValue: initialCode,
           });
         } else {
-          setScanFeedback({
-            type: 'success',
-            message: `识别成功：${KIND_LABELS[res.kind] || res.kind}`,
-            detail: res.rawValue || initialCode,
-          });
+          scanner.setSuccessFeedback(
+            `识别成功：${KIND_LABELS[res.kind] || res.kind}`,
+            res.rawValue || initialCode,
+          );
         }
       })
       .catch((err) => {
         if (cancelled) return;
         setResult(null);
-        setScanFeedback({
-          type: 'error',
-          message: err instanceof Error ? err.message : '扫码解析失败',
+        scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码解析失败', {
+          rawValue: initialCode,
         });
       });
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialCode]);
 
   return (
@@ -98,9 +102,12 @@ export default function ScanResolvePage() {
         onChange={scanner.setInputValue}
         onKeyDown={scanner.handleInputKeyDown}
         onScanClick={scanner.submitManual}
+        onCameraScan={scanner.submitCameraScan}
         inputRef={scanner.inputRef}
         scanning={scanner.scanning}
-        feedback={scanFeedback}
+        feedback={scanner.feedback}
+        errorOverlay={scanner.errorOverlay}
+        onDismissErrorOverlay={scanner.dismissErrorOverlay}
       />
 
       {result && result.matched ? (
@@ -191,6 +198,28 @@ export default function ScanResolvePage() {
                 <div>编码：{result.material.code} · 名称：{result.material.name}</div>
                 <div>规格：{result.material.spec || '-'} · 管控：{result.material.controlType}</div>
                 <div>质检：{result.material.inspectMode} · 单位：{result.material.stockUomName || '-'}</div>
+              </div>
+            ) : null}
+
+            {result.warehouse ? (
+              <div className="mt-2.5 space-y-1 text-xs text-slate-700">
+                <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                  <Building2 className="h-4 w-4 text-blue-600" />
+                  <span>仓库档案</span>
+                </div>
+                <div>
+                  仓库：{result.warehouse.code} · {result.warehouse.name}
+                </div>
+                <div>
+                  类型：{result.warehouse.type} · 库位管控：
+                  {result.warehouse.locationRequired ? '启用' : '不强制'}
+                </div>
+                {result.warehouse.defaultLocationCode ? (
+                  <div>
+                    默认库位：{result.warehouse.defaultLocationCode} ·{' '}
+                    {result.warehouse.defaultLocationName}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
