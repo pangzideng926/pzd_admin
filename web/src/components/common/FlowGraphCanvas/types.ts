@@ -64,6 +64,7 @@ export interface FlowGraphCanvasProps<TNodeMeta = unknown, TEdgeMeta = unknown> 
   interactive?: boolean;
   connectable?: boolean;
   compact?: boolean;
+  autoFit?: boolean;
   selectedNodeId?: string | null;
   selectedEdgeId?: string | null;
   onNodeClick?: (node: FlowGraphNode<TNodeMeta>) => void;

@@ -104,4 +104,87 @@ describe('FlowGraphCanvas 零依赖 DAG 画布与布局算法', () => {
     fireEvent.pointerUp(selfNode, { clientX: 100, clientY: 77 });
     expect(onConnect).not.toHaveBeenCalled();
   });
+
+  it('跨层连线与多条平行边的标签不与任何节点重叠，且标签之间互不碰撞 (#40/#54)', () => {
+    const nodes: FlowGraphNode[] = [
+      { id: 'n1', label: '请购单' },
+      { id: 'n2', label: '采购订单' },
+      { id: 'n3', label: '采购收货' },
+      { id: 'n4', label: '采购退货' },
+    ];
+    const edges: FlowGraphEdge[] = [
+      { id: 'e12', source: 'n1', target: 'n2', label: '转采购订单' },
+      { id: 'e23', source: 'n2', target: 'n3', label: '下推收货单' },
+      { id: 'e34', source: 'n3', target: 'n4', label: '收货退货' },
+      { id: 'e13', source: 'n1', target: 'n3', label: '跨层直收规则' },
+      { id: 'e24', source: 'n2', target: 'n4', label: '跨层直退规则' },
+    ];
+
+    const res = computeFlowGraphLayout(nodes, edges, { direction: 'LR' });
+    // 所有节点与边均留在画布正坐标区域内
+    for (const nl of res.nodes) {
+      expect(nl.x).toBeGreaterThanOrEqual(0);
+      expect(nl.y).toBeGreaterThanOrEqual(0);
+    }
+    for (const el of res.edges) {
+      expect(el.labelX).toBeGreaterThan(0);
+      expect(el.labelY).toBeGreaterThan(0);
+      // 标签中心不应落入任何节点的包围盒内
+      for (const nl of res.nodes) {
+        const insideX = el.labelX >= nl.x - 10 && el.labelX <= nl.x + nl.width + 10;
+        const insideY = el.labelY >= nl.y - 10 && el.labelY <= nl.y + nl.height + 10;
+        expect(insideX && insideY).toBe(false);
+      }
+    }
+    // 任意两条边的标签中心不能高度重合
+    for (let i = 0; i < res.edges.length; i++) {
+      for (let j = i + 1; j < res.edges.length; j++) {
+        const a = res.edges[i];
+        const b = res.edges[j];
+        const closeX = Math.abs(a.labelX - b.labelX) < 60;
+        const closeY = Math.abs(a.labelY - b.labelY) < 22;
+        expect(closeX && closeY).toBe(false);
+      }
+    }
+  });
+
+  it('容器具备非零尺寸时自动触发 autoFit 适应视口 (#54)', () => {
+    const origGetBCR = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () {
+      if ((this as HTMLElement).getAttribute?.('data-testid') === 'flow-graph-viewport') {
+        return {
+          width: 420,
+          height: 300,
+          top: 0,
+          left: 0,
+          bottom: 300,
+          right: 420,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return origGetBCR.call(this);
+    };
+
+    try {
+      render(
+        <FlowGraphCanvas
+          nodes={[
+            { id: 'a', label: 'A' },
+            { id: 'b', label: 'B' },
+            { id: 'c', label: 'C' },
+          ]}
+          edges={[
+            { id: 'ab', source: 'a', target: 'b', label: '一步' },
+            { id: 'bc', source: 'b', target: 'c', label: '二步' },
+          ]}
+        />,
+      );
+      const resetBtn = screen.getByRole('button', { name: '重置缩放' });
+      expect(resetBtn.textContent).not.toBe('100%');
+    } finally {
+      Element.prototype.getBoundingClientRect = origGetBCR;
+    }
+  });
 });

@@ -150,8 +150,18 @@ export function DocTraceDrawer({
       });
     }
 
-    const edges: FlowGraphEdge[] = [];
-    for (const [idx, e] of (data.edges ?? []).entries()) {
+    const edgeBuckets = new Map<
+      string,
+      {
+        srcKey: string;
+        dstKey: string;
+        label: string;
+        qty: number;
+        lineCount: number;
+        inactive: boolean;
+      }
+    >();
+    for (const e of data.edges ?? []) {
       const srcKey = keyOf(e.fromPage, e.fromId);
       const dstKey = keyOf(e.toPage, e.toId);
       if (!nodeMap.has(srcKey)) {
@@ -168,17 +178,42 @@ export function DocTraceDrawer({
           subtitle: e.toPage,
         });
       }
-      edges.push({
-        id: `trace-edge-${idx}-${srcKey}-${dstKey}`,
-        source: srcKey,
-        target: dstKey,
-        label: e.ruleCode || e.action || '关联',
-        subLabel: e.qty > 0 ? `×${e.qty}` : undefined,
-        color: e.isSuperseded || !e.isActive ? '#9ca3af' : '#4f46e5',
-        dashed: e.isSuperseded || !e.isActive,
-        disabled: e.isSuperseded || !e.isActive,
-      });
+      const inactive = e.isSuperseded || !e.isActive;
+      const edgeLabel = e.ruleCode || e.action || '关联';
+      const bucketKey = `${srcKey}->${dstKey}:${edgeLabel}:${inactive ? 'inactive' : 'active'}`;
+      const existing = edgeBuckets.get(bucketKey);
+      if (existing) {
+        existing.qty += e.qty;
+        existing.lineCount += 1;
+      } else {
+        edgeBuckets.set(bucketKey, {
+          srcKey,
+          dstKey,
+          label: edgeLabel,
+          qty: e.qty,
+          lineCount: 1,
+          inactive,
+        });
+      }
     }
+
+    const edges: FlowGraphEdge[] = Array.from(edgeBuckets.entries()).map(
+      ([bucketKey, item], idx) => ({
+        id: `trace-edge-${idx}-${bucketKey}`,
+        source: item.srcKey,
+        target: item.dstKey,
+        label: item.label,
+        subLabel:
+          item.lineCount > 1
+            ? `×${item.qty} (${item.lineCount}行)`
+            : item.qty > 0
+              ? `×${item.qty}`
+              : undefined,
+        color: item.inactive ? '#9ca3af' : '#4f46e5',
+        dashed: item.inactive,
+        disabled: item.inactive,
+      }),
+    );
 
     return {
       nodes: Array.from(nodeMap.values()),
@@ -201,7 +236,7 @@ export function DocTraceDrawer({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl"
+        className="flex w-full flex-col gap-0 p-0 sm:max-w-3xl"
       >
         <SheetHeader className="border-b border-border px-6 py-4">
           <SheetTitle className="flex items-center gap-2">
@@ -355,7 +390,8 @@ export function DocTraceDrawer({
               {/* 拓扑图或按页面分组列表 */}
               {viewMode === 'graph' ? (
                 <FlowGraphCanvas<TraceNodeDto>
-                  height={420}
+                  height={400}
+                  compact
                   nodes={traceGraph.nodes}
                   edges={traceGraph.edges}
                   emptyText="当前单据暂无关联上下游节点"

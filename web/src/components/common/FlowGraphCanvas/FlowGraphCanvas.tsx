@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -34,6 +35,7 @@ export function FlowGraphCanvas<TNodeMeta = unknown, TEdgeMeta = unknown>({
   interactive = true,
   connectable = false,
   compact = false,
+  autoFit = true,
   selectedNodeId,
   selectedEdgeId,
   onNodeClick,
@@ -49,6 +51,7 @@ export function FlowGraphCanvas<TNodeMeta = unknown, TEdgeMeta = unknown>({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+  const hasUserInteractedRef = useRef(false);
 
   const [panDrag, setPanDrag] = useState<{
     startClientX: number;
@@ -187,29 +190,73 @@ export function FlowGraphCanvas<TNodeMeta = unknown, TEdgeMeta = unknown>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectDrag?.sourceId, layout.nodes, pan, zoom, onConnect]);
 
+  const applyFitToDimensions = useCallback(
+    (vpWidth: number, vpHeight: number) => {
+      if (vpWidth <= 0 || vpHeight <= 0 || layout.width <= 0 || layout.height <= 0) {
+        return false;
+      }
+      const nextZoom = Math.min(
+        1.1,
+        Math.max(
+          0.45,
+          Math.min((vpWidth - 24) / layout.width, (vpHeight - 24) / layout.height),
+        ),
+      );
+      const rounded = Math.round(nextZoom * 100) / 100;
+      setZoom(rounded);
+      setPan({
+        x: Math.max(0, Math.round((vpWidth - layout.width * rounded) / 2)),
+        y: Math.max(0, Math.round((vpHeight - layout.height * rounded) / 2)),
+      });
+      return true;
+    },
+    [layout.width, layout.height],
+  );
+
+  const graphSignature = useMemo(
+    () =>
+      `${direction}:${nodes.map((n) => n.id).join(',')}|${edges.map((e) => e.id).join(',')}`,
+    [direction, nodes, edges],
+  );
+
+  useEffect(() => {
+    hasUserInteractedRef.current = false;
+  }, [graphSignature]);
+
+  useEffect(() => {
+    if (!autoFit || nodes.length === 0) return;
+    const el = viewportRef.current;
+    if (!el) return;
+
+    const tryAutoFit = (w: number, h: number) => {
+      if (!hasUserInteractedRef.current) {
+        applyFitToDimensions(w, h);
+      }
+    };
+
+    const rect = el.getBoundingClientRect();
+    tryAutoFit(rect.width, rect.height);
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width: ew, height: eh } = entry.contentRect;
+        if (ew > 0 && eh > 0) {
+          tryAutoFit(ew, eh);
+        }
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [autoFit, nodes.length, applyFitToDimensions, graphSignature]);
+
   const handleFitView = () => {
+    hasUserInteractedRef.current = false;
     const rect = viewportRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0 || layout.width <= 0) {
+    if (!rect || !applyFitToDimensions(rect.width, rect.height)) {
       setZoom(1);
       setPan({ x: 0, y: 0 });
-      return;
     }
-    const nextZoom = Math.min(
-      1.1,
-      Math.max(
-        0.45,
-        Math.min(
-          (rect.width - 24) / layout.width,
-          (rect.height - 24) / layout.height,
-        ),
-      ),
-    );
-    const rounded = Math.round(nextZoom * 100) / 100;
-    setZoom(rounded);
-    setPan({
-      x: Math.max(0, Math.round((rect.width - layout.width * rounded) / 2)),
-      y: Math.max(0, Math.round((rect.height - layout.height * rounded) / 2)),
-    });
   };
 
   const handleStartConnect = (
@@ -271,7 +318,10 @@ export function FlowGraphCanvas<TNodeMeta = unknown, TEdgeMeta = unknown>({
             size="icon-sm"
             className="h-7 w-7"
             aria-label="缩小画布"
-            onClick={() => setZoom((z) => Math.max(0.4, Math.round((z - 0.15) * 100) / 100))}
+            onClick={() => {
+              hasUserInteractedRef.current = true;
+              setZoom((z) => Math.max(0.4, Math.round((z - 0.15) * 100) / 100));
+            }}
           >
             <ZoomOut className="h-3.5 w-3.5" />
           </Button>
@@ -282,6 +332,7 @@ export function FlowGraphCanvas<TNodeMeta = unknown, TEdgeMeta = unknown>({
             className="h-7 px-2 font-mono text-xs tabular-nums"
             aria-label="重置缩放"
             onClick={() => {
+              hasUserInteractedRef.current = true;
               setZoom(1);
               setPan({ x: 0, y: 0 });
             }}
@@ -294,7 +345,10 @@ export function FlowGraphCanvas<TNodeMeta = unknown, TEdgeMeta = unknown>({
             size="icon-sm"
             className="h-7 w-7"
             aria-label="放大画布"
-            onClick={() => setZoom((z) => Math.min(2, Math.round((z + 0.15) * 100) / 100))}
+            onClick={() => {
+              hasUserInteractedRef.current = true;
+              setZoom((z) => Math.min(2, Math.round((z + 0.15) * 100) / 100));
+            }}
           >
             <ZoomIn className="h-3.5 w-3.5" />
           </Button>
@@ -326,6 +380,7 @@ export function FlowGraphCanvas<TNodeMeta = unknown, TEdgeMeta = unknown>({
           if ((e.target as HTMLElement).closest('[data-graph-node],[data-graph-edge],[data-port-out]')) {
             return;
           }
+          hasUserInteractedRef.current = true;
           setPanDrag({
             startClientX: e.clientX,
             startClientY: e.clientY,
@@ -467,7 +522,7 @@ export function FlowGraphCanvas<TNodeMeta = unknown, TEdgeMeta = unknown>({
                     height: nl.height,
                   }}
                   className={cn(
-                    'group absolute flex flex-col justify-between rounded-xl border bg-background px-3 py-2 shadow-xs transition-all',
+                    'group absolute z-10 flex flex-col justify-between rounded-xl border bg-background px-3 py-2 shadow-xs transition-all',
                     onNodeClick && 'cursor-pointer hover:border-primary hover:shadow-md',
                     node.highlight && 'border-primary bg-primary/5 ring-2 ring-primary/20',
                     isSelected && 'border-primary ring-2 ring-primary/35',
@@ -567,10 +622,10 @@ export function FlowGraphCanvas<TNodeMeta = unknown, TEdgeMeta = unknown>({
                     borderColor: active ? edgeGeo.strokeColor : undefined,
                   }}
                   className={cn(
-                    'absolute flex max-w-44 items-center gap-1 rounded-full border border-border bg-background/95 px-2 py-0.5 text-[11px] shadow-xs transition-all',
+                    'absolute z-20 flex max-w-44 items-center gap-1 rounded-full border border-border bg-background/95 px-2 py-0.5 text-[11px] shadow-xs transition-all',
                     onEdgeClick ? 'cursor-pointer hover:shadow-sm' : 'cursor-default',
                     edge.disabled && 'text-muted-foreground opacity-75',
-                    active && 'ring-1 ring-primary/40',
+                    active && 'z-30 ring-1 ring-primary/40',
                   )}
                 >
                   <span
