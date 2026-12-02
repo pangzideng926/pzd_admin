@@ -471,14 +471,23 @@ public sealed class PagePublishService(
         var existingByCode = new Dictionary<string, SysMenu>(StringComparer.Ordinal);
         var obsoleteButtonIds = new List<long>();
         var obsoleteStandardButtonIds = new List<long>();
+        var isSystemStorage = string.Equals(config.Basic?.Storage?.Trim(), "system", StringComparison.OrdinalIgnoreCase);
 
         foreach (var btn in existingButtons)
         {
+            var isActionPermission = !string.IsNullOrWhiteSpace(btn.PermissionCode)
+                && btn.PermissionCode.Contains(":action:", StringComparison.Ordinal);
+
             if (string.IsNullOrWhiteSpace(btn.PermissionCode) || !desiredByCode.ContainsKey(btn.PermissionCode))
             {
+                // 系统内置页面重发布时保留种子预置的领域自定义动作按钮（如 lc:{page}:action:*），避免被设计器同步删除
+                if (isSystemStorage && isActionPermission)
+                {
+                    continue;
+                }
+
                 obsoleteButtonIds.Add(btn.Id);
-                if (string.IsNullOrWhiteSpace(btn.PermissionCode)
-                    || !btn.PermissionCode.Contains(":action:", StringComparison.Ordinal))
+                if (!isActionPermission)
                 {
                     obsoleteStandardButtonIds.Add(btn.Id);
                 }

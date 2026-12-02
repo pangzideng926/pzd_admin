@@ -1,6 +1,8 @@
 using Admin.Framework.Persistence;
+using Admin.Framework.Web;
 using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.Tenants.Entities;
+using Microsoft.AspNetCore.Http;
 using SqlSugar;
 
 namespace Admin.Server.Features.System.Tenants;
@@ -27,6 +29,37 @@ public static class MesFeatureGuard
         "lc:md_routing:",
         "lc:md_bom:"
     ];
+
+    public static bool IsMesPageCode(string? pageCode)
+    {
+        if (string.IsNullOrWhiteSpace(pageCode))
+        {
+            return false;
+        }
+
+        var trimmed = pageCode.Trim();
+        return MesPageCodes.Any(code => string.Equals(code, trimmed, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static async Task EnsurePageAllowedForTenantAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        string? pageCode,
+        CancellationToken ct = default)
+    {
+        if (!IsMesPageCode(pageCode))
+        {
+            return;
+        }
+
+        if (!await IsTenantMesEnabledAsync(db, tenantId, ct))
+        {
+            throw new BizException(
+                "当前租户未开启 MES 生产制造功能",
+                StatusCodes.Status403Forbidden,
+                StatusCodes.Status403Forbidden);
+        }
+    }
 
     public static bool IsMesPermission(string? permissionCode)
     {

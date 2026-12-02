@@ -143,32 +143,33 @@ public sealed class PageConfigService(
         var newCode = config.Basic.Code.Trim();
         var newName = config.Basic.Name.Trim();
 
-        if (existing.Status == LcPageStatus.Published)
+        var prevConfig = TryDeserializeConfig(existing.DraftJson);
+        if (prevConfig is not null)
         {
-            if (!string.Equals(existing.Code, newCode, StringComparison.Ordinal))
-            {
-                throw new BizException("已发布页面不允许修改页面编码");
-            }
+            var prevStorage = NormalizeStorage(prevConfig.Basic?.Storage);
+            var newStorage = NormalizeStorage(config.Basic.Storage);
 
-            var prevConfig = TryDeserializeConfig(existing.DraftJson);
-            if (prevConfig is not null)
+            if (string.Equals(prevStorage, "system", StringComparison.Ordinal))
             {
-                var prevStorage = NormalizeStorage(prevConfig.Basic?.Storage);
-                var newStorage = NormalizeStorage(config.Basic.Storage);
+                ValidateSystemPageImmutableGuards(existing.Code, newCode, prevConfig, config, newStorage);
+            }
+            else if (existing.Status == LcPageStatus.Published)
+            {
+                if (!string.Equals(existing.Code, newCode, StringComparison.Ordinal))
+                {
+                    throw new BizException("已发布页面不允许修改页面编码");
+                }
+
                 if (!string.Equals(prevStorage, newStorage, StringComparison.Ordinal))
                 {
                     throw new BizException("已发布页面不允许修改存储方式");
                 }
-
-                if (string.Equals(prevStorage, "system", StringComparison.Ordinal)
-                    && !string.Equals(
-                        prevConfig.Basic?.SystemSource?.Trim(),
-                        config.Basic.SystemSource?.Trim(),
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new BizException("已发布页面不允许修改绑定的系统数据源");
-                }
             }
+        }
+        else if (existing.Status == LcPageStatus.Published
+            && !string.Equals(existing.Code, newCode, StringComparison.Ordinal))
+        {
+            throw new BizException("已发布页面不允许修改页面编码");
         }
 
         if (!string.Equals(existing.Code, newCode, StringComparison.Ordinal))
@@ -206,6 +207,13 @@ public sealed class PageConfigService(
             .Where(p => p.Id == id)
             .FirstAsync(ct)
             ?? throw new BizException("低代码页面不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+        var prevConfig = TryDeserializeConfig(existing.DraftJson);
+        if (prevConfig is not null
+            && string.Equals(NormalizeStorage(prevConfig.Basic?.Storage), "system", StringComparison.Ordinal))
+        {
+            throw new BizException("系统内置页面不允许删除");
+        }
 
         var hadMenu = false;
 
@@ -321,6 +329,72 @@ public sealed class PageConfigService(
 
     private static string NormalizeStorage(string? storage)
         => string.IsNullOrWhiteSpace(storage) ? "auto" : storage.Trim();
+
+    private void ValidateSystemPageImmutableGuards(
+        string existingCode,
+        string newCode,
+        PageConfig prevConfig,
+        PageConfig newConfig,
+        string newStorage)
+    {
+        if (!string.Equals(existingCode, newCode, StringComparison.Ordinal))
+        {
+            throw new BizException("系统内置页面不允许修改页面编码");
+        }
+
+        if (!string.Equals("system", newStorage, StringComparison.Ordinal))
+        {
+            throw new BizException("系统内置页面不允许修改存储方式");
+        }
+
+        if (!string.Equals(
+            prevConfig.Basic?.SystemSource?.Trim(),
+            newConfig.Basic.SystemSource?.Trim(),
+            StringComparison.OrdinalIgnoreCase))
+        {
+            throw new BizException("系统内置页面不允许修改绑定的系统数据源");
+        }
+
+        var prevCategory = string.IsNullOrWhiteSpace(prevConfig.Basic?.Category) ? "business" : prevConfig.Basic.Category.Trim();
+        var nextCategory = string.IsNullOrWhiteSpace(newConfig.Basic.Category) ? "business" : newConfig.Basic.Category.Trim();
+        if (!string.Equals(prevCategory, nextCategory, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new BizException("系统内置页面不允许修改页面类别");
+        }
+
+        var prevLayout = prevConfig.Basic?.Layout?.Trim() ?? string.Empty;
+        var nextLayout = newConfig.Basic.Layout?.Trim() ?? string.Empty;
+        if (!string.Equals(prevLayout, nextLayout, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new BizException("系统内置页面不允许修改页面布局");
+        }
+
+        var prevAudit = string.IsNullOrWhiteSpace(prevConfig.Basic?.Audit) ? "none" : prevConfig.Basic.Audit.Trim();
+        var nextAudit = string.IsNullOrWhiteSpace(newConfig.Basic.Audit) ? "none" : newConfig.Basic.Audit.Trim();
+        if (!string.Equals(prevAudit, nextAudit, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new BizException("系统内置页面不允许修改审核开关");
+        }
+
+        var sourceCode = prevConfig.Basic?.SystemSource?.Trim() ?? string.Empty;
+        var systemSource = !string.IsNullOrWhiteSpace(sourceCode) ? systemSourceRegistry?.GetSource(sourceCode) : null;
+        var protectedDetailCodes = systemSource is not null
+            ? systemSource.DetailTables.Select(d => d.Code).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : (prevConfig.Details ?? []).Select(d => d.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var nextDetailCodes = (newConfig.Details ?? [])
+            .Select(d => d.Code?.Trim() ?? string.Empty)
+            .Where(c => !string.IsNullOrEmpty(c))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var prevDetail in prevConfig.Details ?? [])
+        {
+            if (protectedDetailCodes.Contains(prevDetail.Code) && !nextDetailCodes.Contains(prevDetail.Code))
+            {
+                throw new BizException($"系统内置页面不允许删除系统明细表 '{prevDetail.Title}' ({prevDetail.Code})");
+            }
+        }
+    }
 
     private static PageConfig? TryDeserializeConfig(string? json)
     {

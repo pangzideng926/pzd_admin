@@ -127,6 +127,7 @@ export default function LowCodeConfigPage() {
 
   const [publishOpen, setPublishOpen] = useState(false);
   const [publishTargetPage, setPublishTargetPage] = useState<PageDto | null>(null);
+  const [previewedSignature, setPreviewedSignature] = useState<string | null>(null);
 
   const pagesQuery = useQuery({
     queryKey: ['lowcode-pages', 'list', keyword, statusFilter],
@@ -177,6 +178,17 @@ export default function LowCodeConfigPage() {
   }, [config.basic.storage, config.basic.systemSource, systemSources]);
 
   const isSystemStorage = config.basic.storage === 'system';
+  const isSystemPageLocked = !isCreatingNew && isSystemStorage;
+  const isSystemMetaLocked = isSystemStorage && (Boolean(config.basic.systemSource) || !isCreatingNew);
+  const currentDraftSignature = useMemo(() => JSON.stringify(config), [config]);
+  const hasPreviewedCurrentDraft = !isSystemStorage || previewedSignature === currentDraftSignature;
+
+  const handleTabChange = (nextTab: string) => {
+    setActiveTab(nextTab);
+    if (nextTab === 'preview' && hasEditorOpen) {
+      setPreviewedSignature(currentDraftSignature);
+    }
+  };
 
   const sysHeaderFieldMap = useMemo(() => {
     const map = new Map<string, SystemFieldDescriptor>();
@@ -216,6 +228,7 @@ export default function LowCodeConfigPage() {
     setIsCreatingNew(false);
     setSelectedPageId(item.id);
     setConfig(parseDraftConfig(item));
+    setPreviewedSignature(null);
     setDirty(false);
     setValidationErrors([]);
     setDraftFieldPermMatrix({});
@@ -228,6 +241,7 @@ export default function LowCodeConfigPage() {
     setIsCreatingNew(true);
     setSelectedPageId(null);
     setConfig(createDefaultPageConfig());
+    setPreviewedSignature(null);
     setDirty(true);
     setValidationErrors([]);
     setDraftFieldPermMatrix({});
@@ -299,10 +313,19 @@ export default function LowCodeConfigPage() {
       return;
     }
 
+    if (isSystemStorage && !hasPreviewedCurrentDraft) {
+      handleTabChange('preview');
+      toast.info('修改系统内置页面后，请先在“预览”页签确认效果再发布');
+      return;
+    }
+
     let target = selectedPage;
     if (isCreatingNew || dirty || !target) {
       try {
         target = await saveMutation.mutateAsync(config);
+        if (isSystemStorage) {
+          setPreviewedSignature(JSON.stringify(parseDraftConfig(target)));
+        }
       } catch {
         return;
       }
@@ -572,25 +595,39 @@ export default function LowCodeConfigPage() {
                     </Auth>
                     {!isCreatingNew && selectedPage ? (
                       <Auth code="lowcode:page:delete">
-                        <ConfirmDialog
-                          title={`确认删除页面“${selectedPage.name}”吗？`}
-                          description="删除后该页面将不再出现在配置列表中。"
-                          confirmText="确认删除"
-                          onConfirm={async () => {
-                            await deleteMutation.mutateAsync(selectedPage.id);
-                          }}
-                          trigger={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              删除
-                            </Button>
-                          }
-                        />
+                        {isSystemPageLocked ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled
+                            title="系统内置页面不允许删除"
+                            className="text-muted-foreground"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            删除
+                          </Button>
+                        ) : (
+                          <ConfirmDialog
+                            title={`确认删除页面“${selectedPage.name}”吗？`}
+                            description="删除后该页面将不再出现在配置列表中。"
+                            confirmText="确认删除"
+                            onConfirm={async () => {
+                              await deleteMutation.mutateAsync(selectedPage.id);
+                            }}
+                            trigger={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                删除
+                              </Button>
+                            }
+                          />
+                        )}
                       </Auth>
                     ) : null}
                   </div>
@@ -619,7 +656,7 @@ export default function LowCodeConfigPage() {
                   </Alert>
                 ) : null}
 
-                <Tabs value={activeTab} onValueChange={setActiveTab}>
+                <Tabs value={activeTab} onValueChange={handleTabChange}>
                   <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
                     <TabsTrigger value="basic">基本信息</TabsTrigger>
                     <TabsTrigger value="header">
@@ -681,7 +718,11 @@ export default function LowCodeConfigPage() {
                       <div className="space-y-1.5">
                         <Label htmlFor="basic-code">
                           页面编码 <span className="text-destructive">*</span>
-                          {isPublished ? (
+                          {isSystemPageLocked ? (
+                            <span className="ml-1.5 text-xs text-muted-foreground">
+                              （系统内置不可修改）
+                            </span>
+                          ) : isPublished ? (
                             <span className="ml-1.5 text-xs text-muted-foreground">
                               （已发布不可修改）
                             </span>
@@ -691,8 +732,8 @@ export default function LowCodeConfigPage() {
                           id="basic-code"
                           aria-label="页面编码"
                           placeholder="例如：purchase_order"
-                          readOnly={isPublished}
-                          disabled={isPublished}
+                          readOnly={isPublished || isSystemPageLocked}
+                          disabled={isPublished || isSystemPageLocked}
                           value={config.basic.code}
                           onChange={(e) =>
                             updateConfigState((prev) => ({
@@ -708,6 +749,7 @@ export default function LowCodeConfigPage() {
                         <SimpleSelect
                           id="basic-category"
                           aria-label="单据身份"
+                          disabled={isSystemMetaLocked}
                           value={config.basic.category ?? 'business'}
                           onValueChange={(val) =>
                             updateConfigState((prev) => ({
@@ -737,7 +779,7 @@ export default function LowCodeConfigPage() {
                         <SimpleSelect
                           id="basic-storage"
                           aria-label="存储方式"
-                          disabled={isPublished}
+                          disabled={isPublished || isSystemPageLocked}
                           value={config.basic.storage ?? 'auto'}
                           onValueChange={(val) => {
                             const nextStorage = val as PageStorageMode;
@@ -774,7 +816,7 @@ export default function LowCodeConfigPage() {
                           <SimpleSelect
                             id="basic-system-source"
                             aria-label="系统数据源"
-                            disabled={isPublished}
+                            disabled={isPublished || isSystemPageLocked}
                             placeholder={
                               systemSourcesQuery.isLoading
                                 ? '正在加载系统数据源...'
@@ -843,6 +885,7 @@ export default function LowCodeConfigPage() {
                         <SimpleSelect
                           id="basic-layout"
                           aria-label="布局模式"
+                          disabled={isSystemMetaLocked}
                           value={config.basic.layout}
                           onValueChange={(val) =>
                             updateConfigState((prev) => ({
@@ -865,6 +908,7 @@ export default function LowCodeConfigPage() {
                         <SimpleSelect
                           id="basic-audit"
                           aria-label="审核模式"
+                          disabled={isSystemMetaLocked}
                           value={config.basic.audit}
                           onValueChange={(val) => {
                             const nextAudit = val as AuditMode;
@@ -1359,6 +1403,8 @@ export default function LowCodeConfigPage() {
                                   variant="ghost"
                                   size="icon-sm"
                                   className="h-6 w-6 shrink-0 text-destructive"
+                                  disabled={isSys && Boolean(sysHeaderFieldMap.get(item.field.code.toLowerCase())?.required)}
+                                  title={isSys && sysHeaderFieldMap.get(item.field.code.toLowerCase())?.required ? '系统必填字段不可删除' : undefined}
                                   aria-label={`删除单头字段 ${item.field.label}`}
                                   onClick={() => handleRemoveHeaderField(idx)}
                                 >
@@ -1469,6 +1515,8 @@ export default function LowCodeConfigPage() {
                                     variant="ghost"
                                     size="icon-sm"
                                     className="h-6 w-6 shrink-0 text-destructive"
+                                    disabled={isSystemStorage && sysDetailFieldsByCode.has(item.detail.code.toLowerCase())}
+                                    title={isSystemStorage && sysDetailFieldsByCode.has(item.detail.code.toLowerCase()) ? '系统明细表不可删除' : undefined}
                                     aria-label={`删除明细表 ${item.detail.title}`}
                                     onClick={() => handleRemoveDetail(idx)}
                                   >
@@ -1761,6 +1809,8 @@ export default function LowCodeConfigPage() {
                                           variant="ghost"
                                           size="icon-sm"
                                           className="h-6 w-6 shrink-0 text-destructive"
+                                          disabled={isSys && Boolean(sysDetailMap?.get(item.field.code.toLowerCase())?.required)}
+                                          title={isSys && sysDetailMap?.get(item.field.code.toLowerCase())?.required ? '系统必填字段不可删除' : undefined}
                                           aria-label={`删除明细字段 ${item.field.label}`}
                                           onClick={() => {
                                             const nextFields =
@@ -1981,7 +2031,7 @@ export default function LowCodeConfigPage() {
                   <TabsContent value="transitions">
                     <TransitionsTab
                       config={config}
-                      onNavigateTab={(tab) => setActiveTab(tab)}
+                      onNavigateTab={(tab) => handleTabChange(tab)}
                     />
                   </TabsContent>
 
@@ -2008,6 +2058,8 @@ export default function LowCodeConfigPage() {
         open={publishOpen}
         pageId={publishTargetPage?.id ?? null}
         pageName={publishTargetPage?.name || config.basic.name || ''}
+        requirePreview={isSystemStorage}
+        hasPreviewed={hasPreviewedCurrentDraft}
         onClose={() => {
           setPublishOpen(false);
           setPublishTargetPage(null);
@@ -2018,6 +2070,7 @@ export default function LowCodeConfigPage() {
           setPublishTargetPage(null);
           setSelectedPageId(published.id);
           setConfig(parseDraftConfig(published));
+          setPreviewedSignature(null);
           setDirty(false);
           await queryClient.invalidateQueries({ queryKey: ['lowcode-pages'] });
         }}

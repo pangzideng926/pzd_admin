@@ -645,6 +645,7 @@ public sealed class LowCodePagePublishTests
                     [
                         new FieldConfig { Code = "item_name", Label = "品名", DataType = "string", Length = 120, Control = "input", Required = true },
                         new FieldConfig { Code = "qty", Label = "数量", DataType = "decimal", Precision = 18, Scale = 4, Control = "decimal", Required = true },
+                        new FieldConfig { Code = "unit_price", Label = "单价", DataType = "decimal", Precision = 18, Scale = 4, Control = "decimal", Required = true },
                         new FieldConfig { Code = "line_note", Label = "行备注", DataType = "string", Length = 100, Control = "input" }
                     ]
                 }

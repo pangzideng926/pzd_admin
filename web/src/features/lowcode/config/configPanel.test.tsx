@@ -698,4 +698,182 @@ describe('LowCodeConfigPage', () => {
       );
     });
   });
+
+  it('locks system page key fields/deletes and requires preview before publish', async () => {
+    const user = userEvent.setup({ delay: null, skipHover: true });
+    const sysConfig: PageConfig = makeSampleConfig({
+      basic: {
+        code: 'sys_demo_order',
+        name: '系统示例订单',
+        category: 'business',
+        storage: 'system',
+        systemSource: 'demo_order',
+        layout: 'masterDetail',
+        audit: 'confirmAudit',
+        openMode: 'drawer',
+      },
+      header: {
+        columns: 2,
+        groups: [],
+        fields: [
+          {
+            code: 'order_no',
+            label: '订单号',
+            dataType: 'string',
+            length: 64,
+            control: 'serial',
+            required: true,
+          },
+          {
+            code: 'customer_name',
+            label: '客户名称',
+            dataType: 'string',
+            length: 120,
+            control: 'input',
+            required: true,
+          },
+        ],
+      },
+      details: [
+        {
+          code: 'lines',
+          title: '订单明细',
+          kind: 'edit',
+          blankRow: true,
+          allowAdd: true,
+          allowDelete: true,
+          fields: [
+            {
+              code: 'item_name',
+              label: '品名',
+              dataType: 'string',
+              length: 120,
+              control: 'input',
+              required: true,
+            },
+            {
+              code: 'qty',
+              label: '数量',
+              dataType: 'decimal',
+              precision: 18,
+              scale: 4,
+              control: 'decimal',
+              required: true,
+            },
+          ],
+        },
+      ],
+      actions: [
+        {
+          code: 'view',
+          label: '查看',
+          sort: 1,
+          scope: 'row',
+          handler: 'builtin.view',
+          permission: 'select',
+          enabled: true,
+        },
+      ],
+    });
+    const sysPage: PageDto = {
+      id: 'p-sys',
+      code: 'sys_demo_order',
+      name: '系统示例订单',
+      category: 'business',
+      storage: 'system',
+      systemSource: 'demo_order',
+      status: PageStatus.Draft,
+      publishedVersion: 0,
+      draftJson: JSON.stringify(sysConfig),
+      config: sysConfig,
+    };
+
+    mocks.page.mockResolvedValue({
+      items: [draftPage, sysPage],
+      total: 2,
+      page: 1,
+      pageSize: 100,
+    });
+    mocks.update.mockResolvedValue(sysPage);
+    mocks.publishPreview.mockResolvedValue({
+      pageId: 'p-sys',
+      targetVersion: 1,
+      hasDestructiveChanges: false,
+      changes: [],
+    });
+    mocks.publish.mockResolvedValue({
+      ...sysPage,
+      status: PageStatus.Published,
+      publishedVersion: 1,
+    });
+    mocks.authMe.mockResolvedValue({
+      user: {
+        id: 'u1',
+        tenantId: 't1',
+        account: 'admin',
+        name: 'Admin',
+        status: 1,
+        isSuperAdmin: false,
+        isTenantAdmin: true,
+      },
+      menus: [],
+      permissions: [
+        'lowcode:page:select',
+        'lowcode:page:create',
+        'lowcode:page:update',
+        'lowcode:page:delete',
+        'lowcode:page:other',
+      ],
+    });
+
+    renderConfigPage(<LowCodeConfigPage />);
+
+    const sysBtn = await screen.findByText('系统示例订单');
+    await user.click(sysBtn);
+
+    // 删除系统页按钮禁用，基础关键项锁定
+    expect(screen.getByRole('button', { name: '删除' })).toBeDisabled();
+    expect(screen.getByLabelText('页面编码')).toBeDisabled();
+    expect(screen.getByLabelText('单据身份')).toBeDisabled();
+    expect(screen.getByLabelText('存储方式')).toBeDisabled();
+    expect(await screen.findByLabelText('系统数据源')).toBeDisabled();
+    expect(screen.getByLabelText('布局模式')).toBeDisabled();
+    expect(screen.getByLabelText('审核模式')).toBeDisabled();
+
+    // 必填单头字段、系统明细表、必填明细字段删除按钮均禁用
+    await user.click(screen.getByRole('tab', { name: /单头 \(2\)/ }));
+    expect(screen.getByRole('button', { name: '删除单头字段 订单号' })).toBeDisabled();
+
+    await user.click(screen.getByRole('tab', { name: /单身 \(1\)/ }));
+    expect(screen.getByRole('button', { name: '删除明细表 订单明细' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '删除明细字段 品名' })).toBeDisabled();
+
+    // 未预览直接点发布 -> 跳转“预览”页签且不打开弹窗
+    await user.click(screen.getByRole('button', { name: /^发布$/ }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^预览$/ })).toHaveAttribute('aria-selected', 'true');
+
+    // 已在预览页签后点击发布 -> 允许打开发布弹窗并完成发布
+    await user.click(screen.getByRole('button', { name: /^发布$/ }));
+    const dialog = await screen.findByRole('dialog');
+    const confirmPublishBtn = await within(dialog).findByRole('button', {
+      name: /确认发布/,
+    });
+    expect(confirmPublishBtn).toBeEnabled();
+    await user.click(confirmPublishBtn);
+    await waitFor(() => {
+      expect(mocks.publish).toHaveBeenCalledWith('p-sys', {
+        confirmDestructive: false,
+      });
+    });
+
+    // 修改配置后预览标记失效，需重新预览才能再次发布
+    await user.click(screen.getByRole('tab', { name: /单头 \(2\)/ }));
+    await user.type(screen.getByLabelText('新增单头字段名称'), '备注扩展');
+    await user.click(screen.getByRole('button', { name: /添加字段/ }));
+
+    await user.click(screen.getByRole('button', { name: /^发布$/ }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^预览$/ })).toHaveAttribute('aria-selected', 'true');
+  });
 });

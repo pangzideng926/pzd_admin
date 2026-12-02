@@ -526,10 +526,17 @@ public static partial class PageConfigValidator
         var headerPhysicalNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var headerFields = config.Header?.Fields ?? [];
 
+        var configuredHeaderCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         for (var i = 0; i < headerFields.Count; i++)
         {
             var field = headerFields[i];
             var path = $"header.fields[{i}]";
+
+            if (!string.IsNullOrWhiteSpace(field.Code))
+            {
+                configuredHeaderCodes.Add(field.Code.Trim());
+            }
 
             if (sysHeaderFields.TryGetValue(field.Code, out var sysField))
             {
@@ -549,9 +556,21 @@ public static partial class PageConfigValidator
             }
         }
 
+        foreach (var sysField in source.HeaderFields)
+        {
+            if (sysField.Required && !configuredHeaderCodes.Contains(sysField.Code))
+            {
+                errors.Add(new PageValidationError(
+                    "SYSTEM_REQUIRED_FIELD_MISSING",
+                    "header.fields",
+                    $"系统内置页面缺少必填单头字段 '{sysField.Label}' ({sysField.Code})"));
+            }
+        }
+
         var sysDetailsByCode = source.DetailTables.ToDictionary(d => d.Code, StringComparer.OrdinalIgnoreCase);
         var detailSysFieldsByCode = new Dictionary<string, Dictionary<string, SystemFieldDescriptor>>(StringComparer.OrdinalIgnoreCase);
         var details = config.Details ?? [];
+        var configuredDetailTableCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         for (var dIdx = 0; dIdx < details.Count; dIdx++)
         {
@@ -567,17 +586,25 @@ public static partial class PageConfigValidator
                 continue;
             }
 
+            configuredDetailTableCodes.Add(detail.Code.Trim());
+
             var sysDetailFields = source.DetailFieldsByTable.TryGetValue(detail.Code, out var list)
                 ? list.ToDictionary(f => f.Code, StringComparer.OrdinalIgnoreCase)
                 : new Dictionary<string, SystemFieldDescriptor>(StringComparer.OrdinalIgnoreCase);
             detailSysFieldsByCode[detail.Code] = sysDetailFields;
 
             var detailPhysicalNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var configuredDetailFieldCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var detailFields = detail.Fields ?? [];
             for (var fIdx = 0; fIdx < detailFields.Count; fIdx++)
             {
                 var field = detailFields[fIdx];
                 var fieldPath = $"{detailPath}.fields[{fIdx}]";
+
+                if (!string.IsNullOrWhiteSpace(field.Code))
+                {
+                    configuredDetailFieldCodes.Add(field.Code.Trim());
+                }
 
                 if (sysDetailFields.TryGetValue(field.Code, out var sysField))
                 {
@@ -595,6 +622,28 @@ public static partial class PageConfigValidator
                             $"明细扩展字段 '{field.Code}' 对应的物理列名 '{physicalName}' 与其他字段重复"));
                     }
                 }
+            }
+
+            foreach (var sysField in sysDetailFields.Values)
+            {
+                if (sysField.Required && !configuredDetailFieldCodes.Contains(sysField.Code))
+                {
+                    errors.Add(new PageValidationError(
+                        "SYSTEM_REQUIRED_FIELD_MISSING",
+                        $"{detailPath}.fields",
+                        $"系统明细表 '{detail.Title}' ({detail.Code}) 缺少必填字段 '{sysField.Label}' ({sysField.Code})"));
+                }
+            }
+        }
+
+        foreach (var sysDetail in source.DetailTables)
+        {
+            if (!configuredDetailTableCodes.Contains(sysDetail.Code))
+            {
+                errors.Add(new PageValidationError(
+                    "SYSTEM_DETAIL_MISSING",
+                    "details",
+                    $"系统内置页面缺少系统明细表 '{sysDetail.Title}' ({sysDetail.Code})"));
             }
         }
 

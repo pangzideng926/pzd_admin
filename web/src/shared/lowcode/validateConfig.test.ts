@@ -1138,6 +1138,39 @@ describe('validateConfig', () => {
           }),
         ]),
       );
+
+      // 缺少必填单头字段 / 必填明细字段 / 系统明细表时也应被拦截
+      const missingSysConfig = structuredClone(validSysConfig);
+      missingSysConfig.header.fields = missingSysConfig.header.fields.filter(
+        (f) => f.code !== 'order_no',
+      );
+      missingSysConfig.details[0].fields = missingSysConfig.details[0].fields.filter(
+        (f) => f.code !== 'qty',
+      );
+      const missingFieldErrors = validateConfigAgainstSystemSource(missingSysConfig, source);
+      expect(missingFieldErrors).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'SYSTEM_REQUIRED_FIELD_MISSING',
+            path: 'header.fields',
+          }),
+          expect.objectContaining({
+            code: 'SYSTEM_REQUIRED_FIELD_MISSING',
+            path: 'details[0].fields',
+          }),
+        ]),
+      );
+
+      const missingDetailConfig = structuredClone(validSysConfig);
+      missingDetailConfig.details = [];
+      expect(validateConfigAgainstSystemSource(missingDetailConfig, source)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'SYSTEM_DETAIL_MISSING',
+            path: 'details',
+          }),
+        ]),
+      );
     });
   });
 

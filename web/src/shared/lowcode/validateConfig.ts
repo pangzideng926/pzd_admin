@@ -1055,11 +1055,15 @@ export function validateConfigAgainstSystemSource(
   }
 
   const headerPhysicalNames = new Set<string>();
+  const configuredHeaderCodes = new Set<string>();
   const headerFields = config.header?.fields ?? [];
   for (let i = 0; i < headerFields.length; i++) {
     const field = headerFields[i];
     const path = `header.fields[${i}]`;
     const lowerCode = field.code?.toLowerCase() ?? '';
+    if (lowerCode) {
+      configuredHeaderCodes.add(lowerCode);
+    }
     const sysField = sysHeaderFields.get(lowerCode);
 
     if (sysField) {
@@ -1080,6 +1084,16 @@ export function validateConfigAgainstSystemSource(
     }
   }
 
+  for (const sysField of source.headerFields ?? []) {
+    if (sysField.required && !configuredHeaderCodes.has(sysField.code.toLowerCase())) {
+      errors.push({
+        code: 'SYSTEM_REQUIRED_FIELD_MISSING',
+        path: 'header.fields',
+        message: `系统内置页面缺少必填单头字段 "${sysField.label}" (${sysField.code})`,
+      });
+    }
+  }
+
   const sysDetailsByCode = new Set(
     (source.detailTables ?? []).map((d) => d.code.toLowerCase()),
   );
@@ -1094,6 +1108,7 @@ export function validateConfigAgainstSystemSource(
   }
 
   const details = config.details ?? [];
+  const configuredDetailTableCodes = new Set<string>();
   for (let dIdx = 0; dIdx < details.length; dIdx++) {
     const detail = details[dIdx];
     const detailPath = `details[${dIdx}]`;
@@ -1108,15 +1123,21 @@ export function validateConfigAgainstSystemSource(
       continue;
     }
 
+    configuredDetailTableCodes.add(lowerDetailCode);
+
     const sysDetailFields =
       detailSysFieldsByCode.get(lowerDetailCode) ?? new Map<string, SystemFieldDescriptor>();
     const detailPhysicalNames = new Set<string>();
+    const configuredDetailFieldCodes = new Set<string>();
     const detailFields = detail.fields ?? [];
 
     for (let fIdx = 0; fIdx < detailFields.length; fIdx++) {
       const field = detailFields[fIdx];
       const fieldPath = `${detailPath}.fields[${fIdx}]`;
       const lowerFieldCode = field.code?.toLowerCase() ?? '';
+      if (lowerFieldCode) {
+        configuredDetailFieldCodes.add(lowerFieldCode);
+      }
       const sysField = sysDetailFields.get(lowerFieldCode);
 
       if (sysField) {
@@ -1135,6 +1156,26 @@ export function validateConfigAgainstSystemSource(
           detailPhysicalNames.add(lowerPhys);
         }
       }
+    }
+
+    for (const sysField of sysDetailFields.values()) {
+      if (sysField.required && !configuredDetailFieldCodes.has(sysField.code.toLowerCase())) {
+        errors.push({
+          code: 'SYSTEM_REQUIRED_FIELD_MISSING',
+          path: `${detailPath}.fields`,
+          message: `系统明细表 "${detail.title}" (${detail.code}) 缺少必填字段 "${sysField.label}" (${sysField.code})`,
+        });
+      }
+    }
+  }
+
+  for (const sysDetail of source.detailTables ?? []) {
+    if (!configuredDetailTableCodes.has(sysDetail.code.toLowerCase())) {
+      errors.push({
+        code: 'SYSTEM_DETAIL_MISSING',
+        path: 'details',
+        message: `系统内置页面缺少系统明细表 "${sysDetail.title}" (${sysDetail.code})`,
+      });
     }
   }
 

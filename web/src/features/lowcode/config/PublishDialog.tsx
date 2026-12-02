@@ -22,6 +22,8 @@ export interface PublishDialogProps {
   open: boolean;
   pageId: string | null;
   pageName: string;
+  requirePreview?: boolean;
+  hasPreviewed?: boolean;
   onClose: () => void;
   onPublished: (page: PageDto) => void;
 }
@@ -31,11 +33,14 @@ export function PublishDialog({
   open,
   pageId,
   pageName,
+  requirePreview = false,
+  hasPreviewed = true,
   onClose,
   onPublished,
 }: PublishDialogProps) {
   const [confirmStep, setConfirmStep] = useState(false);
   const [acknowledgedDestructive, setAcknowledgedDestructive] = useState(false);
+  const previewBlocked = requirePreview && !hasPreviewed;
 
   const handleClose = () => {
     setConfirmStep(false);
@@ -74,7 +79,7 @@ export function PublishDialog({
   const changes: DdlChangeItem[] = preview?.changes ?? [];
 
   const handlePrimaryPublish = async () => {
-    if (!pageId || !preview) {
+    if (!pageId || !preview || previewBlocked) {
       return;
     }
     if (hasDestructive && !confirmStep) {
@@ -110,6 +115,15 @@ export function PublishDialog({
         </DialogHeader>
 
         <div className="space-y-4">
+          {previewBlocked ? (
+            <Alert variant="warning">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertTitle>请先预览修改效果</AlertTitle>
+              <AlertDescription>
+                修改系统内置页面后，请先在“预览”页签确认效果再发布。
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {previewQuery.isLoading ? (
             <div className="flex items-center justify-center gap-2 rounded-lg border border-border bg-muted/30 py-8 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
@@ -201,6 +215,7 @@ export function PublishDialog({
             <Button
               type="button"
               disabled={
+                previewBlocked ||
                 previewQuery.isLoading ||
                 previewQuery.isError ||
                 !preview ||
@@ -219,7 +234,11 @@ export function PublishDialog({
             <Button
               type="button"
               variant="destructive"
-              disabled={!acknowledgedDestructive || publishMutation.isPending}
+              disabled={
+                previewBlocked ||
+                !acknowledgedDestructive ||
+                publishMutation.isPending
+              }
               onClick={() => void handlePrimaryPublish()}
             >
               <AlertTriangle className="h-4 w-4" />

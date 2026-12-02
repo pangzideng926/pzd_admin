@@ -3728,6 +3728,8 @@ public sealed class LowCodeCommandPipeline(
         PageActionConfig actionConfig,
         CancellationToken ct)
     {
+        await Admin.Server.Features.System.Tenants.MesFeatureGuard.EnsurePageAllowedForTenantAsync(db, tenantId, pageCode, ct);
+
         if (currentUser.IsSuperAdmin || currentUser.IsTenantAdmin)
             return;
 
@@ -3903,6 +3905,8 @@ public sealed class LowCodeCommandPipeline(
 
     private async Task EnsureActionPermissionAsync(long userId, long tenantId, string pageCode, string action, CancellationToken ct)
     {
+        await Admin.Server.Features.System.Tenants.MesFeatureGuard.EnsurePageAllowedForTenantAsync(db, tenantId, pageCode, ct);
+
         if (currentUser.IsSuperAdmin || currentUser.IsTenantAdmin || TransitionRuntimeExecutionScope.Current?.SkipPermissionCheck == true)
             return;
 

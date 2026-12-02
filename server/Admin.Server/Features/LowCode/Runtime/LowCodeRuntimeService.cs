@@ -790,6 +790,8 @@ public sealed class LowCodeRuntimeService(
         long tenantId,
         CancellationToken ct)
     {
+        await Admin.Server.Features.System.Tenants.MesFeatureGuard.EnsurePageAllowedForTenantAsync(db, tenantId, code, ct);
+
         if (currentUser.IsSuperAdmin || currentUser.IsTenantAdmin)
             return;
 
