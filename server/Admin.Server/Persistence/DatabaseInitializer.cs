@@ -4,6 +4,7 @@ using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.Print.Entities;
+using Admin.Server.Features.Quality.Entities;
 using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Auth.Entities;
 using Admin.Server.Features.System.Config.Entities;
@@ -116,5 +117,6 @@ public static class DatabaseInitializer
         TransferSchemaMigrator.InitializeTables(db);
         StocktakeSchemaMigrator.InitializeTables(db);
         OpeningSchemaMigrator.InitializeTables(db);
+        QualitySchemaMigrator.InitializeTables(db);
     }
 }

@@ -375,6 +375,14 @@ public sealed partial class InventoryQueryService(
             .FirstAsync(ct)
             ?? throw new BizException($"锁定记录 {lockId} 不存在", 404, 404);
 
+        if (string.Equals(existing.Reason, InventoryLockReasons.QcUnqualified, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new BizException(
+                "质量不合格冻结库存（qc_unqualified）必须通过不合格品评审处置（退货/让步接收/报废），禁止直接手动解锁",
+                422,
+                422);
+        }
+
         var idempotencyKey = string.IsNullOrWhiteSpace(request.IdempotencyKey)
             ? $"inv-unlock:{lockId}:{Guid.NewGuid():N}"
             : request.IdempotencyKey.Trim();

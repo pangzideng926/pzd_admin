@@ -4,9 +4,15 @@ using Admin.Server.Features.Barcode.Entities;
 using Admin.Server.Features.Barcode.Services;
 using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.Documents.Entities;
+using Admin.Server.Features.Inventory.Dtos;
+using Admin.Server.Features.Inventory.Entities;
+using Admin.Server.Features.Inventory.Services;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.Quality.Entities;
 using Admin.Server.Features.System.SerialRules;
+using Admin.Server.Features.System.Tasks;
+using Admin.Server.Features.System.Tasks.Entities;
 using Admin.Server.Features.Warehouse.Purchase.Entities;
 using Admin.Server.Features.Warehouse.Purchase.Gates;
 using SqlSugar;
@@ -666,6 +672,9 @@ public sealed class ReceiveAutoIqcExtension(
 public sealed class IqcSyncReceiveExtension(
     IDbLockManager dbLockManager,
     IBarcodePostingApplier barcodeApplier,
+    IInventoryPostingKernel? postingKernel = null,
+    ITaskService? taskService = null,
+    ISerialNumberGenerator? serialGenerator = null,
     TimeProvider? timeProvider = null) : IDocumentExtension
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
@@ -681,6 +690,21 @@ public sealed class IqcSyncReceiveExtension(
 
         var db = context.Db;
         var doc = context.Document;
+        if (db.DbMaintenance.IsAnyTable("qm_nonconforming_review", false))
+        {
+            var hasDisposedReview = await db.Queryable<QmNonconformingReview>()
+                .Where(r => r.TenantId == context.TenantId
+                         && !r.IsDeleted
+                         && r.IqcId == doc.Id
+                         && r.Status == NonconformingReviewStatuses.Disposed)
+                .AnyAsync(ct);
+
+            if (hasDisposedReview)
+            {
+                throw new BizException("来料检验单关联的不合格品已完成评审处置，禁止反审核", 422, 422);
+            }
+        }
+
         var iqcLines = await db.Queryable<WmsPurIqcLine>()
             .Where(l => l.HeaderId == doc.Id && l.TenantId == context.TenantId && !l.IsDeleted)
             .ToListAsync(ct);
@@ -772,6 +796,7 @@ public sealed class IqcSyncReceiveExtension(
 
         await SyncLinkedReceiveLinesAsync(db, context.TenantId, context.UserId, doc.Id, doc.Lines, now, ct);
         await ApplyBarcodeInspectionAsync(db, doc, context.Opinion, ct);
+        await FreezeUnqualifiedAndCreateReviewsAsync(context, now, ct);
     }
 
     private async Task HandleAfterUnauditAsync(DocumentExtensionContext context, CancellationToken ct)
@@ -779,6 +804,8 @@ public sealed class IqcSyncReceiveExtension(
         var db = context.Db;
         var doc = context.Document;
         var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        await ReleasePendingNonconformingReviewsAsync(context, now, ct);
 
         foreach (var line in doc.Lines)
         {
@@ -1030,6 +1057,272 @@ public sealed class IqcSyncReceiveExtension(
         if (qualifiedQty > 0m && unqualifiedQty > 0m) return PurchaseIqcConclusions.PartialQualified;
         return PurchaseIqcConclusions.Pending;
     }
+
+    private async Task FreezeUnqualifiedAndCreateReviewsAsync(
+        DocumentExtensionContext context,
+        DateTime now,
+        CancellationToken ct)
+    {
+        if (postingKernel is null)
+        {
+            return;
+        }
+
+        var db = context.Db;
+        if (!db.DbMaintenance.IsAnyTable("qm_nonconforming_review", false))
+        {
+            return;
+        }
+
+        var doc = context.Document;
+        var unqualLines = doc.Lines.Where(l => l.UnqualifiedQty > 0m).ToList();
+        if (unqualLines.Count == 0)
+        {
+            return;
+        }
+
+        var existingLineIds = (await db.Queryable<QmNonconformingReview>()
+                .Where(r => r.TenantId == context.TenantId
+                         && !r.IsDeleted
+                         && r.IqcId == doc.Id
+                         && r.Status != NonconformingReviewStatuses.Cancelled)
+                .Select(r => r.IqcLineId)
+                .ToListAsync(ct))
+            .ToHashSet();
+
+        var matIds = unqualLines.Select(l => l.MaterialId).Where(id => id > 0).Distinct().ToList();
+        var matMap = matIds.Count == 0
+            ? new Dictionary<long, MdMaterial>()
+            : (await db.Queryable<MdMaterial>().Where(m => matIds.Contains(m.Id) && !m.IsDeleted).ToListAsync(ct))
+                .ToDictionary(m => m.Id);
+
+        long? fallbackWhId = null;
+        var fallbackLocByWh = new Dictionary<long, long>();
+
+        async Task<(long WarehouseId, long LocationId)> ResolveFreezeWhLocAsync(DocumentLine line)
+        {
+            var whId = line.WarehouseId ?? doc.WarehouseId ?? 0;
+            if (whId <= 0)
+            {
+                fallbackWhId ??= await db.Queryable<MdWarehouse>()
+                    .Where(w => w.TenantId == context.TenantId && !w.IsDeleted && w.Status == MasterDataStatus.Enabled)
+                    .OrderBy(w => w.Id)
+                    .Select(w => w.Id)
+                    .FirstAsync(ct);
+                whId = fallbackWhId.Value;
+            }
+
+            if (whId <= 0)
+            {
+                throw new BizException($"第 {line.Sort} 行存在不合格数量，请先指定仓库后再审核触发质量冻结", 422, 422);
+            }
+
+            var locId = line.LocationId ?? 0;
+            if (locId <= 0)
+            {
+                if (!fallbackLocByWh.TryGetValue(whId, out locId))
+                {
+                    locId = await db.Queryable<MdLocation>()
+                        .Where(l => l.TenantId == context.TenantId && l.WarehouseId == whId && !l.IsDeleted && l.Status == MasterDataStatus.Enabled)
+                        .OrderBy(l => l.Id)
+                        .Select(l => l.Id)
+                        .FirstAsync(ct);
+                    fallbackLocByWh[whId] = locId;
+                }
+            }
+
+            if (locId <= 0)
+            {
+                throw new BizException($"第 {line.Sort} 行对应仓库尚未设置有效库位，无法将不合格品转入质量冻结区", 422, 422);
+            }
+
+            return (whId, locId);
+        }
+
+        var inspectorId = PurchaseGateHelper.ReadLong(doc.ExtraFields, "inspector_id");
+        var assigneeId = inspectorId is > 0 ? inspectorId.Value : context.UserId;
+        var headerDefectDesc = PurchaseGateHelper.ReadString(doc.ExtraFields, "defect_desc");
+
+        foreach (var line in unqualLines)
+        {
+            if (existingLineIds.Contains(line.Id))
+            {
+                continue;
+            }
+
+            var (whId, locId) = await ResolveFreezeWhLocAsync(line);
+            var lotNo = InventoryLotHelper.NormalizeLotNo(line.LotNo);
+            var defectDesc = PurchaseGateHelper.ReadString(line.ExtraFields, "defect_desc")
+                ?? headerDefectDesc
+                ?? line.Remark
+                ?? "来料检验判定不合格";
+
+            var dim = new InventoryDimensionKey(line.MaterialId, whId, locId, lotNo);
+            var freezeBatch = await postingKernel.PostAsync(new PostingBatchRequest
+            {
+                IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:iqc_unqualified_freeze:{line.Id}:{Guid.NewGuid():N}",
+                SourcePage = doc.DocType,
+                SourceId = doc.Id,
+                SourceNo = doc.DocNo,
+                Action = "iqc_freeze",
+                Remark = $"来料检验 {doc.DocNo} 不合格自动进入质量冻结区：{defectDesc}",
+                Commands =
+                [
+                    PostingCommand.In(
+                        dim,
+                        line.UnqualifiedQty,
+                        InventoryChangeTypes.InspectInbound,
+                        lockReason: InventoryLockReasons.QcUnqualified,
+                        detailReason: $"来料检验 {doc.DocNo} 不合格自动质量冻结",
+                        sourceLineId: line.Id,
+                        qualityStatus: BarcodeQualityStatuses.Unqualified,
+                        remark: defectDesc)
+                ]
+            }, ct);
+
+            var lockId = freezeBatch.CommandResults.FirstOrDefault()?.LockId;
+            var reviewNo = serialGenerator is not null
+                ? await serialGenerator.NextAsync(
+                    context.TenantId,
+                    QualityNumberRules.NonconformingReview,
+                    async (candidate, token) => await db.Queryable<QmNonconformingReview>()
+                        .AnyAsync(r => r.TenantId == context.TenantId && r.ReviewNo == candidate && !r.IsDeleted, token),
+                    QualityNumberRules.DefaultPattern,
+                    ct)
+                : $"MRB-{now:yyyyMMdd}-{SnowFlakeSingle.Instance.NextId() % 100000:D5}";
+
+            var review = new QmNonconformingReview
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = context.TenantId,
+                ReviewNo = reviewNo,
+                IqcId = doc.Id,
+                IqcLineId = line.Id,
+                IqcDocNo = doc.DocNo,
+                PartnerId = doc.PartnerId,
+                MaterialId = line.MaterialId,
+                UomId = line.UomId,
+                WarehouseId = whId,
+                LocationId = locId,
+                LotNo = lotNo,
+                Qty = line.UnqualifiedQty,
+                FreezePostingId = freezeBatch.PostingId,
+                LockId = lockId,
+                DefectDesc = defectDesc,
+                Status = NonconformingReviewStatuses.Pending,
+                CreatedBy = context.UserId,
+                CreatedAt = now,
+                UpdatedBy = context.UserId,
+                UpdatedAt = now
+            };
+
+            await db.Insertable(review).ExecuteCommandAsync(ct);
+
+            if (taskService is not null && assigneeId > 0)
+            {
+                matMap.TryGetValue(line.MaterialId, out var mat);
+                var matLabel = mat is not null ? $"{mat.Code} {mat.Name}" : $"物料 #{line.MaterialId}";
+                var createdTask = await taskService.CreateAsync(new TaskCreateRequest
+                {
+                    Type = "mrb_review",
+                    Title = $"不合格品评审：{doc.DocNo}（{matLabel} × {line.UnqualifiedQty:0.##}）",
+                    Content = $"来料检验单 {doc.DocNo} 存在不合格数量 {line.UnqualifiedQty:0.##}，已自动进入质量冻结区，请评审选择退货、让步接收或报废。原因：{defectDesc}",
+                    LinkPage = "/quality/nonconforming",
+                    LinkId = review.Id,
+                    AssigneeType = TaskAssigneeTypes.User,
+                    AssigneeId = assigneeId,
+                    SourceType = "qm_nonconforming_review",
+                    SourceId = review.Id,
+                    ReporterId = context.UserId
+                }, ct);
+
+                await db.Updateable<QmNonconformingReview>()
+                    .SetColumns(r => new QmNonconformingReview { TaskId = createdTask.Id, UpdatedAt = now })
+                    .Where(r => r.Id == review.Id)
+                    .ExecuteCommandAsync(ct);
+            }
+        }
+    }
+
+    private async Task ReleasePendingNonconformingReviewsAsync(
+        DocumentExtensionContext context,
+        DateTime now,
+        CancellationToken ct)
+    {
+        if (postingKernel is null)
+        {
+            return;
+        }
+
+        var db = context.Db;
+        if (!db.DbMaintenance.IsAnyTable("qm_nonconforming_review", false))
+        {
+            return;
+        }
+
+        var doc = context.Document;
+        var pendingReviews = await db.Queryable<QmNonconformingReview>()
+            .Where(r => r.TenantId == context.TenantId
+                     && !r.IsDeleted
+                     && r.IqcId == doc.Id
+                     && r.Status == NonconformingReviewStatuses.Pending)
+            .ToListAsync(ct);
+
+        if (pendingReviews.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var review in pendingReviews)
+        {
+            long? releasePostingId = null;
+            if (review.FreezePostingId > 0)
+            {
+                var origPosting = await db.Queryable<InvPosting>()
+                    .Where(p => p.Id == review.FreezePostingId)
+                    .Select(p => new { p.Id, p.IsReversed })
+                    .FirstAsync(ct);
+
+                if (origPosting is { IsReversed: false })
+                {
+                    var rev = await postingKernel.PostAsync(new PostingBatchRequest
+                    {
+                        IdempotencyKey = $"doc:{doc.DocType}:{doc.Id}:iqc_unqual_unfreeze:{review.Id}:{Guid.NewGuid():N}",
+                        SourcePage = doc.DocType,
+                        SourceId = doc.Id,
+                        SourceNo = doc.DocNo,
+                        Action = "iqc_unaudit_unfreeze",
+                        Remark = $"反审核来料检验单 {doc.DocNo} 自动冲销不合格冻结",
+                        Commands =
+                        [
+                            PostingCommand.Reverse(review.FreezePostingId, $"反审核来料检验单 {doc.DocNo} 自动冲销不合格冻结")
+                        ]
+                    }, ct);
+                    releasePostingId = rev.PostingId;
+                }
+            }
+
+            await db.Updateable<QmNonconformingReview>()
+                .SetColumns(r => new QmNonconformingReview
+                {
+                    Status = NonconformingReviewStatuses.Cancelled,
+                    ReleasePostingId = releasePostingId ?? r.ReleasePostingId,
+                    UpdatedBy = context.UserId,
+                    UpdatedAt = now
+                })
+                .Where(r => r.Id == review.Id)
+                .ExecuteCommandAsync(ct);
+
+            if (taskService is not null)
+            {
+                await taskService.AutoCloseBySourceAsync(
+                    "qm_nonconforming_review",
+                    review.Id,
+                    $"来料检验单 {doc.DocNo} 已反审核，评审待办自动关闭",
+                    ct);
+            }
+        }
+    }
 }
 
 /// <summary>
@@ -1161,9 +1454,14 @@ public sealed class ReceiptChainWritebackExtension(
             chains.Add(chain);
         }
 
+        var isConcession = !isTemp && string.Equals(
+            PurchaseGateHelper.ReadString(doc.ExtraFields, "receipt_path"),
+            "concession",
+            StringComparison.OrdinalIgnoreCase);
+
         if (chains.Count > 0)
         {
-            await ApplyChainDeltasAsync(db, context.TenantId, context.UserId, chains, isReverse: false, now, ct);
+            await ApplyChainDeltasAsync(db, context.TenantId, context.UserId, chains, isReverse: false, now, ct, skipIqcLineUpdate: isConcession);
         }
 
         // 标记已回写（同时同步内存 ExtraFields，以兼容 AutoAudit 随后的 UpdateExecutionStateAsync）
@@ -1213,9 +1511,14 @@ public sealed class ReceiptChainWritebackExtension(
             chains.Add(chain);
         }
 
+        var isConcession = !isTemp && string.Equals(
+            PurchaseGateHelper.ReadString(doc.ExtraFields, "receipt_path"),
+            "concession",
+            StringComparison.OrdinalIgnoreCase);
+
         if (chains.Count > 0)
         {
-            await ApplyChainDeltasAsync(db, context.TenantId, context.UserId, chains, isReverse: true, now, ct);
+            await ApplyChainDeltasAsync(db, context.TenantId, context.UserId, chains, isReverse: true, now, ct, skipIqcLineUpdate: isConcession);
         }
 
         var reversedIds = reversalMap.Keys.ToList();
@@ -1323,15 +1626,18 @@ public sealed class ReceiptChainWritebackExtension(
         List<UpstreamChain> chains,
         bool isReverse,
         DateTime now,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool skipIqcLineUpdate = false)
     {
         var sign = isReverse ? -1m : 1m;
 
-        // 1. 回写 pur_iqc
-        var iqcDeltas = chains.Where(c => c.IqcLineId is > 0)
-            .GroupBy(c => c.IqcLineId!.Value)
-            .OrderBy(g => g.Key)
-            .ToDictionary(g => g.Key, g => g.Sum(x => x.DeltaQty) * sign);
+        // 1. 回写 pur_iqc（让步接收不回写合格池 ExecutedQty）
+        var iqcDeltas = skipIqcLineUpdate
+            ? new Dictionary<long, decimal>()
+            : chains.Where(c => c.IqcLineId is > 0)
+                .GroupBy(c => c.IqcLineId!.Value)
+                .OrderBy(g => g.Key)
+                .ToDictionary(g => g.Key, g => g.Sum(x => x.DeltaQty) * sign);
 
         if (iqcDeltas.Count > 0)
         {

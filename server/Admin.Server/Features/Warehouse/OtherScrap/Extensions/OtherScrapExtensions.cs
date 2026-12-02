@@ -336,6 +336,13 @@ public sealed class ScrapLifecycleExtension(
 
         foreach (var line in doc.Lines)
         {
+            if (string.Equals(line.SourcePage, "qm_nonconforming_review", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(line.SourcePage, "pur_iqc", StringComparison.OrdinalIgnoreCase))
+            {
+                // 来自 IQC/不合格品评审的报废单消费既有的 qc_unqualified 质量冻结锁，不重复加 AdminFreeze 锁
+                continue;
+            }
+
             var whId = line.WarehouseId ?? doc.WarehouseId ?? 0;
             var locId = line.LocationId ?? 0;
             if (whId <= 0 || locId <= 0)
@@ -356,6 +363,11 @@ public sealed class ScrapLifecycleExtension(
                 InventoryLockReasons.AdminFreeze,
                 detailReason: lineReason,
                 remark: line.Remark ?? lineReason));
+        }
+
+        if (commands.Count == 0)
+        {
+            return;
         }
 
         var batch = await postingKernel.PostAsync(new PostingBatchRequest
@@ -513,11 +525,15 @@ public sealed class ScrapLifecycleExtension(
                 }
 
                 var toDim = new InventoryDimensionKey(line.MaterialId, toWhId, toLocId, lot);
+                var lockReason = string.Equals(line.SourcePage, "qm_nonconforming_review", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(line.SourcePage, "pur_iqc", StringComparison.OrdinalIgnoreCase)
+                    ? InventoryLockReasons.QcUnqualified
+                    : InventoryLockReasons.AdminFreeze;
                 commands.Add(PostingCommand.Unlock(
                     fromDim,
                     line.Qty,
                     lockId: null,
-                    lockReason: InventoryLockReasons.AdminFreeze,
+                    lockReason: lockReason,
                     detailReason: lineReason,
                     remark: lineReason));
                 commands.Add(PostingCommand.Move(

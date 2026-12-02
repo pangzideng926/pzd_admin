@@ -753,14 +753,19 @@ public sealed class PurchaseReceivingIntegrationTests
         var balAfterIqcIn = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.StrictMaterialId}", token)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
         balAfterIqcIn.Should().ContainSingle();
-        balAfterIqcIn[0].GetProperty("onHand").GetDecimal().Should().Be(8m);
+        // 合格入库 8 + 不合格自动质量冻结 2 => 在库 10，锁定 2，可用 8
+        balAfterIqcIn[0].GetProperty("onHand").GetDecimal().Should().Be(10m);
+        balAfterIqcIn[0].GetProperty("locked").GetDecimal().Should().Be(2m);
         balAfterIqcIn[0].GetProperty("available").GetDecimal().Should().Be(8m);
 
         await UnauditAsync(client, token, PurchaseDocTypes.Receipt, receiptId);
 
         var balAfterUnaudit = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/inventory/balances?materialId={fx.StrictMaterialId}", token)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
-        balAfterUnaudit[0].GetProperty("onHand").GetDecimal().Should().Be(0m);
+        // 合格入库 8 已冲回，不合格 2 仍锁定在质量冻结区（可用为 0）
+        balAfterUnaudit[0].GetProperty("onHand").GetDecimal().Should().Be(2m);
+        balAfterUnaudit[0].GetProperty("locked").GetDecimal().Should().Be(2m);
+        balAfterUnaudit[0].GetProperty("available").GetDecimal().Should().Be(0m);
     }
 
     [Fact]

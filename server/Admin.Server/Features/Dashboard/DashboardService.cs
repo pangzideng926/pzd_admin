@@ -6,6 +6,7 @@ using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.Documents.Entities;
 using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.Quality.Entities;
 using Admin.Server.Features.System.Params;
 using Admin.Server.Features.System.Roles.Entities;
 using Admin.Server.Features.System.Tasks;
@@ -213,6 +214,11 @@ public sealed class DashboardService(
         if (hasAnyPerm("lc:pur_iqc:select", "lc:pur_iqc:audit", "lc:pur_iqc:update"))
         {
             cards.Add(await BuildPendingIqcCardAsync(ct));
+        }
+
+        if (hasAnyPerm(QualityPermissions.ReviewSelect, QualityPermissions.ReviewDispose))
+        {
+            cards.Add(await BuildPendingMrbCardAsync(ct));
         }
 
         cards.Add(BuildMyTasksCard(myTaskCount, myTasks));
@@ -439,6 +445,38 @@ public sealed class DashboardService(
             Count = list.Count,
             TargetPath = $"/lc/{PurchaseDocTypes.Iqc}?docStatus=0",
             Severity = list.Count > 0 ? "warning" : "normal",
+            Items = items
+        };
+    }
+
+    private async Task<DashboardTodoCardDto> BuildPendingMrbCardAsync(CancellationToken ct)
+    {
+        var list = await db.Queryable<QmNonconformingReview>()
+            .Where(x => !x.IsDeleted && x.Status == NonconformingReviewStatuses.Pending)
+            .OrderByDescending(x => x.CreatedAt)
+            .Select(x => new { x.Id, x.ReviewNo, x.IqcDocNo, x.Qty, x.DefectDesc, x.CreatedAt })
+            .ToListAsync(ct);
+
+        var items = list.Take(MaxTodoPreviewItems).Select(x => new DashboardTodoItemDto
+        {
+            Id = x.Id,
+            DocType = "qm_nonconforming_review",
+            DocTypeName = "不合格品评审",
+            DocNo = x.ReviewNo,
+            Summary = $"来源 {x.IqcDocNo} · 冻结数量 {x.Qty:0.##}",
+            StatusLabel = "待评审",
+            CreatedAt = x.CreatedAt,
+            TargetPath = "/quality/nonconforming"
+        }).ToList();
+
+        return new DashboardTodoCardDto
+        {
+            Key = "pending_mrb",
+            Title = "待不合格品评审",
+            Description = "检验不合格自动冻结等待退货/让步/报废评审的记录",
+            Count = list.Count,
+            TargetPath = "/quality/nonconforming",
+            Severity = list.Count > 0 ? "danger" : "normal",
             Items = items
         };
     }

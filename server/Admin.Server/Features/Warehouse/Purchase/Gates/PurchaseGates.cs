@@ -355,6 +355,7 @@ internal static class PurchaseGateHelper
                           && !l.IsDeleted
                           && !h.IsDeleted
                           && h.DocStatus != DocStatuses.Closed
+                          && h.ReceiptPath != "concession"
                           && !l.ChainWrittenBack
                           && l.SourcePage == PurchaseDocTypes.Iqc
                           && l.SourceLineId == iqcLine.Id
@@ -364,6 +365,29 @@ internal static class PurchaseGateHelper
 
         var pending = pendingReceipts.Sum();
         return Math.Max(0m, iqcLine.QualifiedQty - iqcLine.ExecutedQty - pending);
+    }
+
+    public static async Task<decimal> ComputeIqcConcessionRemainingAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        WmsPurIqcLine iqcLine,
+        long excludeReceiptHeaderId,
+        CancellationToken ct)
+    {
+        var concessionReceipts = await db.Queryable<WmsPurReceiptLine, WmsPurReceiptHeader>((l, h) => l.HeaderId == h.Id)
+            .Where((l, h) => l.TenantId == tenantId
+                          && !l.IsDeleted
+                          && !h.IsDeleted
+                          && h.DocStatus != DocStatuses.Closed
+                          && h.ReceiptPath == "concession"
+                          && l.SourcePage == PurchaseDocTypes.Iqc
+                          && l.SourceLineId == iqcLine.Id
+                          && l.HeaderId != excludeReceiptHeaderId)
+            .Select((l, h) => l.Qty)
+            .ToListAsync(ct);
+
+        var used = concessionReceipts.Sum();
+        return Math.Max(0m, iqcLine.UnqualifiedQty - used);
     }
 
     private static async Task<decimal> SumDirectOccupiedAsync<TLine, THeader>(
@@ -748,6 +772,11 @@ public sealed class ReceiptLimitAndPoolGate(
         }
 
         // 1. P5：pur_receipt 来源为 pur_iqc
+        var isConcession = string.Equals(
+            PurchaseGateHelper.ReadString(doc.ExtraFields, "receipt_path"),
+            "concession",
+            StringComparison.OrdinalIgnoreCase);
+
         var iqcGroups = sourcedLines
             .Where(l => string.Equals(l.SourcePage!.Trim(), PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase))
             .GroupBy(l => l.SourceLineId!.Value)
@@ -805,8 +834,11 @@ public sealed class ReceiptLimitAndPoolGate(
                     throw new BizException($"来料检验单「{iqcHeader.DocNo}」尚未审核，不允许执行检验入库", 422, 422);
                 }
 
-                var iqcRemaining = await PurchaseGateHelper.ComputeIqcLineRemainingAsync(
-                    context.Db, context.TenantId, iqcLine, doc.Id, ct);
+                var iqcRemaining = isConcession
+                    ? await PurchaseGateHelper.ComputeIqcConcessionRemainingAsync(
+                        context.Db, context.TenantId, iqcLine, doc.Id, ct)
+                    : await PurchaseGateHelper.ComputeIqcLineRemainingAsync(
+                        context.Db, context.TenantId, iqcLine, doc.Id, ct);
 
                 var requested = grp.Sum(l => l.Qty);
                 var recLineId = iqcLine.ReceiveLineId

@@ -73,6 +73,12 @@ internal static class DbTransactionHelper
 {
     public static async Task ExecuteAsync(ISqlSugarClient db, Func<Task> action)
     {
+        if (db.Ado.Transaction is not null)
+        {
+            await action();
+            return;
+        }
+
         var result = await db.Ado.UseTranAsync(action);
         if (!result.IsSuccess)
         {
