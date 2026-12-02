@@ -700,5 +700,37 @@ public sealed class PrintRequestAndLabelTests
         // Second migration is idempotent (adds 0 columns)
         var secondAdded = await PrintTemplateMigrator.MigrateAsync(db);
         secondAdded.Should().Be(0);
+
+        // Legacy 80x50 barcode label (top=106, height=28) is upgraded idempotently to top=98, height=36 (#63)
+        var legacyUnitJson = """
+            {"panels":[{"index":0,"width":80,"height":50,"printElements":[
+              {"options":{"left":10,"top":70,"height":16},"printElementType":{"type":"text"}},
+              {"options":{"left":10,"top":88,"height":16},"printElementType":{"type":"text"}},
+              {"options":{"left":10,"top":106,"height":28,"field":"code"},"printElementType":{"type":"barcode"}}
+            ]}]}
+            """;
+        await db.Insertable(new PrintTemplate
+        {
+            Id = 1002,
+            TenantId = 1,
+            CreatedBy = 1,
+            CreatedAt = now,
+            UpdatedBy = 1,
+            UpdatedAt = now,
+            Code = "bc_unit_label",
+            Name = "单品码标准标签",
+            TemplateType = PrintTemplateTypes.UnitLabel,
+            PaperType = "Custom",
+            Width = 80m,
+            Height = 50m,
+            Orientation = "portrait",
+            TemplateJson = legacyUnitJson,
+            Status = 1
+        }).ExecuteCommandAsync();
+
+        await PrintTemplateMigrator.MigrateAsync(db);
+        var patchedUnit = await db.Queryable<PrintTemplate>().Where(x => x.Id == 1002).FirstAsync();
+        patchedUnit!.TemplateJson.Should().Contain("\"top\":98");
+        patchedUnit.TemplateJson.Should().Contain("\"height\":36");
     }
 }

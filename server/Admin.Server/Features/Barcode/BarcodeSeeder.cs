@@ -495,9 +495,9 @@ public static class BarcodeSeeder
                 TextElement(left: 72, top: 10, width: 145, height: 18, field: "materialName", title: "物料名称", fontSize: 11, fontWeight: "700"),
                 TextElement(left: 72, top: 30, width: 145, height: 16, field: "materialCode", title: "品号"),
                 TextElement(left: 72, top: 48, width: 145, height: 16, field: "materialSpec", title: "规格"),
-                TextElement(left: 10, top: 70, width: 205, height: 16, field: "lotNo", title: "批号"),
-                TextElement(left: 10, top: 88, width: 205, height: 16, field: "produceDate", title: "生产日期"),
-                BarcodeElement(left: 10, top: 106, width: 205, height: 28, field: "code", title: "条码号")
+                TextElement(left: 10, top: 68, width: 205, height: 15, field: "lotNo", title: "批号"),
+                TextElement(left: 10, top: 84, width: 205, height: 14, field: "produceDate", title: "生产日期"),
+                BarcodeElement(left: 10, top: 98, width: 205, height: 36, field: "code", title: "条码号")
             ]);
 
         var unitFieldsJson = JsonSerializer.Serialize(new
@@ -539,11 +539,11 @@ public static class BarcodeSeeder
                 TextElement(left: 72, top: 10, width: 145, height: 18, field: "materialName", title: "物料名称", fontSize: 11, fontWeight: "700"),
                 TextElement(left: 72, top: 30, width: 145, height: 16, field: "materialCode", title: "品号"),
                 TextElement(left: 72, top: 48, width: 145, height: 16, field: "lotNo", title: "批号"),
-                TextElement(left: 10, top: 70, width: 110, height: 16, field: "qty", title: "数量"),
-                TextElement(left: 122, top: 70, width: 95, height: 16, field: "uomName", title: "单位"),
-                TextElement(left: 10, top: 88, width: 105, height: 16, field: "produceDate", title: "生产日期"),
-                TextElement(left: 118, top: 88, width: 100, height: 16, field: "expireDate", title: "有效期"),
-                BarcodeElement(left: 10, top: 106, width: 205, height: 28, field: "code", title: "条码号")
+                TextElement(left: 10, top: 68, width: 110, height: 15, field: "qty", title: "数量"),
+                TextElement(left: 122, top: 68, width: 95, height: 15, field: "uomName", title: "单位"),
+                TextElement(left: 10, top: 84, width: 105, height: 14, field: "produceDate", title: "生产日期"),
+                TextElement(left: 118, top: 84, width: 100, height: 14, field: "expireDate", title: "有效期"),
+                BarcodeElement(left: 10, top: 98, width: 205, height: 36, field: "code", title: "条码号")
             ]);
 
         var lotFieldsJson = JsonSerializer.Serialize(new

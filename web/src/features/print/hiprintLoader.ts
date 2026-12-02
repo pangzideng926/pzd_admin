@@ -216,5 +216,8 @@ export function getPrintLockStyleTag(): string {
     .hiprint-printElement-table thead { background: #e8e8e8; font-weight: 700; display: table-header-group; }
     .hiprint-printElement-tableTarget { border-collapse: collapse; width: 100%; }
     .hiprint-printElement-tableTarget th, .hiprint-printElement-tableTarget td { border: 1px solid #000; padding: 2pt 4pt; }
+    .hiprint-printElement-barcode .hiprint-printElement-content { display: flex !important; flex-direction: column; align-items: center; justify-content: space-between; height: 100%; overflow: hidden; }
+    .hiprint-printElement-barcode svg.hibarcode_imgcode { flex: 1 1 auto; min-height: 0; max-height: calc(100% - 12pt); width: 100%; height: auto !important; }
+    .hiprint-printElement-barcode .hibarcode_displayValue { flex: 0 0 auto; line-height: 1.1; white-space: nowrap; }
   </style>`;
 }

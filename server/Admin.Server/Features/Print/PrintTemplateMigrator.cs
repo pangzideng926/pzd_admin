@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Admin.Framework.Persistence;
 using Admin.Server.Features.Print.Entities;
 using SqlSugar;
@@ -45,7 +47,108 @@ public static class PrintTemplateMigrator
                 addedColumns++;
             }
 
+            await PatchSeededBarcodeLabelLayoutAsync(db, ct);
+
             return addedColumns;
+        }
+    }
+
+    private static bool TryGetDouble(JsonNode? node, out double value)
+    {
+        if (node is JsonValue jv && jv.TryGetValue<double>(out value))
+            return true;
+        value = 0d;
+        return false;
+    }
+
+    private static async Task PatchSeededBarcodeLabelLayoutAsync(ISqlSugarClient db, CancellationToken ct)
+    {
+        var templates = await db.Queryable<PrintTemplate>()
+            .Where(t => !t.IsDeleted && (t.Code == "bc_unit_label" || t.Code == "bc_lot_label"))
+            .ToListAsync(ct);
+
+        foreach (var template in templates)
+        {
+            if (string.IsNullOrWhiteSpace(template.TemplateJson))
+            {
+                continue;
+            }
+
+            JsonNode? root;
+            try
+            {
+                root = JsonNode.Parse(template.TemplateJson);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+
+            if (root?["panels"] is not JsonArray panels)
+            {
+                continue;
+            }
+
+            var modified = false;
+            foreach (var panel in panels.OfType<JsonObject>())
+            {
+                if (panel["printElements"] is not JsonArray elements)
+                {
+                    continue;
+                }
+
+                var hasLegacyBarcode = elements.OfType<JsonObject>().Any(el =>
+                    string.Equals(el["printElementType"]?["type"]?.ToString(), "barcode", StringComparison.OrdinalIgnoreCase)
+                    && TryGetDouble(el["options"]?["top"], out var bTop) && bTop == 106d
+                    && TryGetDouble(el["options"]?["height"], out var bHeight) && bHeight == 28d);
+
+                if (!hasLegacyBarcode)
+                {
+                    continue;
+                }
+
+                foreach (var el in elements.OfType<JsonObject>())
+                {
+                    if (el["options"] is not JsonObject opts)
+                    {
+                        continue;
+                    }
+
+                    if (!TryGetDouble(opts["top"], out var top) || !TryGetDouble(opts["height"], out var height))
+                    {
+                        continue;
+                    }
+
+                    var elType = el["printElementType"]?["type"]?.ToString();
+                    if (string.Equals(elType, "barcode", StringComparison.OrdinalIgnoreCase) && top == 106d && height == 28d)
+                    {
+                        opts["top"] = 98;
+                        opts["height"] = 36;
+                        modified = true;
+                    }
+                    else if (top == 88d && height == 16d)
+                    {
+                        opts["top"] = 84;
+                        opts["height"] = 14;
+                        modified = true;
+                    }
+                    else if (top == 70d && height == 16d)
+                    {
+                        opts["top"] = 68;
+                        opts["height"] = 15;
+                        modified = true;
+                    }
+                }
+            }
+
+            if (modified)
+            {
+                var updatedJson = root.ToJsonString();
+                await db.Updateable<PrintTemplate>()
+                    .SetColumns(t => t.TemplateJson == updatedJson)
+                    .Where(t => t.Id == template.Id)
+                    .ExecuteCommandAsync(ct);
+            }
         }
     }
 

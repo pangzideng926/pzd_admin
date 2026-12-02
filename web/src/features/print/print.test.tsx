@@ -7,6 +7,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ROUTE_COMPONENTS } from '@/app/routeRegistry';
 import { useAuthStore } from '@/app/stores/authStore';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { getPrintLockStyleTag } from './hiprintLoader';
 import { PrintDesigner } from './designer/PrintDesigner';
 import { PrintPreviewModal } from './preview/PrintPreviewModal';
 import {
@@ -1263,5 +1264,12 @@ describe('WP4 Label Templates, Required Blocking, Print Requests & Route', () =>
     expect(await screen.findByTestId('router-location')).toHaveTextContent(
       '/system/logs?traceId=trace-999-xyz',
     );
+  });
+
+  it('includes barcode display-value flex layout rules in print style lock tag (#63)', () => {
+    const css = getPrintLockStyleTag();
+    expect(css).toContain('.hiprint-printElement-barcode .hiprint-printElement-content');
+    expect(css).toContain('svg.hibarcode_imgcode');
+    expect(css).toContain('.hibarcode_displayValue');
   });
 });

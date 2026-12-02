@@ -461,6 +461,26 @@ export function PrintPreviewModal({
                   border: 1px solid #cbd5e1;
                   padding: 4px 6px;
                 }
+                .print-preview-hiprint-root .hiprint-printElement-barcode .hiprint-printElement-content {
+                  display: flex !important;
+                  flex-direction: column;
+                  align-items: center;
+                  justify-content: space-between;
+                  height: 100%;
+                  overflow: hidden;
+                }
+                .print-preview-hiprint-root .hiprint-printElement-barcode svg.hibarcode_imgcode {
+                  flex: 1 1 auto;
+                  min-height: 0;
+                  max-height: calc(100% - 12pt);
+                  width: 100%;
+                  height: auto !important;
+                }
+                .print-preview-hiprint-root .hiprint-printElement-barcode .hibarcode_displayValue {
+                  flex: 0 0 auto;
+                  line-height: 1.1;
+                  white-space: nowrap;
+                }
               `}</style>
 
               {loading ? (
