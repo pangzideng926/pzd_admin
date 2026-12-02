@@ -577,6 +577,7 @@ public sealed class Wp3CoreContractsTests
                   "allowDelete": true,
                   "fields": [
                     { "code": "material_id", "label": "物料", "dataType": "string", "control": "lookup", "source": { "type": "page", "pageCode": "md_material", "valueField": "id", "labelField": "name" } },
+                    { "code": "custom_material_id", "label": "备选物料", "dataType": "string", "control": "lookup", "source": { "type": "page", "pageCode": "md_material", "valueField": "id", "labelField": "name", "displayColumns": ["code", "remark"] } },
                     { "code": "uom_id", "label": "单位", "dataType": "string", "control": "lookup", "source": { "type": "page", "pageCode": "md_uom", "valueField": "id", "labelField": "name" } },
                     { "code": "warehouse_id", "label": "仓库", "dataType": "string", "control": "lookup", "source": { "type": "page", "pageCode": "md_warehouse", "valueField": "id", "labelField": "name" } },
                     { "code": "location_id", "label": "库位", "dataType": "string", "control": "lookup", "source": { "type": "page", "pageCode": "md_location", "valueField": "id", "labelField": "name" } }
@@ -587,18 +588,36 @@ public sealed class Wp3CoreContractsTests
             }
             """;
 
+            var legacyThreeColDraft = legacyDraft.Replace(
+                """{ "code": "material_id", "label": "物料", "dataType": "string", "control": "lookup", "source": { "type": "page", "pageCode": "md_material", "valueField": "id", "labelField": "name" } }""",
+                """{ "code": "material_id", "label": "物料", "dataType": "string", "control": "lookup", "source": { "type": "page", "pageCode": "md_material", "valueField": "id", "labelField": "name", "displayColumns": ["code", "spec", "control_type"] } }""");
+
             var now = DateTime.UtcNow;
-            await db.Insertable(new LcPage
+            await db.Insertable(new List<LcPage>
             {
-                Id = 3001,
-                TenantId = 1,
-                Code = "pur_receipt",
-                Name = "采购入库单",
-                Status = LcPageStatus.Published,
-                PublishedVersion = 1,
-                DraftJson = legacyDraft,
-                CreatedAt = now,
-                UpdatedAt = now
+                new()
+                {
+                    Id = 3001,
+                    TenantId = 1,
+                    Code = "pur_receipt",
+                    Name = "采购入库单",
+                    Status = LcPageStatus.Published,
+                    PublishedVersion = 1,
+                    DraftJson = legacyDraft,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                },
+                new()
+                {
+                    Id = 3002,
+                    TenantId = 1,
+                    Code = "pur_order",
+                    Name = "采购订单",
+                    Status = LcPageStatus.Draft,
+                    DraftJson = legacyThreeColDraft,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                }
             }).ExecuteCommandAsync();
             await db.Insertable(new LcPageVersion
             {
@@ -613,15 +632,23 @@ public sealed class Wp3CoreContractsTests
             }).ExecuteCommandAsync();
 
             var firstRun = await PageLookupEnhancementMigrator.MigrateAsync(db);
-            firstRun.Should().Be(2);
+            firstRun.Should().Be(3);
 
             var page = await db.Queryable<LcPage>().Where(p => p.Id == 3001).FirstAsync();
             var cfg = JsonSerializer.Deserialize<PageConfig>(page.DraftJson, JsonOptions)!;
             var lines = cfg.Details[0].Fields;
             var matField = lines.First(f => f.Code == "material_id");
-            matField.Source!.DisplayColumns.Should().Contain(["code", "spec", "control_type"]);
+            matField.Source!.DisplayColumns.Should().Equal(["code", "name", "spec", "control_type"]);
             matField.Source.Fill.Should().NotBeNull();
             matField.Source.Fill!.Value.GetProperty("uom_id").GetString().Should().Be("stock_uom_id");
+
+            var customMatField = lines.First(f => f.Code == "custom_material_id");
+            customMatField.Source!.DisplayColumns.Should().Equal(["code", "remark"]);
+
+            var poPage = await db.Queryable<LcPage>().Where(p => p.Id == 3002).FirstAsync();
+            var poCfg = JsonSerializer.Deserialize<PageConfig>(poPage.DraftJson, JsonOptions)!;
+            var poMatField = poCfg.Details[0].Fields.First(f => f.Code == "material_id");
+            poMatField.Source!.DisplayColumns.Should().Equal(["code", "name", "spec", "control_type"]);
 
             var locField = lines.First(f => f.Code == "location_id");
             locField.Source!.Params.Should().NotBeNull();

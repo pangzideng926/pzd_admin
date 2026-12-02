@@ -144,12 +144,28 @@ function resolveModalColumns(
     const seen = new Set<string>();
     for (const key of configured) {
       const clean = key.trim();
-      if (!clean || clean === 'id' || seen.has(clean)) continue;
-      seen.add(clean);
+      const lower = clean.toLowerCase();
+      if (!clean || lower === 'id' || seen.has(lower)) continue;
+      seen.add(lower);
       cols.push({
         key: clean,
-        label: COLUMN_LABEL_HINTS[clean.toLowerCase()] ?? clean,
+        label: COLUMN_LABEL_HINTS[lower] ?? clean,
       });
+    }
+    if (source.type === 'page') {
+      const lf = labelField?.trim();
+      if (lf && !seen.has(lf.toLowerCase())) {
+        const lfLower = lf.toLowerCase();
+        const labelCol = {
+          key: lf,
+          label: COLUMN_LABEL_HINTS[lfLower] ?? '名称',
+        };
+        const codeIdx = cols.findIndex((c) => {
+          const k = c.key.toLowerCase();
+          return k === 'code' || k === 'material_code' || k === 'sku';
+        });
+        cols.splice(codeIdx >= 0 ? codeIdx + 1 : 0, 0, labelCol);
+      }
     }
     if (cols.length > 0) {
       return cols;

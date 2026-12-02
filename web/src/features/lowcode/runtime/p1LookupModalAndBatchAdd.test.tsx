@@ -273,4 +273,71 @@ describe('P1 多列选品号弹窗与明细表批量加行', () => {
     expect(within(modal).getByText('批号管控')).toBeInTheDocument();
     expect(within(modal).getByText('单品管控')).toBeInTheDocument();
   });
+
+  it('displayColumns 未显式包含 labelField 时自动在编码列后补齐「名称」列且不重复 (#69)', async () => {
+    const user = userEvent.setup({ delay: null, skipHover: true });
+    mocks.queryOptions.mockResolvedValue({
+      items: [
+        {
+          value: '1990011223344556601',
+          label: '磷酸铁锂电芯',
+          raw: {
+            id: '1990011223344556601',
+            code: 'MAT-001',
+            name: '磷酸铁锂电芯',
+            spec: '3.2V 100Ah',
+            control_type: 'lot',
+          },
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 15,
+    });
+
+    const detail: DetailTable = {
+      code: 'lines',
+      title: '明细',
+      kind: 'edit',
+      allowAdd: true,
+      allowDelete: true,
+      fields: [
+        {
+          code: 'material_id',
+          label: '物料',
+          dataType: 'string',
+          control: 'lookup',
+          source: {
+            type: 'page',
+            pageCode: 'md_material',
+            valueField: 'id',
+            labelField: 'name',
+            displayColumns: ['code', 'spec', 'control_type'],
+            pickerMode: 'both',
+          },
+        },
+      ],
+    };
+
+    renderWithQuery(
+      <DetailTableEditor
+        detail={detail}
+        rows={[{ material_id: null }]}
+        onChange={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: '批量选择物料' }));
+    const modal = await screen.findByRole('dialog');
+
+    const headers = within(modal).getAllByRole('columnheader');
+    const headerTexts = headers.map((h) => h.textContent?.trim());
+    expect(headerTexts).toContain('编码');
+    expect(headerTexts).toContain('名称');
+    expect(headerTexts).toContain('规格');
+    expect(headerTexts).toContain('管控方式');
+    expect(headerTexts.filter((t) => t === '名称')).toHaveLength(1);
+    expect(headerTexts.indexOf('名称')).toBe(headerTexts.indexOf('编码') + 1);
+    expect(within(modal).getByText('磷酸铁锂电芯')).toBeInTheDocument();
+  });
 });

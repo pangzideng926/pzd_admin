@@ -30,7 +30,8 @@ public static class PageLookupEnhancementMigrator
         "stk_"
     ];
 
-    private static readonly string[] DefaultMaterialDisplayColumns = ["code", "spec", "control_type"];
+    private static readonly string[] DefaultMaterialDisplayColumns = ["code", "name", "spec", "control_type"];
+    private static readonly string[] LegacyMaterialDisplayColumns = ["code", "spec", "control_type"];
 
     /// <summary>
     /// 幂等迁移数据库中内置页面的 <c>lc_page.draft_json</c> 与 <c>lc_page_version.config_json</c>。
@@ -331,7 +332,9 @@ public static class PageLookupEnhancementMigrator
             }
             else if (string.Equals(targetPage, "md_material", StringComparison.OrdinalIgnoreCase))
             {
-                if (src.DisplayColumns is null || src.DisplayColumns.Count == 0)
+                if (src.DisplayColumns is null
+                    || src.DisplayColumns.Count == 0
+                    || IsLegacyDefaultMaterialDisplayColumns(src.DisplayColumns))
                 {
                     src.DisplayColumns = [.. DefaultMaterialDisplayColumns];
                     changed = true;
@@ -356,6 +359,20 @@ public static class PageLookupEnhancementMigrator
         }
 
         return changed;
+    }
+
+    private static bool IsLegacyDefaultMaterialDisplayColumns(IReadOnlyList<string> columns)
+    {
+        if (columns.Count != LegacyMaterialDisplayColumns.Length)
+            return false;
+
+        for (var i = 0; i < LegacyMaterialDisplayColumns.Length; i++)
+        {
+            if (!string.Equals(columns[i]?.Trim(), LegacyMaterialDisplayColumns[i], StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        return true;
     }
 
     private static string? ResolveWarehouseParamField(string locationFieldCode, Func<string, bool> hasContextField)
