@@ -17,7 +17,7 @@
   - `openList(page, code)` 打开 `/lc/{code}` 列表
   - `clickNew(page)` 返回新增抽屉 drawer（`[role=dialog]`）
   - `fillField(drawer, label, value)` 单头文本/数字/日期（aria-label 精确匹配）
-  - `selectLookup(page, drawer, label, nameFragment)` 单头引用字段。**必须传名称片段，不能传编码**（服务端 lookup 关键字只搜名称和ID，不搜业务编码——已确认的设计缺口）
+  - `selectLookup(page, drawer, label, nameFragment)` 单头引用字段。传名称或业务编码片段均可命中（2026-12-01 起 lookup 已纳入编码匹配）
   - `fillGridCell(drawer, detailTitle, colLabel, row, value)` 明细文本/数字单元格
   - `selectGridLookup(page, drawer, detailTitle, colLabel, row, nameFragment)` 明细引用单元格
   - `saveAndCapture(page, drawer, code)` 点保存并捕获响应，返回 `{id, docNo, raw}`；保存失败抛错（含服务端 422 消息）
@@ -60,7 +60,7 @@
 8. 库存验证：`inventoryBalance({keyword:'物料编码'})` 返回 items[]，字段 `onHand/locked/available/inTransitQty/warehouseCode/locationCode/lotNo/controlType`
 9. 单据详情 `getRecord(code,id)` 返回 header + `lines` + `barcodes`；行上 `executed_qty` 为回写执行量；`progress` 0=未执行 1=部分 2=已执行；`docStatus` 0=待确认 1=已确认 2/3=已审核
 10. Radix Select/Popover 的选项渲染在 body Portal，**不要在 drawer 作用域内找 role=option**，用 `page.getByRole('option', ...)`；选项点击前要等其可见（数据异步加载）
-11. lookup 搜索结果只匹配名称——选 fixture 时用名称片段（如 `UI主仓`、`免检批号料`、`主仓-01位`）
+11. lookup 搜索匹配名称与业务编码——选 fixture 时用名称片段（如 `UI主仓`、`免检批号料`）或编码片段均可
 12. 流转规则（target 拉 source）：pur_receipt←pur_order/pur_delivery/pur_iqc；pur_delivery←pur_order；pur_receive←pur_order/pur_delivery；pur_temp_receipt←pur_receive；pur_return←pur_receipt；sal_delivery←sal_order；sal_return←sal_delivery；stk_diff←stk_plan
 13. 参考已通过的完整测试: `test-phase10-p1.mjs`（采购订单→入库→审核→库存验证→反审核冲回）
 14. 每行单元格编辑不需要点击激活，直接 fill；grid 的仓库/库位/物料等列是 combobox（用 selectGridLookup），数量/批次号/备注是 input（用 fillGridCell）
