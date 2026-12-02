@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { formatDateTime } from '@/shared/utils/dateTime';
 import { Auth } from '@/components/Auth';
 import { DataTable, type ColumnDef } from '@/components/data-table/DataTable';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -630,7 +631,7 @@ export default function PrintTemplatesPage() {
         size: 175,
         cell: ({ row }) => (
           <span className="text-xs text-muted-foreground tabular-nums">
-            {row.original.updatedAt || row.original.createdAt || '-'}
+            {formatDateTime(row.original.updatedAt || row.original.createdAt)}
           </span>
         ),
       },

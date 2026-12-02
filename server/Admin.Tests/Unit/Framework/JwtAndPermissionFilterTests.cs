@@ -131,6 +131,25 @@ public sealed class JwtAndPermissionFilterTests
         fromNumber.ParentId.Should().Be(7L);
     }
 
+    private sealed record DatePayload(DateTime OccurredAt, DateTime? OptionalAt);
+
+    [Fact]
+    public void AdminJsonOptions_UtcDateTimeConverter_ShouldEmitZAndPreserveDateSemantics()
+    {
+        var unspecified = new DateTime(2026, 12, 2, 9, 30, 0, DateTimeKind.Unspecified);
+        var json = JsonSerializer.Serialize(new DatePayload(unspecified, null), AdminJsonOptions.Default);
+
+        json.Should().Contain("\"occurredAt\":\"2026-12-02T09:30:00.0000000Z\"");
+        json.Should().Contain("\"optionalAt\":null");
+
+        var fromOffset = JsonSerializer.Deserialize<DatePayload>(
+            "{\"occurredAt\":\"2026-12-02T17:30:00+08:00\",\"optionalAt\":\"2026-12-02\"}",
+            AdminJsonOptions.Default);
+        fromOffset!.OccurredAt.Kind.Should().Be(DateTimeKind.Utc);
+        fromOffset.OccurredAt.Should().Be(new DateTime(2026, 12, 2, 9, 30, 0, DateTimeKind.Utc));
+        fromOffset.OptionalAt.Should().Be(new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc));
+    }
+
     [Fact]
     public async Task PermissionFilter_TenantMiddleware_AndExceptionMiddleware_ShouldEnforceContracts()
     {

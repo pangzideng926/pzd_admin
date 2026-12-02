@@ -2,6 +2,7 @@ import dayjs from 'dayjs';
 import type { BadgeProps } from '@/components/ui/badge';
 import type { PrintDataRecord } from '@/features/print/types';
 import type { RuntimeRecord } from '@/features/lowcode/api';
+import { formatDate as formatSharedDate, formatDateTime as formatSharedDateTime } from '@/shared/utils/dateTime';
 import type {
   BcBarcodeDto,
   BcContainerDto,
@@ -148,19 +149,11 @@ export function createIdempotencyKey(prefix = 'bc'): string {
 }
 
 export function formatDateTime(value?: string | null): string {
-  if (!value) {
-    return '-';
-  }
-  const parsed = dayjs(value);
-  return parsed.isValid() ? parsed.format('YYYY-MM-DD HH:mm:ss') : value;
+  return formatSharedDateTime(value);
 }
 
 export function formatDate(value?: string | null): string {
-  if (!value) {
-    return '-';
-  }
-  const parsed = dayjs(value);
-  return parsed.isValid() ? parsed.format('YYYY-MM-DD') : value;
+  return formatSharedDate(value);
 }
 
 export function formatQty(value?: number | null, maxDecimals = 6): string {

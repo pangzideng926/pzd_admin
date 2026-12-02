@@ -13,6 +13,8 @@ public static class AdminJsonOptions
         options.DictionaryKeyPolicy = JsonNamingPolicy.CamelCase;
         options.Converters.Add(new LongToStringJsonConverter());
         options.Converters.Add(new NullableLongToStringJsonConverter());
+        options.Converters.Add(new UtcDateTimeJsonConverter());
+        options.Converters.Add(new NullableUtcDateTimeJsonConverter());
         return options;
     }
 }

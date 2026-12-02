@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import dayjs from 'dayjs';
 import { ApiClientError } from '@/shared/api/client';
+import { fromDateTimeLocalInput, toDateTimeLocalInput } from '@/shared/utils/dateTime';
 import type { ValidationErrorItem } from '@/shared/api/types';
 import {
   applyComputeRules,
@@ -161,11 +162,7 @@ export function normalizeFieldInputValue(field: Field, value: unknown): unknown 
   }
 
   if (field.dataType === 'datetime' && typeof value === 'string') {
-    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) {
-      return value.slice(0, 16);
-    }
-    const parsed = dayjs(value);
-    return parsed.isValid() ? parsed.format('YYYY-MM-DDTHH:mm') : value;
+    return toDateTimeLocalInput(value);
   }
 
   return value;
@@ -193,8 +190,7 @@ export function normalizeFieldOutputValue(field: Field, value: unknown): unknown
   }
 
   if (field.dataType === 'datetime' && typeof value === 'string' && value.trim()) {
-    const parsed = dayjs(value);
-    return parsed.isValid() ? parsed.format('YYYY-MM-DD HH:mm:ss') : value;
+    return fromDateTimeLocalInput(value);
   }
 
   return value;

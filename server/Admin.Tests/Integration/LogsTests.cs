@@ -551,6 +551,10 @@ public sealed class LogsTests
             bytes[2].Should().Be(0xBF);
             var csvText = Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
             csvText.Should().Contain("Id,TenantId");
+            if (exportType == "login")
+            {
+                csvText.Should().Contain(" +08:00");
+            }
         }
 
         // Non-superadmin clean -> 403

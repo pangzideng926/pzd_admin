@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
+import { formatDateTime } from '@/core/dateTime';
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
 import type { BarcodeDetailDto, InvBalanceDto } from '@/core/pdaTypes';
@@ -257,7 +258,9 @@ export default function InventoryQueryPage() {
                       数量变化：{log.qtyBefore ?? '-'} → {log.qtyAfter ?? '-'} · 操作人：
                       {log.operatorName || log.operatorId}
                     </div>
-                    <div className="text-[10px] text-slate-400">{log.occurredAt}</div>
+                    <div className="text-[10px] text-slate-400">
+                      {formatDateTime(log.occurredAt)}
+                    </div>
                   </div>
                 ))}
               </div>

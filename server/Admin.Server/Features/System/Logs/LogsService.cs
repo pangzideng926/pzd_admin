@@ -92,7 +92,7 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
                         x.FailReason,
                         x.Ip,
                         x.UserAgent,
-                        x.CreatedAt.ToString("O", CultureInfo.InvariantCulture)
+                        FormatLocalCsvTimestamp(x.CreatedAt)
                     ]);
                 return (bytes, $"login-logs-{stamp}.csv");
             }
@@ -134,7 +134,7 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
                         x.Ip,
                         x.UserAgent,
                         x.TraceId,
-                        x.CreatedAt.ToString("O", CultureInfo.InvariantCulture)
+                        FormatLocalCsvTimestamp(x.CreatedAt)
                     ]);
                 return (bytes, $"op-logs-{stamp}.csv");
             }
@@ -170,7 +170,7 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
                         x.TraceId,
                         x.UserId?.ToString(CultureInfo.InvariantCulture),
                         x.Ip,
-                        x.CreatedAt.ToString("O", CultureInfo.InvariantCulture)
+                        FormatLocalCsvTimestamp(x.CreatedAt)
                     ]);
                 return (bytes, $"ex-logs-{stamp}.csv");
             }
@@ -207,7 +207,7 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
                         x.OperatorId?.ToString(CultureInfo.InvariantCulture),
                         x.OperatorAccount,
                         x.TraceId,
-                        x.CreatedAt.ToString("O", CultureInfo.InvariantCulture)
+                        FormatLocalCsvTimestamp(x.CreatedAt)
                     ]);
                 return (bytes, $"diff-logs-{stamp}.csv");
             }
@@ -440,6 +440,19 @@ public sealed class LogsService(ISqlSugarClient db) : ILogsService
             return value;
 
         return $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+    }
+
+    private static readonly TimeSpan BeijingOffset = TimeSpan.FromHours(8);
+
+    private static string FormatLocalCsvTimestamp(DateTime value)
+    {
+        var utc = value.Kind switch
+        {
+            DateTimeKind.Utc => value,
+            DateTimeKind.Local => value.ToUniversalTime(),
+            _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
+        };
+        return new DateTimeOffset(utc).ToOffset(BeijingOffset).ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture);
     }
 
     private static LoginLogDto MapLoginDto(SysLoginLog x)
