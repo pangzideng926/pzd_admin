@@ -1510,9 +1510,10 @@ public sealed class PdaFlowTests
         var prDoc = JsonSerializer.Deserialize<JsonElement>(await prRes.Content.ReadAsStringAsync(), JsonOptions)
             .GetProperty("data").GetProperty("data").GetProperty("document");
         var prId = ReadLong(prDoc.GetProperty("id"));
+        var prNo = prDoc.GetProperty("docNo").GetString()!;
         prDoc.GetProperty("sourceDocNo").GetString().Should().Be(poNo);
 
-        // 3. 验证单据上下游追溯包含 PO -> PR，且库存正向追溯同时包含 PR 与 PO 且 PR 无断链告警
+        // 3. 验证单据上下游追溯包含 PO -> PR，且库存正向与逆向追溯均能解析真实单号且无断链告警 (#59 / #65)
         var poTraceRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Order}/{poId}/trace", token));
         poTraceRes.StatusCode.Should().Be(HttpStatusCode.OK, await poTraceRes.Content.ReadAsStringAsync());
         var poTraceData = (await poTraceRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
@@ -1527,11 +1528,32 @@ public sealed class PdaFlowTests
             $"/api/v1/inventory/trace?direction=forward&barcodeCode={Uri.EscapeDataString(firstBcCode)}",
             token));
         invTraceRes.StatusCode.Should().Be(HttpStatusCode.OK, await invTraceRes.Content.ReadAsStringAsync());
-        var invNodes = (await invTraceRes.Content.ReadFromJsonAsync<JsonElement>())
-            .GetProperty("data").GetProperty("nodes").EnumerateArray().ToList();
-        invNodes.Should().Contain(n => n.GetProperty("docPage").GetString() == PurchaseDocTypes.Order);
+        var invTraceData = (await invTraceRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        invTraceData.GetProperty("hasBrokenLink").GetBoolean().Should().BeFalse();
+        var invNodes = invTraceData.GetProperty("nodes").EnumerateArray().ToList();
+        invNodes.Should().Contain(n =>
+            n.GetProperty("docPage").GetString() == PurchaseDocTypes.Order
+            && n.GetProperty("docNo").GetString() == poNo
+            && string.IsNullOrWhiteSpace(n.GetProperty("brokenReason").GetString()));
         invNodes.Should().Contain(n =>
             n.GetProperty("docPage").GetString() == PurchaseDocTypes.Receipt
+            && n.GetProperty("docNo").GetString() == prNo
             && string.IsNullOrWhiteSpace(n.GetProperty("brokenReason").GetString()));
+
+        // 按系统表收货单号反查逆向追溯，应能通过 LcTable 解析真实表头而非 docPage#id
+        var backwardByDocRes = await client.SendAsync(Authorized(
+            HttpMethod.Get,
+            $"/api/v1/inventory/trace?direction=backward&docNo={Uri.EscapeDataString(prNo)}",
+            token));
+        backwardByDocRes.StatusCode.Should().Be(HttpStatusCode.OK, await backwardByDocRes.Content.ReadAsStringAsync());
+        var backwardData = (await backwardByDocRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        backwardData.GetProperty("hasBrokenLink").GetBoolean().Should().BeFalse();
+        var backwardNodes = backwardData.GetProperty("nodes").EnumerateArray().ToList();
+        backwardNodes.Should().Contain(n =>
+            n.GetProperty("docPage").GetString() == PurchaseDocTypes.Order
+            && n.GetProperty("docNo").GetString() == poNo);
+        backwardNodes.Should().Contain(n =>
+            n.GetProperty("docPage").GetString() == PurchaseDocTypes.Receipt
+            && n.GetProperty("docNo").GetString() == prNo);
     }
 }

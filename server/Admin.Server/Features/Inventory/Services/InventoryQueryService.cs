@@ -1479,10 +1479,11 @@ public sealed partial class InventoryQueryService(
             return null;
         }
 
+        var headerTables = await ResolveHeaderPhysicalTablesAsync(pages.Select(p => p.Id).ToList(), ct);
         var tenantId = currentTenant.TenantId ?? 0;
         foreach (var page in pages)
         {
-            var tableName = $"lc_{page.Code}";
+            var tableName = headerTables.GetValueOrDefault(page.Id) ?? $"lc_{page.Code}";
             if (!SafeTableNameRegex().IsMatch(tableName) || !db.DbMaintenance.IsAnyTable(tableName, false))
             {
                 continue;
@@ -1531,12 +1532,16 @@ public sealed partial class InventoryQueryService(
                 .Where(p => pageCodes.Contains(p.Code))
                 .ToListAsync(ct))
             .ToDictionary(p => p.Code, StringComparer.OrdinalIgnoreCase);
+        var headerTables = await ResolveHeaderPhysicalTablesAsync(pages.Values.Select(p => p.Id).ToList(), ct);
 
         var tenantId = currentTenant.TenantId ?? 0;
         foreach (var group in docKeys.GroupBy(d => d.DocPage, StringComparer.OrdinalIgnoreCase))
         {
             var pageCode = group.Key;
-            var tableName = $"lc_{pageCode}";
+            var tableName = pages.TryGetValue(pageCode, out var matchedPage)
+                && headerTables.TryGetValue(matchedPage.Id, out var resolvedTable)
+                ? resolvedTable
+                : $"lc_{pageCode}";
             if (!SafeTableNameRegex().IsMatch(tableName) || !db.DbMaintenance.IsAnyTable(tableName, false))
             {
                 continue;
@@ -1607,9 +1612,29 @@ public sealed partial class InventoryQueryService(
         return result;
     }
 
+    private async Task<Dictionary<long, string>> ResolveHeaderPhysicalTablesAsync(
+        IReadOnlyCollection<long> pageIds,
+        CancellationToken ct)
+    {
+        if (pageIds.Count == 0 || !db.DbMaintenance.IsAnyTable("lc_table", false))
+        {
+            return [];
+        }
+
+        var tables = await db.Queryable<LcTable>()
+            .Where(t => pageIds.Contains(t.PageId) && t.Role == LcTableRole.Header && !t.IsDeleted)
+            .ToListAsync(ct);
+
+        return tables
+            .Where(t => !string.IsNullOrWhiteSpace(t.PhysicalName))
+            .GroupBy(t => t.PageId)
+            .ToDictionary(g => g.Key, g => g.First().PhysicalName);
+    }
+
     private static bool IsRootOrderPage(string docPage)
         => docPage.Trim().ToLowerInvariant() is
-            "purchase_order" or "sales_order" or "opening_stock" or "stocktake_adjust" or "inv_locks";
+            "purchase_order" or "sales_order" or "opening_stock" or "stocktake_adjust" or "inv_locks"
+            or "pur_order" or "sal_order" or "oth_in_apply" or "oth_out_apply" or "stk_adjust";
 
     private sealed record PublishedDocMeta(
         string PageName,
