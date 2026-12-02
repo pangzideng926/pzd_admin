@@ -321,10 +321,10 @@ public sealed class OtherScrapDocTypeProvider : IDocTypeDefinitionProvider
             [
                 new DocFieldSpec("to_warehouse_id", "目标仓库", "string", Length: 32, Control: "lookup", Filterable: true),
                 new DocFieldSpec("scrap_date", "报废日期", "datetime", Control: "datetime", Filterable: true, Sortable: true),
-                new DocFieldSpec("scrap_type", "报废类型", "string", Length: 32, Control: "select", Filterable: true),
+                new DocFieldSpec("scrap_type", "报废类型", "string", Length: 32, Control: "select", Required: true, Filterable: true),
                 new DocFieldSpec("scrap_reason", "报废原因", "string", Length: 500, Control: "textarea"),
                 new DocFieldSpec("dept_id", "责任部门", "string", Length: 32, Control: "lookup"),
-                new DocFieldSpec("disposal_mode", "处置方式", "string", Length: 32, Control: "select", Filterable: true),
+                new DocFieldSpec("disposal_mode", "处置方式", "string", Length: 32, Control: "select", Required: true, Filterable: true),
                 new DocFieldSpec("lock_posting_id", "锁定过账ID", "string", Length: 32, Control: "input", Editable: false)
             ],
             ExtraLineFields:

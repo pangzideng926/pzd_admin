@@ -82,6 +82,31 @@ public static class PageLookupEnhancementMigrator
                     updatedCount++;
                 }
             }
+
+            if (db.DbMaintenance.IsAnyTable("lc_table", false) && db.DbMaintenance.IsAnyTable("lc_column", false))
+            {
+                var scrapPageIds = pages
+                    .Where(p => string.Equals(p.Code, "inv_scrap", StringComparison.OrdinalIgnoreCase))
+                    .Select(p => p.Id)
+                    .ToList();
+                if (scrapPageIds.Count > 0)
+                {
+                    var scrapHeaderTableIds = (await db.Queryable<LcTable>()
+                            .Where(t => !t.IsDeleted && scrapPageIds.Contains(t.PageId) && t.Role == LcTableRole.Header)
+                            .Select(t => t.Id)
+                            .ToListAsync(ct));
+                    if (scrapHeaderTableIds.Count > 0)
+                    {
+                        updatedCount += await db.Updateable<LcColumn>()
+                            .SetColumns(c => c.Required == true)
+                            .Where(c => !c.IsDeleted
+                                     && scrapHeaderTableIds.Contains(c.TableId)
+                                     && (c.Code == "scrap_type" || c.Code == "disposal_mode")
+                                     && !c.Required)
+                            .ExecuteCommandAsync(ct);
+                    }
+                }
+            }
         }
 
         return updatedCount;
@@ -130,6 +155,20 @@ public static class PageLookupEnhancementMigrator
             || string.Equals(pageCode, "sal_order", StringComparison.OrdinalIgnoreCase))
         {
             changed |= EnsureOrderAmountMetadata(config);
+        }
+
+        if (string.Equals(pageCode, "inv_scrap", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var f in headerFields)
+            {
+                if ((string.Equals(f.Code, "scrap_type", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(f.Code, "disposal_mode", StringComparison.OrdinalIgnoreCase))
+                    && !f.Required)
+                {
+                    f.Required = true;
+                    changed = true;
+                }
+            }
         }
 
         return changed;

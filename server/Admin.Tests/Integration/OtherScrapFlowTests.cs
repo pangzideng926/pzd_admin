@@ -867,7 +867,7 @@ public sealed class OtherScrapFlowTests
                 }
             }
         }));
-        missingTypeRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await missingTypeRes.Content.ReadAsStringAsync());
+        missingTypeRes.StatusCode.Should().Be(HttpStatusCode.BadRequest, await missingTypeRes.Content.ReadAsStringAsync());
 
         var missingReasonRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{OtherScrapDocTypes.Scrap}", token, new
         {
@@ -1133,5 +1133,26 @@ public sealed class OtherScrapFlowTests
         scrapOh3.Should().Be(0m);
         scrapLk3.Should().Be(0m);
         scrapAv3.Should().Be(0m);
+    }
+
+    [Fact]
+    public async Task ScrapMeta_ShouldMarkScrapTypeAndDisposalModeRequired()
+    {
+        using var app = new OtherScrapAppFactory();
+        await app.InitializeAsync();
+        await SeedMasterDataAsync(app);
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        var metaRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{OtherScrapDocTypes.Scrap}/meta", token));
+        metaRes.StatusCode.Should().Be(HttpStatusCode.OK, await metaRes.Content.ReadAsStringAsync());
+        var fields = (await metaRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("config").GetProperty("header").GetProperty("fields").EnumerateArray().ToList();
+
+        var scrapTypeField = fields.First(f => f.GetProperty("code").GetString() == "scrap_type");
+        var disposalModeField = fields.First(f => f.GetProperty("code").GetString() == "disposal_mode");
+
+        scrapTypeField.GetProperty("required").GetBoolean().Should().BeTrue("报废类型应标为前端必填 (*)");
+        disposalModeField.GetProperty("required").GetBoolean().Should().BeTrue("处置方式应标为前端必填 (*)");
     }
 }

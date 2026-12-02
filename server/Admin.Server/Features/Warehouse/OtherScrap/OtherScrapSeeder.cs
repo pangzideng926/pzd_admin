@@ -872,10 +872,10 @@ public static class OtherScrapSeeder
         [
             LookupPageField("to_warehouse_id", "目标仓库", 32, "md_warehouse"),
             DateTimeField("scrap_date", "报废日期"),
-            SelectField("scrap_type", "报废类型", 32, CreateScrapTypeOptions(), quickFilter: true),
+            SelectField("scrap_type", "报废类型", 32, CreateScrapTypeOptions(), required: true, quickFilter: true),
             TextAreaStringField("scrap_reason", "报废原因", 500),
             LookupEntityField("dept_id", "责任部门", 32, "org", "id", "name"),
-            SelectField("disposal_mode", "处置方式", 32, CreateDisposalModeOptions(), quickFilter: true),
+            SelectField("disposal_mode", "处置方式", 32, CreateDisposalModeOptions(), required: true, quickFilter: true),
             StringField("lock_posting_id", "锁定过账ID", 32, readOnly: true)
         ]);
 
@@ -1169,7 +1169,7 @@ public static class OtherScrapSeeder
             List = new FieldListConfig { Show = true, Width = 100 }
         };
 
-    private static FieldConfig SelectField(string code, string label, int length, List<DataSourceOptionItem> options, bool readOnly = false, bool quickFilter = false)
+    private static FieldConfig SelectField(string code, string label, int length, List<DataSourceOptionItem> options, bool required = false, bool readOnly = false, bool quickFilter = false)
         => new()
         {
             Code = code,
@@ -1177,6 +1177,7 @@ public static class OtherScrapSeeder
             DataType = "string",
             Length = length,
             Control = "select",
+            Required = required,
             Source = new DataSourceRef { Type = "options", Options = options },
             Form = readOnly ? new FieldFormConfig { Readonly = true } : null,
             List = new FieldListConfig { Show = true, Width = 130, QuickFilter = quickFilter }
