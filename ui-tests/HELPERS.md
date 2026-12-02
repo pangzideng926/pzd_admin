@@ -40,9 +40,9 @@
 | locScrap | UI-LSC01 | 报废仓-01位 | |
 | supplier | UI-SUP01 | UI测试供应商 | |
 | customer | UI-CUS01 | UI测试客户 | |
-| matExemptLot | UI-MEL01 | 免检批号料 | lot + exempt |
+| matExemptLot | UI-MEL01 | P10免检批号料 | lot + exempt |
 | matReqLot | UI-MRL01 | 需检批号料 | lot + required |
-| matStrictLot | UI-MSL01 | 严控批号料 | lot + strict |
+| matStrictLot | UI-MSL01 | P10严控批号料 | lot + strict |
 | matExemptItem | UI-MEI01 | 免检品号料 | item + exempt |
 | matExemptUnit | UI-MEU01 | 免检单品料 | unit + exempt |
 
@@ -79,12 +79,23 @@
 
 - **销售发货/退货、其他出库、报废是「审核」+「执行」两步**：审核不过账库存；列表勾选行 → `业务操作` 下拉 → `执行过账`（发货/退货）或 `执行`（出库/报废）。用 helper `bizActionRow(page, code, id, action)`，它处理批量结果对话框。直接审核 `oth_in` 立即过账，无执行步骤
 - **超额发货**：审核仅警告不拦截；执行时整单失败提示 `可用不足，当前可发 N`，库存不变、`executed_qty` 保持 0（原子性）
-- 销售退货执行后回写发货行与订单行 `returned_qty`；手工新建退货单自动 `noSource=true`，但列表接口不返回该字段（无徽标）
+- 销售退货执行后回写发货行与订单行 `returned_qty`；手工新建退货单自动 `noSource=true`，列表接口已支持投影 `noSource` 并在界面展示「无源」徽标与来源筛选，详情新建抽屉亦有无源提示横幅
 - `oth_out` 链路：申请单(oth_out_apply)→审核→拉单→审核→`执行`；全额执行后申请单自动关闭 `docStatus=3`；超申请量拉单候选为空、直接 API 创建 422
 - `inv_scrap` 转入报废仓模式：草稿保存即锁 source 仓库存（locked+，available−），审核不动，执行才移库到报废仓并解锁。`scrap_type` 选项 `quality_defect/expired/damaged/obsolete/other`；`disposal_mode` 选项 `scrap_out/scrap_transfer_in`
-- **产品缺陷（编号双计数器）**：低代码管线用 `lc_{page}_doc_no` 规则、单据内核/PDA 直连用 `{doctype}_no` 规则，两套计数器同号段互不占位，内核领先超过 6 号后 UI 创建永久失败（`连续 5 次重号避让失败` 422）。测试用 `helpers/serial-repair.mjs` 的 `repairSerialCounters()` 对齐计数器兜底，且保存遇重号错误自动重试
-- **注意后端实例可能使用 `server/Admin.Server/admin.db` 而非 `.ui-acceptance/ui-acceptance.db`**（重启后配置漂移）——repairSerialCounters 已同时覆盖两者
-- 参考完整测试: `test-phase11.mjs`（52 项断言全绿）
+- **已修复历史说明（编号双计数器）**：低代码单据页与内核已统一共享同一 NumberRule 计数器并含幂等迁移；`helpers/serial-repair.mjs` 仍保留作为隔离库快速对齐工具
+
+## 全量测试套件与推荐执行顺序
+
+- 第 1–2 期：`node test-phase1-2.mjs`（16/16，组织权限与系统底座）
+- 第 3–4 期：`node test-phase3-4.mjs`（11/11，低代码核心与进阶）
+- 第 5 期：`node test-phase5.mjs`（5/5，打印中心）
+- 第 6–7 期：`node test-phase6-7.mjs`（12/12，基础数据与条码容器）
+- 第 8–9 期：`node test-phase8-9.mjs`（8/8，单据流转引擎与库存中心）
+- 第 10 期：`node test-phase10.mjs`（33/33，采购收发与退货；另有 `test-phase10-p1.mjs`）
+- 第 11 期：`node test-phase11.mjs`（52/52，销售、其他出入库与报废）
+- 第 12 期：`node test-phase12.mjs`（25/25，同仓移库、仓间调拨与盘点）
+- 第 13 期：`node test-phase13-pda.mjs`（12/12，PDA 全作业终端）
+- **同库顺序执行约束**：因第 9 期 `P9-04` 会触发 Spec §11.3 `C-01` 全局一致性核对（无条码库存将被标为 `needs_check=1`），而第 10–12 期 Web 过账不含条码，单库顺序回归须先运行第 1–9 期再运行第 10–13 期（或重置 `.ui-acceptance/ui-acceptance.db` 后运行）。
 
 ## 运行注意
 
