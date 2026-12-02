@@ -553,6 +553,8 @@ describe('WP5 Wave 5B Runtime Flow (Pull / Convert / Trace / Override / NoSource
     // 1. 打开选单弹窗，跨两张来源单勾选并按选择顺序分摊 11
     await user.click(pullBtns[0]);
     const pullDialog = await screen.findByRole('dialog', { name: '选单带入' });
+    expect(within(pullDialog).getByRole('columnheader', { name: '瓶颈说明' })).toBeInTheDocument();
+    expect(within(pullDialog).queryByRole('columnheader', { name: /limits\s*瓶颈说明/i })).not.toBeInTheDocument();
     expect(await within(pullDialog).findByText('SO-2026-001')).toBeInTheDocument();
     expect(within(pullDialog).getByText('品号: 磷酸铁锂电芯')).toBeInTheDocument();
     expect(within(pullDialog).queryByText(/1990011223344556601/)).not.toBeInTheDocument();

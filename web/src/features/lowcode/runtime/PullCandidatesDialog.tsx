@@ -414,7 +414,7 @@ export function PullCandidatesDialog({
                   <TableHead className="w-24 text-right">总计划</TableHead>
                   <TableHead className="w-24 text-right">已用</TableHead>
                   <TableHead className="w-28 text-right">剩余可用</TableHead>
-                  <TableHead className="min-w-44">limits 瓶颈说明</TableHead>
+                  <TableHead className="min-w-44">瓶颈说明</TableHead>
                   <TableHead className="w-36">本次拉取数量</TableHead>
                 </TableRow>
               </TableHeader>
