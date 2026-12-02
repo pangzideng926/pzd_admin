@@ -701,36 +701,76 @@ public sealed class PrintRequestAndLabelTests
         var secondAdded = await PrintTemplateMigrator.MigrateAsync(db);
         secondAdded.Should().Be(0);
 
-        // Legacy 80x50 barcode label (top=106, height=28) is upgraded idempotently to top=98, height=36 (#63)
+        // Legacy 80x50 barcode label (top=106, height=28) is upgraded idempotently to top=98, height=36 (#63),
+        // matching both legacy type="barcode" and seeded type="text" + options.textType="barcode".
         var legacyUnitJson = """
             {"panels":[{"index":0,"width":80,"height":50,"printElements":[
-              {"options":{"left":10,"top":70,"height":16},"printElementType":{"type":"text"}},
-              {"options":{"left":10,"top":88,"height":16},"printElementType":{"type":"text"}},
+              {"options":{"left":10,"top":68,"height":15},"printElementType":{"type":"text"}},
+              {"options":{"left":10,"top":84,"height":14},"printElementType":{"type":"text"}},
               {"options":{"left":10,"top":106,"height":28,"field":"code"},"printElementType":{"type":"barcode"}}
             ]}]}
             """;
-        await db.Insertable(new PrintTemplate
+        var legacyLotTextBarcodeJson = """
+            {"panels":[{"index":0,"width":80,"height":50,"printElements":[
+              {"options":{"left":10,"top":70,"width":110,"height":15,"field":"qty"},"printElementType":{"type":"text","title":"数量"}},
+              {"options":{"left":10,"top":88,"width":105,"height":16,"field":"produceDate"},"printElementType":{"type":"text","title":"生产日期"}},
+              {"options":{"left":10,"top":106,"width":205,"height":28,"field":"code","title":"条码号","textType":"barcode"},"printElementType":{"type":"text","title":"条码号"}}
+            ]}]}
+            """;
+        await db.Insertable(new List<PrintTemplate>
         {
-            Id = 1002,
-            TenantId = 1,
-            CreatedBy = 1,
-            CreatedAt = now,
-            UpdatedBy = 1,
-            UpdatedAt = now,
-            Code = "bc_unit_label",
-            Name = "单品码标准标签",
-            TemplateType = PrintTemplateTypes.UnitLabel,
-            PaperType = "Custom",
-            Width = 80m,
-            Height = 50m,
-            Orientation = "portrait",
-            TemplateJson = legacyUnitJson,
-            Status = 1
+            new()
+            {
+                Id = 1002,
+                TenantId = 1,
+                CreatedBy = 1,
+                CreatedAt = now,
+                UpdatedBy = 1,
+                UpdatedAt = now,
+                Code = "bc_unit_label",
+                Name = "单品码标准标签",
+                TemplateType = PrintTemplateTypes.UnitLabel,
+                PaperType = "Custom",
+                Width = 80m,
+                Height = 50m,
+                Orientation = "portrait",
+                TemplateJson = legacyUnitJson,
+                Status = 1
+            },
+            new()
+            {
+                Id = 1003,
+                TenantId = 1,
+                CreatedBy = 1,
+                CreatedAt = now,
+                UpdatedBy = 1,
+                UpdatedAt = now,
+                Code = "bc_lot_label",
+                Name = "批号码标准标签",
+                TemplateType = PrintTemplateTypes.LotLabel,
+                PaperType = "Custom",
+                Width = 80m,
+                Height = 50m,
+                Orientation = "portrait",
+                TemplateJson = legacyLotTextBarcodeJson,
+                Status = 1
+            }
         }).ExecuteCommandAsync();
 
         await PrintTemplateMigrator.MigrateAsync(db);
         var patchedUnit = await db.Queryable<PrintTemplate>().Where(x => x.Id == 1002).FirstAsync();
         patchedUnit!.TemplateJson.Should().Contain("\"top\":98");
         patchedUnit.TemplateJson.Should().Contain("\"height\":36");
+
+        var patchedLot = await db.Queryable<PrintTemplate>().Where(x => x.Id == 1003).FirstAsync();
+        patchedLot!.TemplateJson.Should().Contain("\"top\":98");
+        patchedLot.TemplateJson.Should().Contain("\"height\":36");
+        patchedLot.TemplateJson.Should().Contain("\"top\":84");
+        patchedLot.TemplateJson.Should().Contain("\"height\":14");
+
+        var lotBeforeSecondRun = patchedLot.TemplateJson;
+        await PrintTemplateMigrator.MigrateAsync(db);
+        var lotAfterSecondRun = await db.Queryable<PrintTemplate>().Where(x => x.Id == 1003).FirstAsync();
+        lotAfterSecondRun!.TemplateJson.Should().Be(lotBeforeSecondRun);
     }
 }

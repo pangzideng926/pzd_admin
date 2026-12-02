@@ -216,8 +216,13 @@ export function getPrintLockStyleTag(): string {
     .hiprint-printElement-table thead { background: #e8e8e8; font-weight: 700; display: table-header-group; }
     .hiprint-printElement-tableTarget { border-collapse: collapse; width: 100%; }
     .hiprint-printElement-tableTarget th, .hiprint-printElement-tableTarget td { border: 1px solid #000; padding: 2pt 4pt; }
-    .hiprint-printElement-barcode .hiprint-printElement-content { display: flex !important; flex-direction: column; align-items: center; justify-content: space-between; height: 100%; overflow: hidden; }
-    .hiprint-printElement-barcode svg.hibarcode_imgcode { flex: 1 1 auto; min-height: 0; max-height: calc(100% - 12pt); width: 100%; height: auto !important; }
-    .hiprint-printElement-barcode .hibarcode_displayValue { flex: 0 0 auto; line-height: 1.1; white-space: nowrap; }
+    .hiprint-printElement-content:has(> svg.hibarcode_imgcode),
+    .hiprint-printElement-barcode .hiprint-printElement-content { display: flex !important; flex-direction: column; align-items: center; justify-content: space-between; height: 100%; overflow: hidden; gap: 1pt; }
+    .hiprint-printElement-content:has(> svg.hibarcode_imgcode) > svg.hibarcode_imgcode,
+    .hiprint-printElement-barcode svg.hibarcode_imgcode { flex: 1 1 0%; min-height: 0; width: 100%; height: auto !important; }
+    .hiprint-printElement-content:has(> .hibarcode_displayValue:not(:empty)) > svg.hibarcode_imgcode,
+    .hiprint-printElement-barcode svg.hibarcode_imgcode { max-height: calc(100% - 11pt); }
+    .hiprint-printElement-content:has(> svg.hibarcode_imgcode) > .hibarcode_displayValue,
+    .hiprint-printElement-barcode .hibarcode_displayValue { flex: 0 0 auto; line-height: 1.1; font-size: 8pt; white-space: nowrap; text-align: center; }
   </style>`;
 }

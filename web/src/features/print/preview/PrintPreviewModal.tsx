@@ -461,6 +461,7 @@ export function PrintPreviewModal({
                   border: 1px solid #cbd5e1;
                   padding: 4px 6px;
                 }
+                .print-preview-hiprint-root .hiprint-printElement-content:has(> svg.hibarcode_imgcode),
                 .print-preview-hiprint-root .hiprint-printElement-barcode .hiprint-printElement-content {
                   display: flex !important;
                   flex-direction: column;
@@ -468,18 +469,26 @@ export function PrintPreviewModal({
                   justify-content: space-between;
                   height: 100%;
                   overflow: hidden;
+                  gap: 1pt;
                 }
+                .print-preview-hiprint-root .hiprint-printElement-content:has(> svg.hibarcode_imgcode) > svg.hibarcode_imgcode,
                 .print-preview-hiprint-root .hiprint-printElement-barcode svg.hibarcode_imgcode {
-                  flex: 1 1 auto;
+                  flex: 1 1 0%;
                   min-height: 0;
-                  max-height: calc(100% - 12pt);
                   width: 100%;
                   height: auto !important;
                 }
+                .print-preview-hiprint-root .hiprint-printElement-content:has(> .hibarcode_displayValue:not(:empty)) > svg.hibarcode_imgcode,
+                .print-preview-hiprint-root .hiprint-printElement-barcode svg.hibarcode_imgcode {
+                  max-height: calc(100% - 11pt);
+                }
+                .print-preview-hiprint-root .hiprint-printElement-content:has(> svg.hibarcode_imgcode) > .hibarcode_displayValue,
                 .print-preview-hiprint-root .hiprint-printElement-barcode .hibarcode_displayValue {
                   flex: 0 0 auto;
                   line-height: 1.1;
+                  font-size: 8pt;
                   white-space: nowrap;
+                  text-align: center;
                 }
               `}</style>
 

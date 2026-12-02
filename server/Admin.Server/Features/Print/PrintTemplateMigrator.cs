@@ -61,6 +61,18 @@ public static class PrintTemplateMigrator
         return false;
     }
 
+    private static bool IsBarcodeElement(JsonObject el)
+    {
+        var elType = el["printElementType"]?["type"]?.ToString();
+        if (string.Equals(elType, "barcode", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var textType = el["options"]?["textType"]?.ToString();
+        return string.Equals(textType, "barcode", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static async Task PatchSeededBarcodeLabelLayoutAsync(ISqlSugarClient db, CancellationToken ct)
     {
         var templates = await db.Queryable<PrintTemplate>()
@@ -98,7 +110,7 @@ public static class PrintTemplateMigrator
                 }
 
                 var hasLegacyBarcode = elements.OfType<JsonObject>().Any(el =>
-                    string.Equals(el["printElementType"]?["type"]?.ToString(), "barcode", StringComparison.OrdinalIgnoreCase)
+                    IsBarcodeElement(el)
                     && TryGetDouble(el["options"]?["top"], out var bTop) && bTop == 106d
                     && TryGetDouble(el["options"]?["height"], out var bHeight) && bHeight == 28d);
 
@@ -119,8 +131,7 @@ public static class PrintTemplateMigrator
                         continue;
                     }
 
-                    var elType = el["printElementType"]?["type"]?.ToString();
-                    if (string.Equals(elType, "barcode", StringComparison.OrdinalIgnoreCase) && top == 106d && height == 28d)
+                    if (IsBarcodeElement(el) && top == 106d && height == 28d)
                     {
                         opts["top"] = 98;
                         opts["height"] = 36;

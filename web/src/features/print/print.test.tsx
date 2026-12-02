@@ -1268,6 +1268,7 @@ describe('WP4 Label Templates, Required Blocking, Print Requests & Route', () =>
 
   it('includes barcode display-value flex layout rules in print style lock tag (#63)', () => {
     const css = getPrintLockStyleTag();
+    expect(css).toContain('.hiprint-printElement-content:has(> svg.hibarcode_imgcode)');
     expect(css).toContain('.hiprint-printElement-barcode .hiprint-printElement-content');
     expect(css).toContain('svg.hibarcode_imgcode');
     expect(css).toContain('.hibarcode_displayValue');
