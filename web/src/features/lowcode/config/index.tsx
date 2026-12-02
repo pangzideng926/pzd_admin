@@ -1377,6 +1377,7 @@ export default function LowCodeConfigPage() {
                             field={activeHeaderField}
                             scope="header"
                             groups={config.header.groups}
+                            pageConfig={config}
                             isSystemStorage={isSystemStorage}
                             systemField={
                               isSystemStorage
@@ -1792,6 +1793,8 @@ export default function LowCodeConfigPage() {
                                     key={`detail-${selectedDetailIdx}-${selectedDetailFieldIdx}`}
                                     field={activeDetailField}
                                     scope="detail"
+                                    pageConfig={config}
+                                    currentDetailCode={activeDetail.code}
                                     isSystemStorage={isSystemStorage}
                                     systemField={
                                       isSystemStorage

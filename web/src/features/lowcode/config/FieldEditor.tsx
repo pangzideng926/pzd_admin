@@ -9,12 +9,14 @@ import { SimpleSelect } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
+import { cn } from '@/lib/utils';
 import { lowcodeDatasourcesApi } from '../api';
 import {
   CONTROL_DATATYPE_COMPATIBILITY,
   SELECTION_CONTROLS,
   suggestFieldCode,
   toPhysicalColumnName,
+  type DataSourcePickerMode,
   type DataSourceRef,
   type Field,
   type FieldControlType,
@@ -24,8 +26,11 @@ import {
   type FillMap,
   type HeaderGroup,
   type JsonLogic,
+  type PageConfig,
+  type RuleScope,
   type SystemFieldDescriptor,
 } from '@/shared/lowcode';
+import { JsonLogicEditor, type FieldRefOption } from './JsonLogicEditor';
 import {
   FIELD_CONTROL_OPTIONS,
   FIELD_DATATYPE_OPTIONS,
@@ -33,11 +38,20 @@ import {
   FIELD_SLOT_OPTIONS,
   isControlCompatible,
 } from './defaults';
+import {
+  extractTargetPageFields,
+  useDictTypesForConfig,
+  usePublishedPagesForConfig,
+  useRuleRefAndParamOptions,
+  type TargetPageFieldMeta,
+} from './useConfigReferenceData';
 
 export interface FieldEditorProps {
   field: Field;
   scope: 'header' | 'detail';
   groups?: readonly HeaderGroup[];
+  pageConfig?: PageConfig;
+  currentDetailCode?: string;
   isSystemStorage?: boolean;
   systemField?: SystemFieldDescriptor | null;
   onChange: (nextField: Field) => void;
@@ -69,15 +83,170 @@ function KeyValueMapEditor({
   title,
   keyPlaceholder,
   valuePlaceholder,
+  keyOptions,
+  valueOptions,
   value,
   onChange,
 }: {
   title: string;
   keyPlaceholder: string;
   valuePlaceholder: string;
+  keyOptions?: ReadonlyArray<{ label: string; value: string }>;
+  valueOptions?: ReadonlyArray<{ label: string; value: string }>;
   value?: Record<string, string>;
   onChange: (next: Record<string, string> | undefined) => void;
 }) {
+  const [manualInput, setManualInput] = useState(false);
+  const entries = Object.entries(value ?? {});
+  const hasDropdowns =
+    !manualInput &&
+    ((keyOptions?.length ?? 0) > 0 || (valueOptions?.length ?? 0) > 0);
+
+  const updateEntries = (nextPairs: Array<[string, string]>) => {
+    if (nextPairs.length === 0) {
+      onChange(undefined);
+      return;
+    }
+    const nextObj: Record<string, string> = {};
+    for (const [k, v] of nextPairs) {
+      nextObj[k] = v;
+    }
+    onChange(nextObj);
+  };
+
+  return (
+    <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground">{title}</span>
+        <div className="flex items-center gap-2">
+          {(keyOptions?.length ?? 0) > 0 || (valueOptions?.length ?? 0) > 0 ? (
+            <button
+              type="button"
+              className="cursor-pointer text-[11px] text-primary hover:underline"
+              onClick={() => setManualInput((v) => !v)}
+            >
+              {manualInput ? '切换下拉' : '手输'}
+            </button>
+          ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-xs"
+            onClick={() => updateEntries([...entries, ['', '']])}
+          >
+            <Plus className="h-3 w-3" />
+            添加映射
+          </Button>
+        </div>
+      </div>
+      {entries.length === 0 ? (
+        <p className="text-xs text-muted-foreground">暂无映射</p>
+      ) : (
+        <div className="space-y-1.5">
+          {entries.map(([k, v], idx) => {
+            const useKeySelect = hasDropdowns && (keyOptions?.length ?? 0) > 0;
+            const useValSelect = hasDropdowns && (valueOptions?.length ?? 0) > 0;
+            return (
+              <div key={idx} className="flex items-center gap-1.5">
+                {useKeySelect ? (
+                  <SimpleSelect
+                    aria-label={`${title}-键-${idx + 1}`}
+                    value={k}
+                    placeholder={keyPlaceholder}
+                    className="h-7 flex-1 text-xs"
+                    onValueChange={(nextK) => {
+                      const next = [...entries];
+                      next[idx] = [nextK, v];
+                      updateEntries(next);
+                    }}
+                    options={[
+                      ...(k && !keyOptions!.some((o) => o.value === k)
+                        ? [{ label: k, value: k }]
+                        : []),
+                      ...keyOptions!,
+                    ]}
+                  />
+                ) : (
+                  <Input
+                    value={k}
+                    placeholder={keyPlaceholder}
+                    className="h-7 flex-1 text-xs"
+                    onChange={(e) => {
+                      const next = [...entries];
+                      next[idx] = [e.target.value, v];
+                      updateEntries(next);
+                    }}
+                  />
+                )}
+                {useValSelect ? (
+                  <SimpleSelect
+                    aria-label={`${title}-值-${idx + 1}`}
+                    value={v}
+                    placeholder={valuePlaceholder}
+                    className="h-7 flex-1 text-xs"
+                    onValueChange={(nextV) => {
+                      const next = [...entries];
+                      next[idx] = [k, nextV];
+                      updateEntries(next);
+                    }}
+                    options={[
+                      ...(v && !valueOptions!.some((o) => o.value === v)
+                        ? [{ label: v, value: v }]
+                        : []),
+                      ...valueOptions!,
+                    ]}
+                  />
+                ) : (
+                  <Input
+                    value={v}
+                    placeholder={valuePlaceholder}
+                    className="h-7 flex-1 text-xs"
+                    onChange={(e) => {
+                      const next = [...entries];
+                      next[idx] = [k, e.target.value];
+                      updateEntries(next);
+                    }}
+                  />
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="h-7 w-7 shrink-0 text-destructive"
+                  aria-label="删除映射"
+                  onClick={() => {
+                    const next = entries.filter((_, i) => i !== idx);
+                    updateEntries(next);
+                  }}
+                >
+                  <Trash2 className="h-3 w-3" />
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ParamsBindingEditor({
+  title,
+  keyPlaceholder,
+  targetFieldOptions,
+  contextBindOptions,
+  value,
+  onChange,
+}: {
+  title: string;
+  keyPlaceholder: string;
+  targetFieldOptions?: ReadonlyArray<{ label: string; value: string }>;
+  contextBindOptions: ReadonlyArray<{ label: string; value: string }>;
+  value?: Record<string, string>;
+  onChange: (next: Record<string, string> | undefined) => void;
+}) {
+  const [manualKey, setManualKey] = useState(false);
   const entries = Object.entries(value ?? {});
 
   const updateEntries = (nextPairs: Array<[string, string]>) => {
@@ -94,58 +263,109 @@ function KeyValueMapEditor({
 
   return (
     <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-2.5">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-foreground">{title}</span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-6 px-2 text-xs"
-          onClick={() => updateEntries([...entries, ['', '']])}
-        >
-          <Plus className="h-3 w-3" />
-          添加映射
-        </Button>
+        <div className="flex items-center gap-2">
+          {(targetFieldOptions?.length ?? 0) > 0 ? (
+            <button
+              type="button"
+              className="cursor-pointer text-[11px] text-primary hover:underline"
+              onClick={() => setManualKey((v) => !v)}
+            >
+              {manualKey ? '目标字段下拉' : '手输参数名'}
+            </button>
+          ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-xs"
+            onClick={() => updateEntries([...entries, ['', '']])}
+          >
+            <Plus className="h-3 w-3" />
+            添加过滤条件
+          </Button>
+        </div>
       </div>
       {entries.length === 0 ? (
-        <p className="text-xs text-muted-foreground">暂无映射</p>
+        <p className="text-xs text-muted-foreground">
+          暂无过滤参数（可绑定如 warehouse_id → &#123;&#123;warehouse_id&#125;&#125; 或 partner_type → const:supplier）
+        </p>
       ) : (
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           {entries.map(([k, v], idx) => (
-            <div key={idx} className="flex items-center gap-1.5">
+            <div key={idx} className="space-y-1 rounded border border-border/60 bg-background/60 p-1.5">
+              <div className="flex items-center gap-1.5">
+                {!manualKey && (targetFieldOptions?.length ?? 0) > 0 ? (
+                  <SimpleSelect
+                    aria-label={`${title}-目标字段-${idx + 1}`}
+                    value={k}
+                    placeholder={keyPlaceholder}
+                    className="h-7 flex-1 text-xs"
+                    onValueChange={(nextK) => {
+                      const next = [...entries];
+                      next[idx] = [nextK, v];
+                      updateEntries(next);
+                    }}
+                    options={[
+                      ...(k && !targetFieldOptions!.some((o) => o.value === k)
+                        ? [{ label: k, value: k }]
+                        : []),
+                      ...targetFieldOptions!,
+                    ]}
+                  />
+                ) : (
+                  <Input
+                    value={k}
+                    placeholder={keyPlaceholder}
+                    className="h-7 flex-1 text-xs"
+                    onChange={(e) => {
+                      const next = [...entries];
+                      next[idx] = [e.target.value, v];
+                      updateEntries(next);
+                    }}
+                  />
+                )}
+                {contextBindOptions.length > 0 ? (
+                  <SimpleSelect
+                    aria-label={`${title}-来源字段-${idx + 1}`}
+                    value=""
+                    placeholder="选本页字段..."
+                    className="h-7 w-36 shrink-0 text-xs"
+                    onValueChange={(tpl) => {
+                      if (!tpl) return;
+                      const next = [...entries];
+                      next[idx] = [k, tpl];
+                      updateEntries(next);
+                    }}
+                    options={[...contextBindOptions]}
+                  />
+                ) : null}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="h-7 w-7 shrink-0 text-destructive"
+                  aria-label="删除过滤条件"
+                  onClick={() => {
+                    const next = entries.filter((_, i) => i !== idx);
+                    updateEntries(next);
+                  }}
+                >
+                  <Trash2 className="h-3 w-3" />
+                </Button>
+              </div>
               <Input
-                value={k}
-                placeholder={keyPlaceholder}
-                className="h-7 text-xs"
-                onChange={(e) => {
-                  const next = [...entries];
-                  next[idx] = [e.target.value, v];
-                  updateEntries(next);
-                }}
-              />
-              <Input
+                aria-label={`${title}-表达式-${idx + 1}`}
                 value={v}
-                placeholder={valuePlaceholder}
-                className="h-7 text-xs"
+                placeholder="输入 {{字段编码}} 或 const:固定值"
+                className="h-7 font-mono text-xs"
                 onChange={(e) => {
                   const next = [...entries];
                   next[idx] = [k, e.target.value];
                   updateEntries(next);
                 }}
               />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="h-7 w-7 shrink-0 text-destructive"
-                aria-label="删除映射"
-                onClick={() => {
-                  const next = entries.filter((_, i) => i !== idx);
-                  updateEntries(next);
-                }}
-              >
-                <Trash2 className="h-3 w-3" />
-              </Button>
             </div>
           ))}
         </div>
@@ -154,21 +374,141 @@ function KeyValueMapEditor({
   );
 }
 
+function DisplayAndPickerSettings({
+  idPrefix,
+  displayColumns,
+  pickerMode,
+  requireParams,
+  availableColumns,
+  onChange,
+}: {
+  idPrefix: string;
+  displayColumns?: string[];
+  pickerMode?: DataSourcePickerMode;
+  requireParams?: boolean;
+  availableColumns?: readonly TargetPageFieldMeta[];
+  onChange: (patch: {
+    displayColumns?: string[];
+    pickerMode?: DataSourcePickerMode;
+    requireParams?: boolean;
+  }) => void;
+}) {
+  const currentCols = displayColumns ?? [];
+  const selectableCols = (availableColumns ?? []).filter((c) => c.code !== 'id');
+
+  const toggleColumn = (colCode: string) => {
+    const exists = currentCols.includes(colCode);
+    const next = exists
+      ? currentCols.filter((c) => c !== colCode)
+      : [...currentCols, colCode];
+    onChange({ displayColumns: next.length > 0 ? next : undefined });
+  };
+
+  return (
+    <div className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-2.5">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div className="space-y-1">
+          <Label htmlFor={`${idPrefix}-picker-mode`} className="text-xs">
+            选择交互方式 (pickerMode)
+          </Label>
+          <SimpleSelect
+            id={`${idPrefix}-picker-mode`}
+            aria-label="选择交互方式"
+            value={pickerMode ?? 'dropdown'}
+            onValueChange={(val) =>
+              onChange({ pickerMode: val as DataSourcePickerMode })
+            }
+            options={[
+              { label: '下拉搜索 (dropdown)', value: 'dropdown' },
+              { label: '表格弹窗 (modal)', value: 'modal' },
+              { label: '下拉 + 弹窗 (both)', value: 'both' },
+            ]}
+          />
+        </div>
+        <div className="flex items-center justify-between rounded border border-border/70 bg-background/60 px-2.5 py-1.5">
+          <div className="space-y-0.5 pr-2">
+            <span className="block text-xs font-medium">前置参数锁定</span>
+            <span className="block text-[10px] text-muted-foreground">
+              前置条件未填时禁选
+            </span>
+          </div>
+          <Switch
+            aria-label="前置参数未填时锁定"
+            checked={Boolean(requireParams)}
+            onCheckedChange={(checked) => onChange({ requireParams: checked })}
+          />
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor={`${idPrefix}-display-cols`} className="text-xs">
+          弹窗/下拉附加展示列 (displayColumns)
+        </Label>
+        {selectableCols.length > 0 ? (
+          <div className="flex flex-wrap gap-1">
+            {selectableCols.map((col) => {
+              const active = currentCols.includes(col.code);
+              return (
+                <button
+                  key={col.code}
+                  type="button"
+                  onClick={() => toggleColumn(col.code)}
+                  className={cn(
+                    'cursor-pointer rounded border px-1.5 py-0.5 text-[11px] transition-colors',
+                    active
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border bg-background text-foreground hover:bg-muted',
+                  )}
+                >
+                  {col.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        <Input
+          id={`${idPrefix}-display-cols`}
+          aria-label="附加展示列"
+          value={currentCols.join(', ')}
+          placeholder="逗号分隔列名，如 code, spec, unit"
+          className="h-7 font-mono text-xs"
+          onChange={(e) => {
+            const parsed = e.target.value
+              .split(/[,，]/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            onChange({ displayColumns: parsed.length > 0 ? parsed : undefined });
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
 function JsonLogicInput({
   id,
   label,
   value,
+  scope,
+  pageConfig,
+  extraRefOptions,
+  extraParamOptions,
   onChange,
 }: {
   id: string;
   label: string;
   value?: JsonLogic;
+  scope: RuleScope;
+  pageConfig?: PageConfig;
+  extraRefOptions?: readonly FieldRefOption[];
+  extraParamOptions?: readonly FieldRefOption[];
   onChange: (next: JsonLogic | undefined) => void;
 }) {
   const [text, setText] = useState(() =>
     value !== undefined ? JSON.stringify(value, null, 2) : '',
   );
   const [parseError, setParseError] = useState<string | null>(null);
+  const [showVisual, setShowVisual] = useState(false);
 
   const handleBlur = () => {
     const trimmed = text.trim();
@@ -188,18 +528,51 @@ function JsonLogicInput({
 
   return (
     <div className="space-y-1.5">
-      <Label htmlFor={id} className="text-xs">
-        {label}
-      </Label>
-      <Textarea
-        id={id}
-        rows={3}
-        value={text}
-        placeholder='例如：{"==": [{"var": "doc_status"}, 1]}'
-        className="font-mono text-xs"
-        onChange={(e) => setText(e.target.value)}
-        onBlur={handleBlur}
-      />
+      <div className="flex items-center justify-between gap-2">
+        <Label htmlFor={id} className="text-xs">
+          {label}
+        </Label>
+        {pageConfig ? (
+          <button
+            type="button"
+            className="cursor-pointer text-[11px] text-primary hover:underline"
+            onClick={() => setShowVisual((v) => !v)}
+          >
+            {showVisual ? '收起可视化' : '可视化编辑'}
+          </button>
+        ) : null}
+      </div>
+      {showVisual && pageConfig ? (
+        <JsonLogicEditor
+          idPrefix={`${id}-visual`}
+          mode="condition"
+          allowClear
+          value={value}
+          scope={scope}
+          headerFields={pageConfig.header.fields}
+          details={pageConfig.details}
+          statusFields={pageConfig.statusFields}
+          extraRefOptions={extraRefOptions}
+          extraParamOptions={extraParamOptions}
+          onChange={(nextLogic) => {
+            setParseError(null);
+            setText(
+              nextLogic !== undefined ? JSON.stringify(nextLogic, null, 2) : '',
+            );
+            onChange(nextLogic);
+          }}
+        />
+      ) : (
+        <Textarea
+          id={id}
+          rows={3}
+          value={text}
+          placeholder='例如：{"==": [{"var": "doc_status"}, 1]}'
+          className="font-mono text-xs"
+          onChange={(e) => setText(e.target.value)}
+          onBlur={handleBlur}
+        />
+      )}
       {parseError ? (
         <p className="text-xs text-destructive">{parseError}</p>
       ) : null}
@@ -212,12 +585,16 @@ export function FieldEditor({
   field,
   scope,
   groups = [],
+  pageConfig,
+  currentDetailCode,
   isSystemStorage = false,
   systemField = null,
   onChange,
 }: FieldEditorProps) {
   const [dsSearch, setDsSearch] = useState('');
   const [manualSqlInput, setManualSqlInput] = useState(false);
+  const [manualDictInput, setManualDictInput] = useState(false);
+  const [manualPageInput, setManualPageInput] = useState(false);
 
   const isSystemField = Boolean(isSystemStorage && systemField);
   const isExtensionField = Boolean(isSystemStorage && !systemField);
@@ -233,6 +610,91 @@ export function FieldEditor({
     enabled: field.source?.type === 'sql',
     staleTime: 60 * 1000,
   });
+
+  const dictTypesQuery = useDictTypesForConfig(field.source?.type === 'dict');
+  const dictTypes = useMemo(() => dictTypesQuery.data ?? [], [dictTypesQuery.data]);
+
+  const publishedPagesQuery = usePublishedPagesForConfig(
+    field.source?.type === 'page' || Boolean(pageConfig),
+  );
+  const publishedPages = useMemo(
+    () => publishedPagesQuery.data ?? [],
+    [publishedPagesQuery.data],
+  );
+
+  const ruleScope = useMemo<RuleScope>(
+    () =>
+      scope === 'detail' && currentDetailCode
+        ? { detail: currentDetailCode }
+        : 'header',
+    [scope, currentDetailCode],
+  );
+
+  const { refOptions, paramOptions } = useRuleRefAndParamOptions({
+    headerFields: pageConfig?.header?.fields ?? [],
+    details: pageConfig?.details ?? [],
+    scope: ruleScope,
+    enabled: Boolean(pageConfig),
+  });
+
+  const currentPageFieldOptions = useMemo(() => {
+    const out: Array<{ label: string; value: string }> = [];
+    const seen = new Set<string>();
+    const detailFields =
+      scope === 'detail' && currentDetailCode
+        ? (pageConfig?.details.find((d) => d.code === currentDetailCode)
+            ?.fields ?? [])
+        : [];
+    const headerFields = pageConfig?.header?.fields ?? [];
+    for (const f of [...detailFields, ...headerFields]) {
+      if (!f.code || seen.has(f.code) || f.code === field.code) continue;
+      seen.add(f.code);
+      out.push({
+        label: f.label ? `${f.label} (${f.code})` : f.code,
+        value: f.code,
+      });
+    }
+    return out;
+  }, [pageConfig, scope, currentDetailCode, field.code]);
+
+  const contextBindOptions = useMemo(() => {
+    const out: Array<{ label: string; value: string }> = [];
+    const detailFields =
+      scope === 'detail' && currentDetailCode
+        ? (pageConfig?.details.find((d) => d.code === currentDetailCode)
+            ?.fields ?? [])
+        : [];
+    for (const f of detailFields) {
+      if (!f.code || f.code === field.code) continue;
+      out.push({
+        label: `明细 · ${f.label || f.code}`,
+        value: `{{${f.code}}}`,
+      });
+    }
+    for (const f of pageConfig?.header?.fields ?? []) {
+      if (!f.code || f.code === field.code) continue;
+      out.push({
+        label: `单头 · ${f.label || f.code}`,
+        value: `{{${f.code}}}`,
+      });
+    }
+    return out;
+  }, [pageConfig, scope, currentDetailCode, field.code]);
+
+  const currentTargetPageCode =
+    field.source?.type === 'page' ? field.source.pageCode : '';
+  const matchedTargetPage = useMemo(
+    () => publishedPages.find((p) => p.code === currentTargetPageCode),
+    [publishedPages, currentTargetPageCode],
+  );
+  const targetPageFields = useMemo(
+    () => extractTargetPageFields(matchedTargetPage),
+    [matchedTargetPage],
+  );
+  const targetPageFieldOptions = useMemo(
+    () => targetPageFields.map((tf) => ({ label: tf.label, value: tf.code })),
+    [targetPageFields],
+  );
 
   const sqlDatasources = useMemo(
     () => datasourcesQuery.data ?? [],
@@ -716,18 +1178,56 @@ export function FieldEditor({
 
           {field.source?.type === 'dict' ? (
             <div className="space-y-1.5">
-              <Label htmlFor="field-source-dict" className="text-xs">
-                字典编码 (dictCode)
-              </Label>
-              <Input
-                id="field-source-dict"
-                aria-label="字典编码"
-                value={field.source.dictCode}
-                placeholder="例如：po_status"
-                onChange={(e) =>
-                  updateSource({ type: 'dict', dictCode: e.target.value })
-                }
-              />
+              <div className="flex items-center justify-between">
+                <Label htmlFor="field-source-dict" className="text-xs">
+                  字典编码 (dictCode)
+                </Label>
+                {dictTypes.length > 0 ? (
+                  <button
+                    type="button"
+                    className="cursor-pointer text-[11px] text-primary hover:underline"
+                    onClick={() => setManualDictInput((v) => !v)}
+                  >
+                    {manualDictInput ? '切换下拉选择' : '手动输入编码'}
+                  </button>
+                ) : null}
+              </div>
+              {dictTypes.length > 0 && !manualDictInput ? (
+                <SimpleSelect
+                  id="field-source-dict"
+                  aria-label="字典编码"
+                  value={field.source.dictCode}
+                  placeholder="请选择数据字典"
+                  onValueChange={(val) =>
+                    updateSource({ type: 'dict', dictCode: val })
+                  }
+                  options={[
+                    ...(field.source.dictCode &&
+                    !dictTypes.some((d) => d.code === (field.source as { dictCode: string }).dictCode)
+                      ? [
+                          {
+                            label: field.source.dictCode,
+                            value: field.source.dictCode,
+                          },
+                        ]
+                      : []),
+                    ...dictTypes.map((d) => ({
+                      label: `${d.name} (${d.code})`,
+                      value: d.code,
+                    })),
+                  ]}
+                />
+              ) : (
+                <Input
+                  id="field-source-dict"
+                  aria-label="字典编码"
+                  value={field.source.dictCode}
+                  placeholder="例如：po_status"
+                  onChange={(e) =>
+                    updateSource({ type: 'dict', dictCode: e.target.value })
+                  }
+                />
+              )}
             </div>
           ) : null}
 
@@ -810,51 +1310,175 @@ export function FieldEditor({
           {field.source?.type === 'page' ? (
             <div className="space-y-2">
               <div className="space-y-1">
-                <Label htmlFor="field-source-page-code" className="text-xs">
-                  目标页面编码 (pageCode)
-                </Label>
-                <Input
-                  id="field-source-page-code"
-                  value={field.source.pageCode}
-                  placeholder="例如：supplier"
-                  onChange={(e) => {
-                    if (field.source?.type !== 'page') return;
-                    updateSource({ ...field.source, pageCode: e.target.value });
-                  }}
-                />
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="field-source-page-code" className="text-xs">
+                    目标页面编码 (pageCode)
+                  </Label>
+                  {publishedPages.length > 0 ? (
+                    <button
+                      type="button"
+                      className="cursor-pointer text-[11px] text-primary hover:underline"
+                      onClick={() => setManualPageInput((v) => !v)}
+                    >
+                      {manualPageInput ? '切换下拉选择' : '手动输入编码'}
+                    </button>
+                  ) : null}
+                </div>
+                {publishedPages.length > 0 && !manualPageInput ? (
+                  <SimpleSelect
+                    id="field-source-page-code"
+                    aria-label="目标页面编码"
+                    value={field.source.pageCode}
+                    placeholder="请选择已发布的低代码页面"
+                    onValueChange={(val) => {
+                      if (field.source?.type !== 'page') return;
+                      updateSource({
+                        ...field.source,
+                        pageCode: val,
+                        valueField: field.source.valueField || 'id',
+                        labelField: field.source.labelField || 'name',
+                      });
+                    }}
+                    options={[
+                      ...(field.source.pageCode &&
+                      !publishedPages.some((p) => p.code === (field.source as { pageCode: string }).pageCode)
+                        ? [
+                            {
+                              label: field.source.pageCode,
+                              value: field.source.pageCode,
+                            },
+                          ]
+                        : []),
+                      ...publishedPages.map((p) => ({
+                        label: `${p.name} (${p.code})`,
+                        value: p.code,
+                      })),
+                    ]}
+                  />
+                ) : (
+                  <Input
+                    id="field-source-page-code"
+                    value={field.source.pageCode}
+                    placeholder="例如：md_material"
+                    onChange={(e) => {
+                      if (field.source?.type !== 'page') return;
+                      updateSource({ ...field.source, pageCode: e.target.value });
+                    }}
+                  />
+                )}
               </div>
+
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
                   <Label htmlFor="field-source-page-val" className="text-xs">
                     值字段 (valueField)
                   </Label>
-                  <Input
-                    id="field-source-page-val"
-                    value={field.source.valueField}
-                    onChange={(e) => {
-                      if (field.source?.type !== 'page') return;
-                      updateSource({ ...field.source, valueField: e.target.value });
-                    }}
-                  />
+                  {targetPageFieldOptions.length > 0 && !manualPageInput ? (
+                    <SimpleSelect
+                      id="field-source-page-val"
+                      aria-label="值字段"
+                      value={field.source.valueField}
+                      onValueChange={(val) => {
+                        if (field.source?.type !== 'page') return;
+                        updateSource({ ...field.source, valueField: val });
+                      }}
+                      options={[
+                        ...(field.source.valueField &&
+                        !targetPageFieldOptions.some(
+                          (o) => o.value === (field.source as { valueField: string }).valueField,
+                        )
+                          ? [
+                              {
+                                label: field.source.valueField,
+                                value: field.source.valueField,
+                              },
+                            ]
+                          : []),
+                        ...targetPageFieldOptions,
+                      ]}
+                    />
+                  ) : (
+                    <Input
+                      id="field-source-page-val"
+                      value={field.source.valueField}
+                      onChange={(e) => {
+                        if (field.source?.type !== 'page') return;
+                        updateSource({ ...field.source, valueField: e.target.value });
+                      }}
+                    />
+                  )}
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="field-source-page-lbl" className="text-xs">
                     显示字段 (labelField)
                   </Label>
-                  <Input
-                    id="field-source-page-lbl"
-                    value={field.source.labelField}
-                    onChange={(e) => {
-                      if (field.source?.type !== 'page') return;
-                      updateSource({ ...field.source, labelField: e.target.value });
-                    }}
-                  />
+                  {targetPageFieldOptions.length > 0 && !manualPageInput ? (
+                    <SimpleSelect
+                      id="field-source-page-lbl"
+                      aria-label="显示字段"
+                      value={field.source.labelField}
+                      onValueChange={(val) => {
+                        if (field.source?.type !== 'page') return;
+                        updateSource({ ...field.source, labelField: val });
+                      }}
+                      options={[
+                        ...(field.source.labelField &&
+                        !targetPageFieldOptions.some(
+                          (o) => o.value === (field.source as { labelField: string }).labelField,
+                        )
+                          ? [
+                              {
+                                label: field.source.labelField,
+                                value: field.source.labelField,
+                              },
+                            ]
+                          : []),
+                        ...targetPageFieldOptions,
+                      ]}
+                    />
+                  ) : (
+                    <Input
+                      id="field-source-page-lbl"
+                      value={field.source.labelField}
+                      onChange={(e) => {
+                        if (field.source?.type !== 'page') return;
+                        updateSource({ ...field.source, labelField: e.target.value });
+                      }}
+                    />
+                  )}
                 </div>
               </div>
+
+              <DisplayAndPickerSettings
+                idPrefix="field-source-page"
+                displayColumns={field.source.displayColumns}
+                pickerMode={field.source.pickerMode}
+                requireParams={field.source.requireParams}
+                availableColumns={targetPageFields}
+                onChange={(patch) => {
+                  if (field.source?.type !== 'page') return;
+                  updateSource({ ...field.source, ...patch });
+                }}
+              />
+
+              <ParamsBindingEditor
+                title="级联过滤条件 (params)"
+                keyPlaceholder="目标页过滤字段"
+                targetFieldOptions={targetPageFieldOptions}
+                contextBindOptions={contextBindOptions}
+                value={field.source.params}
+                onChange={(params) => {
+                  if (field.source?.type !== 'page') return;
+                  updateSource({ ...field.source, params });
+                }}
+              />
+
               <KeyValueMapEditor
                 title="自动带出映射 (fill)"
                 keyPlaceholder="本表字段编码"
                 valuePlaceholder="来源字段编码"
+                keyOptions={currentPageFieldOptions}
+                valueOptions={targetPageFieldOptions}
                 value={field.source.fill}
                 onChange={(fill: FillMap | undefined) => {
                   if (field.source?.type !== 'page') return;
@@ -1022,10 +1646,22 @@ export function FieldEditor({
                 </div>
               ) : null}
 
+              <DisplayAndPickerSettings
+                idPrefix="field-source-sql"
+                displayColumns={field.source.displayColumns}
+                pickerMode={field.source.pickerMode}
+                requireParams={field.source.requireParams}
+                onChange={(patch) => {
+                  if (field.source?.type !== 'sql') return;
+                  updateSource({ ...field.source, ...patch });
+                }}
+              />
+
               <KeyValueMapEditor
                 title="查询参数绑定 (params)"
                 keyPlaceholder="SQL 参数名"
                 valuePlaceholder="页面字段路径"
+                valueOptions={contextBindOptions}
                 value={field.source.params}
                 onChange={(params) => {
                   if (field.source?.type !== 'sql') return;
@@ -1036,6 +1672,7 @@ export function FieldEditor({
                 title="自动带出映射 (fill)"
                 keyPlaceholder="本表字段编码"
                 valuePlaceholder="SQL 返回列名"
+                keyOptions={currentPageFieldOptions}
                 value={field.source.fill}
                 onChange={(fill) => {
                   if (field.source?.type !== 'sql') return;
@@ -1127,6 +1764,10 @@ export function FieldEditor({
           id="field-form-readonly-when"
           label="只读条件 (readonlyWhen JSON Logic)"
           value={field.form?.readonlyWhen}
+          scope={ruleScope}
+          pageConfig={pageConfig}
+          extraRefOptions={refOptions}
+          extraParamOptions={paramOptions}
           onChange={(readonlyWhen) =>
             onChange({
               ...field,
@@ -1140,6 +1781,10 @@ export function FieldEditor({
           id="field-form-hidden-when"
           label="隐藏条件 (hiddenWhen JSON Logic)"
           value={field.form?.hiddenWhen}
+          scope={ruleScope}
+          pageConfig={pageConfig}
+          extraRefOptions={refOptions}
+          extraParamOptions={paramOptions}
           onChange={(hiddenWhen) =>
             onChange({
               ...field,

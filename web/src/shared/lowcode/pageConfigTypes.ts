@@ -251,6 +251,9 @@ export interface FieldDefaultConfig {
 /** 带出字段映射：键为本页字段编码，值为来源字段编码 */
 export type FillMap = Record<string, string>;
 
+/** 查找数据源交互方式 */
+export type DataSourcePickerMode = 'dropdown' | 'modal' | 'both';
+
 /** 数据源引用配置 */
 export type DataSourceRef =
   | { type: 'dict'; dictCode: string }
@@ -264,7 +267,7 @@ export type DataSourceRef =
       requireParams?: boolean;
       fill?: FillMap;
       displayColumns?: string[];
-      pickerMode?: 'dropdown' | 'modal';
+      pickerMode?: DataSourcePickerMode;
     }
   | { type: 'entity'; entity: 'user' | 'org' | 'post'; fill?: FillMap }
   | {
@@ -274,7 +277,7 @@ export type DataSourceRef =
       requireParams?: boolean;
       fill?: FillMap;
       displayColumns?: string[];
-      pickerMode?: 'dropdown' | 'modal';
+      pickerMode?: DataSourcePickerMode;
     };
 
 /** 字段表单展示配置 */

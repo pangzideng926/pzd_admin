@@ -24,6 +24,8 @@ export interface JsonLogicEditorProps {
   headerFields: readonly Field[];
   details: readonly DetailTable[];
   statusFields?: readonly StatusField[];
+  extraRefOptions?: readonly FieldRefOption[];
+  extraParamOptions?: readonly FieldRefOption[];
   onChange: (next: JsonLogic | undefined) => void;
   allowClear?: boolean;
 }
@@ -31,7 +33,7 @@ export interface JsonLogicEditorProps {
 type ArithmeticOp = '+' | '-' | '*' | '/';
 type CompareOp = '==' | '!=' | '>' | '>=' | '<' | '<=';
 
-interface FieldRefOption {
+export interface FieldRefOption {
   label: string;
   value: string;
 }
@@ -214,6 +216,8 @@ export function JsonLogicEditor({
   headerFields,
   details,
   statusFields = [],
+  extraRefOptions = [],
+  extraParamOptions = [],
   onChange,
   allowClear = false,
 }: JsonLogicEditorProps) {
@@ -225,10 +229,18 @@ export function JsonLogicEditor({
   const [helperTarget, setHelperTarget] = useState<'left' | 'right'>('left');
   const [paramKeyInput, setParamKeyInput] = useState('');
 
-  const fieldOptions = useMemo(
-    () => buildFieldRefOptions(scope, headerFields, details, statusFields),
-    [scope, headerFields, details, statusFields],
-  );
+  const fieldOptions = useMemo(() => {
+    const base = buildFieldRefOptions(scope, headerFields, details, statusFields);
+    const seen = new Set(base.map((o) => o.value));
+    const merged = [...base];
+    for (const opt of [...extraRefOptions, ...extraParamOptions]) {
+      if (!seen.has(opt.value)) {
+        seen.add(opt.value);
+        merged.push(opt);
+      }
+    }
+    return merged;
+  }, [scope, headerFields, details, statusFields, extraRefOptions, extraParamOptions]);
 
   const isDetailScope = Boolean(
     scope && typeof scope === 'object' && typeof scope.detail === 'string',
@@ -1115,7 +1127,44 @@ export function JsonLogicEditor({
           </Button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        {extraRefOptions.length > 0 ? (
+          <div className="flex items-center gap-1.5">
+            <SimpleSelect
+              aria-label="选择引用字段 ref.*"
+              value=""
+              placeholder="选择关联引用字段 ref.* 插入..."
+              onValueChange={(val) => {
+                if (val) {
+                  handleInsertVariable(val);
+                }
+              }}
+              className="h-7 flex-1 text-[11px]"
+              options={extraRefOptions.map((o) => ({
+                label: o.label,
+                value: o.value,
+              }))}
+            />
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {extraParamOptions.length > 0 ? (
+            <SimpleSelect
+              aria-label="选择系统参数 param.*"
+              value=""
+              placeholder="选择参数 param.*..."
+              onValueChange={(val) => {
+                if (val) {
+                  handleInsertVariable(val);
+                }
+              }}
+              className="h-7 min-w-44 flex-1 text-[11px]"
+              options={extraParamOptions.map((o) => ({
+                label: o.label,
+                value: o.value,
+              }))}
+            />
+          ) : null}
           <Input
             aria-label="参数键变量输入"
             value={paramKeyInput}

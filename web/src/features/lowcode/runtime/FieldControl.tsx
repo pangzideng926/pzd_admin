@@ -1,6 +1,15 @@
 import { useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronDown, Download, Loader2, Paperclip, Search, Trash2, Upload } from 'lucide-react';
+import {
+  ChevronDown,
+  Download,
+  Loader2,
+  Paperclip,
+  Search,
+  TableProperties,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -29,7 +38,12 @@ import {
   type RuntimeOptionItem,
   type RuntimeOptionsRequest,
 } from '../api';
-import { resolveDataSourceParams } from './runtimeUtils';
+import { LookupModalDialog } from './LookupModalDialog';
+import {
+  formatDisplayColumnSummary,
+  isSnowflakeLikeId,
+  resolveDataSourceParams,
+} from './runtimeUtils';
 
 export interface FieldControlProps {
   field: Field;
@@ -167,6 +181,7 @@ function LookupControl({
   onKeyDown,
 }: FieldControlProps) {
   const [open, setOpen] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
   const [search, setSearch] = useState('');
   const optionsQuery = useSourceOptions(
     field.source,
@@ -185,104 +200,176 @@ function LookupControl({
   const selectedItem = useResolvedSelectedOption(field.source, strValue, items);
   const isDisabled = Boolean(readOnly || optionsQuery.isBlockedByParams);
 
+  const pickerMode =
+    field.source && (field.source.type === 'page' || field.source.type === 'sql')
+      ? (field.source.pickerMode ?? 'dropdown')
+      : 'dropdown';
+  const showModalButton =
+    Boolean(field.source) &&
+    (pickerMode === 'modal' || pickerMode === 'both');
+
+  const selectOptionItem = (opt: RuntimeOptionItem) => {
+    const nextVal =
+      field.dataType === 'int' && /^\d+$/.test(String(opt.value))
+        ? Number(opt.value)
+        : opt.value;
+    onChange(nextVal, opt);
+  };
+
+  const comboboxTrigger = (
+    <button
+      id={id}
+      type="button"
+      role="combobox"
+      aria-expanded={pickerMode === 'modal' ? modalOpen : open}
+      aria-label={ariaLabel ?? field.label}
+      disabled={isDisabled}
+      onKeyDown={onKeyDown}
+      onClick={
+        pickerMode === 'modal'
+          ? () => {
+              if (!isDisabled) setModalOpen(true);
+            }
+          : undefined
+      }
+      className={cn(
+        'flex w-full min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left text-sm shadow-xs transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring/25 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
+        compact ? 'h-8 text-xs' : 'h-9',
+      )}
+    >
+      <span className={cn('truncate', !strValue && 'text-muted-foreground')}>
+        {selectedItem
+          ? selectedItem.label
+          : (strValue && !isSnowflakeLikeId(strValue) ? strValue : '') ||
+            (optionsQuery.isBlockedByParams
+              ? '请先选择前置条件'
+              : `请选择${field.label}`)}
+      </span>
+      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+    </button>
+  );
+
   return (
-    <Popover open={isDisabled ? false : open} onOpenChange={(next) => !isDisabled && setOpen(next)}>
-      <PopoverTrigger asChild>
-        <button
-          id={id}
-          type="button"
-          role="combobox"
-          aria-expanded={open}
-          aria-label={ariaLabel ?? field.label}
-          disabled={isDisabled}
-          onKeyDown={onKeyDown}
-          className={cn(
-            'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left text-sm shadow-xs transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring/25 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
-            compact ? 'h-8 text-xs' : 'h-9',
-          )}
+    <div className="flex w-full min-w-0 items-center gap-1">
+      {pickerMode === 'modal' ? (
+        comboboxTrigger
+      ) : (
+        <Popover
+          open={isDisabled ? false : open}
+          onOpenChange={(next) => !isDisabled && setOpen(next)}
         >
-          <span className={cn('truncate', !strValue && 'text-muted-foreground')}>
-            {selectedItem
-              ? selectedItem.label
-              : strValue ||
-                (optionsQuery.isBlockedByParams
-                  ? '请先选择前置条件'
-                  : `请选择${field.label}`)}
-          </span>
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-72 p-2">
-        <div className="space-y-2">
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              aria-label={`搜索${field.label}`}
-              placeholder="输入关键字搜索..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="h-7 pl-7 text-xs"
-            />
-          </div>
-          <div className="max-h-52 space-y-0.5 overflow-y-auto">
-            {optionsQuery.isLoading ? (
-              <div className="py-4 text-center text-xs text-muted-foreground">
-                正在查询...
+          <PopoverTrigger asChild>{comboboxTrigger}</PopoverTrigger>
+          <PopoverContent align="start" className="w-80 p-2">
+            <div className="space-y-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  aria-label={`搜索${field.label}`}
+                  placeholder="输入关键字搜索..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="h-7 pl-7 text-xs"
+                />
               </div>
-            ) : items.length === 0 ? (
-              <div className="py-4 text-center text-xs text-muted-foreground">
-                暂无匹配选项
+              <div className="max-h-56 space-y-0.5 overflow-y-auto">
+                {optionsQuery.isLoading ? (
+                  <div className="py-4 text-center text-xs text-muted-foreground">
+                    正在查询...
+                  </div>
+                ) : items.length === 0 ? (
+                  <div className="py-4 text-center text-xs text-muted-foreground">
+                    暂无匹配选项
+                  </div>
+                ) : (
+                  items.map((opt) => {
+                    const selected = String(opt.value) === strValue;
+                    const extraSummary = formatDisplayColumnSummary(
+                      opt,
+                      field.source,
+                    );
+                    const showShortVal =
+                      !extraSummary && !isSnowflakeLikeId(opt.value);
+                    return (
+                      <button
+                        key={String(opt.value)}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        onClick={() => {
+                          selectOptionItem(opt);
+                          setOpen(false);
+                        }}
+                        className={cn(
+                          'flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors',
+                          selected
+                            ? 'bg-primary/10 font-medium text-primary'
+                            : 'hover:bg-muted',
+                        )}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate">{opt.label}</div>
+                          {extraSummary ? (
+                            <div className="truncate text-[10px] font-normal text-muted-foreground">
+                              {extraSummary}
+                            </div>
+                          ) : null}
+                        </div>
+                        {showShortVal ? (
+                          <span className="ml-2 shrink-0 font-mono text-[10px] text-muted-foreground">
+                            {opt.value}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })
+                )}
               </div>
-            ) : (
-              items.map((opt) => {
-                const selected = String(opt.value) === strValue;
-                return (
-                  <button
-                    key={String(opt.value)}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    onClick={() => {
-                      const nextVal =
-                        field.dataType === 'int' && /^\d+$/.test(String(opt.value))
-                          ? Number(opt.value)
-                          : opt.value;
-                      onChange(nextVal, opt);
-                      setOpen(false);
-                    }}
-                    className={cn(
-                      'flex w-full cursor-pointer items-center justify-between rounded px-2 py-1.5 text-left text-xs transition-colors',
-                      selected
-                        ? 'bg-primary/10 font-medium text-primary'
-                        : 'hover:bg-muted',
-                    )}
-                  >
-                    <span className="truncate">{opt.label}</span>
-                    <span className="ml-2 font-mono text-[10px] text-muted-foreground">
-                      {opt.value}
-                    </span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-          {strValue ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-6 w-full text-xs"
-              onClick={() => {
-                onChange(null, undefined);
-                setOpen(false);
-              }}
-            >
-              清空选择
-            </Button>
-          ) : null}
-        </div>
-      </PopoverContent>
-    </Popover>
+              {strValue ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 w-full text-xs"
+                  onClick={() => {
+                    onChange(null, undefined);
+                    setOpen(false);
+                  }}
+                >
+                  清空选择
+                </Button>
+              ) : null}
+            </div>
+          </PopoverContent>
+        </Popover>
+      )}
+
+      {showModalButton ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="icon-sm"
+          disabled={isDisabled}
+          aria-label={`打开${field.label}选择弹窗`}
+          title="表格多列选择"
+          className={cn('shrink-0', compact ? 'h-8 w-8' : 'h-9 w-9')}
+          onClick={() => setModalOpen(true)}
+        >
+          <TableProperties className="h-3.5 w-3.5" />
+        </Button>
+      ) : null}
+
+      {field.source && showModalButton ? (
+        <LookupModalDialog
+          open={modalOpen}
+          onOpenChange={setModalOpen}
+          title={`选择${field.label}`}
+          source={field.source}
+          params={optionsQuery.resolvedParams}
+          selectedValues={strValue ? [strValue] : []}
+          onSelectSingle={(opt) => selectOptionItem(opt)}
+        />
+      ) : null}
+    </div>
   );
 }
 

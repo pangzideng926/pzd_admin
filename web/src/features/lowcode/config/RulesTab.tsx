@@ -32,6 +32,7 @@ import {
 import { JsonLogicEditor } from './JsonLogicEditor';
 import { SortableList } from './SortableList';
 import { makeUniqueCode } from './defaults';
+import { useRuleRefAndParamOptions } from './useConfigReferenceData';
 
 export interface RulesTabProps {
   config: PageConfig;
@@ -78,6 +79,11 @@ export function RulesTab({ config, systemSource, onChange }: RulesTabProps) {
   const isSystemStorage = config.basic.storage === 'system';
 
   const detectedCycles = useMemo(() => detectRuleCycles(rules), [rules]);
+  const { refOptions, paramOptions } = useRuleRefAndParamOptions({
+    headerFields: config.header.fields,
+    details: config.details,
+    scope: activeRule?.scope,
+  });
 
   const systemFieldCodeSet = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -713,6 +719,8 @@ export function RulesTab({ config, systemSource, onChange }: RulesTabProps) {
                 headerFields={config.header.fields}
                 details={config.details}
                 statusFields={config.statusFields}
+                extraRefOptions={refOptions}
+                extraParamOptions={paramOptions}
                 onChange={(logic) =>
                   handleUpdateRule(selectedRuleIdx, {
                     ...activeRule,

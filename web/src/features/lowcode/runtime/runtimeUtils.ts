@@ -2538,3 +2538,63 @@ export function isConvertResponse(
     String(rec.targetId).trim().length > 0
   );
 }
+
+const DEFAULT_LOOKUP_SUMMARY_KEYS = [
+  'code',
+  'material_code',
+  'sku',
+  'spec',
+  'model',
+  'uom_name',
+  'unit',
+  'category_name',
+  'barcode',
+  'contact',
+  'phone',
+  'remark',
+];
+
+/** 判断是否为长雪花主键 ID，避免把 17+ 位纯数字 ID 裸露给业务用户 */
+export function isSnowflakeLikeId(value: unknown): boolean {
+  const s = String(value ?? '').trim();
+  return /^\d{16,22}$/.test(s);
+}
+
+/** 格式化弹窗/下拉选项的附加展示列摘要，用于主标签下方辅助辨识 */
+export function formatDisplayColumnSummary(
+  opt: RuntimeOptionItem,
+  source: DataSourceRef | undefined,
+): string {
+  const raw = opt.raw;
+  if (!raw || typeof raw !== 'object') {
+    return '';
+  }
+  const configured =
+    source && (source.type === 'page' || source.type === 'sql')
+      ? (source.displayColumns ?? [])
+      : [];
+  const labelField =
+    source && source.type === 'page' ? source.labelField : undefined;
+
+  const keys =
+    configured.length > 0
+      ? configured.filter((k) => k !== labelField && k !== 'id')
+      : DEFAULT_LOOKUP_SUMMARY_KEYS.filter(
+          (k) =>
+            k !== labelField &&
+            raw[k] !== undefined &&
+            raw[k] !== null &&
+            raw[k] !== '',
+        ).slice(0, 3);
+
+  const parts: string[] = [];
+  for (const key of keys) {
+    const val = raw[key];
+    if (val === undefined || val === null || val === '') continue;
+    if (isSnowflakeLikeId(val)) continue;
+    const text = String(val).trim();
+    if (!text || text === opt.label) continue;
+    parts.push(text);
+  }
+  return parts.join(' · ');
+}

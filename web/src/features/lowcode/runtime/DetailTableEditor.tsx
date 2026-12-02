@@ -1,4 +1,5 @@
-import { RotateCcw } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ListPlus, RotateCcw } from 'lucide-react';
 import {
   EditableGrid,
   type EditableGridColumn,
@@ -20,6 +21,7 @@ import {
 } from '@/shared/lowcode';
 import type { RuntimeOptionItem, RuntimeRecord } from '../api';
 import { FieldControl } from './FieldControl';
+import { LookupModalDialog } from './LookupModalDialog';
 import {
   applySourceFill,
   buildDefaultFieldValue,
@@ -27,7 +29,9 @@ import {
   computeDetailSummary,
   evaluateActionGate,
   getDetailFieldPermission,
+  isBlankDetailRow,
   isDetailFieldWritebackProtected,
+  resolveDataSourceParams,
 } from './runtimeUtils';
 
 export interface DetailTableEditorProps {
@@ -78,6 +82,79 @@ export function DetailTableEditor({
 }: DetailTableEditorProps) {
   const isRecordTable = detail.kind === 'record';
   const effectiveReadOnly = readOnly || isRecordTable;
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+
+  const primaryLookupField = useMemo(() => {
+    const isEditableField = (f: DetailTable['fields'][number]) => {
+      const perm = getDetailFieldPermission(
+        detail.code,
+        f.code,
+        fieldPermissions,
+      );
+      return perm !== 'Hidden' && perm !== 'ReadOnly' && !f.form?.readonly;
+    };
+    return (
+      detail.fields.find(
+        (f) =>
+          f.control === 'lookup' &&
+          f.source?.type === 'page' &&
+          isEditableField(f),
+      ) ??
+      detail.fields.find(
+        (f) =>
+          f.control === 'lookup' &&
+          f.source?.type === 'sql' &&
+          isEditableField(f),
+      )
+    );
+  }, [detail.fields, detail.code, fieldPermissions]);
+
+  const batchModalParamMeta = useMemo(
+    () =>
+      resolveDataSourceParams(
+        primaryLookupField?.source,
+        headerValues,
+        headerValues,
+      ),
+    [primaryLookupField, headerValues],
+  );
+  const canBatchSelect = Boolean(
+    !effectiveReadOnly &&
+      detail.allowAdd !== false &&
+      primaryLookupField?.source,
+  );
+  const batchBlockedByParams = Boolean(
+    primaryLookupField?.source &&
+      (primaryLookupField.source.type === 'page' ||
+        primaryLookupField.source.type === 'sql') &&
+      primaryLookupField.source.requireParams &&
+      batchModalParamMeta.missingRequiredParams.length > 0,
+  );
+
+  const handleConfirmBatchSelect = (selectedOptions: RuntimeOptionItem[]) => {
+    if (!primaryLookupField?.source || selectedOptions.length === 0) {
+      return;
+    }
+    const baseNonBlankRows = rows.filter((r) => !isBlankDetailRow(r, detail));
+    const appendedRows: RuntimeRecord[] = selectedOptions.map((opt) => {
+      const nextRow: RuntimeRecord = {};
+      for (const f of detail.fields) {
+        const defVal = buildDefaultFieldValue(f);
+        if (defVal !== undefined) {
+          nextRow[f.code] = defVal;
+        }
+      }
+      const typedVal =
+        primaryLookupField.dataType === 'int' &&
+        /^\d+$/.test(String(opt.value))
+          ? Number(opt.value)
+          : opt.value;
+      nextRow[primaryLookupField.code] = typedVal;
+      onOptionRawSelected?.(primaryLookupField.code, typedVal, opt.raw);
+      return applySourceFill(nextRow, primaryLookupField.source!, opt);
+    });
+    onChange([...baseNonBlankRows, ...appendedRows]);
+  };
 
   const headerEvalData = buildEvalData(
     headerValues ?? {},
@@ -249,23 +326,38 @@ export function DetailTableEditor({
     rows.some((r) => r.id !== undefined && r.id !== null && String(r.id) !== '');
 
   return (
-    <EditableGrid<RuntimeRecord>
-      gridId={detail.code}
-      columns={columns}
-      rows={rows}
-      kind={detail.kind ?? 'edit'}
-      readOnly={effectiveReadOnly}
-      allowAdd={detail.allowAdd}
-      allowDelete={detail.allowDelete}
-      minRows={detail.minRows}
-      addLabel={`添加${detail.title}`}
-      deleteLabel="删除选中"
-      selectAllLabel={`全选${detail.title}`}
-      selectRowLabel={(rowIdx) => `选择${detail.title}第 ${rowIdx + 1} 行`}
-      cellErrors={cellErrors}
-      onClearCellError={onClearCellError}
-      onAddRow={handleAddRow}
-      onDeleteRows={handleDeleteRows}
+    <>
+      <EditableGrid<RuntimeRecord>
+        gridId={detail.code}
+        columns={columns}
+        rows={rows}
+        kind={detail.kind ?? 'edit'}
+        readOnly={effectiveReadOnly}
+        allowAdd={detail.allowAdd}
+        allowDelete={detail.allowDelete}
+        minRows={detail.minRows}
+        addLabel={`添加${detail.title}`}
+        deleteLabel="删除选中"
+        selectAllLabel={`全选${detail.title}`}
+        selectRowLabel={(rowIdx) => `选择${detail.title}第 ${rowIdx + 1} 行`}
+        cellErrors={cellErrors}
+        onClearCellError={onClearCellError}
+        onAddRow={handleAddRow}
+        onDeleteRows={handleDeleteRows}
+        toolbarExtra={
+          canBatchSelect && primaryLookupField ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={batchBlockedByParams}
+              onClick={() => setBatchModalOpen(true)}
+            >
+              <ListPlus className="h-3.5 w-3.5" />
+              批量选择{primaryLookupField.label}
+            </Button>
+          ) : null
+        }
       renderRowActions={
         showRevokeColumn && revokeLineAction && onRevokeLine && pageCode && canPerm
           ? (row, rowIdx) => {
@@ -318,6 +410,19 @@ export function DetailTableEditor({
           ? '暂无执行记录，请通过业务操作追加。'
           : `暂无明细行，${detail.allowAdd && !effectiveReadOnly ? '点击上方“添加”新增明细。' : '无数据。'}`
       }
-    />
+      />
+
+      {canBatchSelect && primaryLookupField?.source ? (
+        <LookupModalDialog
+          open={batchModalOpen}
+          onOpenChange={setBatchModalOpen}
+          title={`批量选择${primaryLookupField.label}`}
+          source={primaryLookupField.source}
+          params={batchModalParamMeta.params}
+          multiSelect
+          onConfirmMulti={handleConfirmBatchSelect}
+        />
+      ) : null}
+    </>
   );
 }

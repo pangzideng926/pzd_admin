@@ -53,6 +53,7 @@ export interface EditableGridProps<TRow extends Record<string, unknown>> {
   onClearCellError?: (rowIndex: number, fieldCode: string) => void;
   onAddRow?: () => void;
   onDeleteRows?: (indices: number[]) => void;
+  toolbarExtra?: ReactNode;
   renderRowActions?: (row: TRow, rowIndex: number) => ReactNode;
   rowActionsHeader?: string;
   summaryLabel?: string;
@@ -79,6 +80,7 @@ export function EditableGrid<TRow extends Record<string, unknown>>({
   onClearCellError,
   onAddRow,
   onDeleteRows,
+  toolbarExtra,
   renderRowActions,
   rowActionsHeader = '操作',
   summaryLabel = '汇总',
@@ -215,6 +217,7 @@ export function EditableGrid<TRow extends Record<string, unknown>>({
                 {addLabel}
               </Button>
             ) : null}
+            {toolbarExtra}
             {canDelete ? (
               <Button
                 type="button"
