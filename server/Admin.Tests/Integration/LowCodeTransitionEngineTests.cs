@@ -1358,4 +1358,72 @@ public sealed class LowCodeTransitionEngineTests
             activeLinks.Sum(l => l.Qty).Should().Be(80m);
         }
     }
+
+    [Fact]
+    public async Task Trace_MultiLineTransition_ShouldAccumulateNodeQtyAcrossLines()
+    {
+        using var app = new SeededTransitionApp();
+        var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        await PublishPageAsync(client, token, BuildDocPage("ml_src", "多行来源单", "source",
+            lineFields: [("qty", "数量", "plan")]));
+        await PublishPageAsync(client, token, BuildDocPage("ml_dst", "多行目标单", "quality",
+            lineFields: [("qty", "数量", "plan")]));
+
+        await CreateTransitionAsync(client, token, new TransitionRuleConfig
+        {
+            Code = "ml_rule",
+            Name = "多行全量下推",
+            Sources = [new TransitionEndpointRef { Page = "ml_src", Detail = "lines" }],
+            Target = new TransitionTargetRef { Page = "ml_dst", Detail = "lines", Slot = "plan" },
+            Remaining = new TransitionRemainingFormula { Plus = ["plan"], Minus = [] },
+            Trigger = new TransitionTriggerSpec { Mode = "convert" },
+            RequireSourceStatus = "audited",
+            OverLimit = new TransitionOverLimitSpec { Mode = "forbid" },
+            FieldMap = new TransitionFieldMap
+            {
+                Head = new Dictionary<string, JsonElement> { ["supplier_code"] = JsonDocument.Parse("\"supplier_code\"").RootElement },
+                Line = new Dictionary<string, JsonElement> { ["sku"] = JsonDocument.Parse("\"sku\"").RootElement }
+            }
+        });
+
+        var (srcId, srcLines, _) = await CreateAndAuditDocAsync(client, token, "ml_src", new
+        {
+            supplier_code = "SUP-ML",
+            lines = new[]
+            {
+                new { sku = "MAT-1", qty = 3m },
+                new { sku = "MAT-2", qty = 5m }
+            }
+        });
+        srcLines.Should().HaveCount(2);
+
+        var convertRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/ml_src/{srcId}/convert", token, new
+        {
+            transitionRule = "ml_rule",
+            selectedLines = new[]
+            {
+                new { sourceId = srcId, sourceLineId = srcLines[0], qty = 3m },
+                new { sourceId = srcId, sourceLineId = srcLines[1], qty = 5m }
+            }
+        }));
+        convertRes.StatusCode.Should().Be(HttpStatusCode.OK, await convertRes.Content.ReadAsStringAsync());
+        var dstId = long.Parse((await convertRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("targetId").GetString()!, CultureInfo.InvariantCulture);
+
+        var downTrace = (await (await client.SendAsync(Authorized(
+            HttpMethod.Get, $"/api/v1/lc/ml_src/{srcId}/trace?direction=down&depth=2", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var dstNode = downTrace.GetProperty("nodes").EnumerateArray()
+            .First(n => n.GetProperty("pageCode").GetString() == "ml_dst");
+        dstNode.GetProperty("qty").GetDecimal().Should().Be(8m);
+
+        var upTrace = (await (await client.SendAsync(Authorized(
+            HttpMethod.Get, $"/api/v1/lc/ml_dst/{dstId}/trace?direction=up&depth=2", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var srcNode = upTrace.GetProperty("nodes").EnumerateArray()
+            .First(n => n.GetProperty("pageCode").GetString() == "ml_src");
+        srcNode.GetProperty("qty").GetDecimal().Should().Be(8m);
+    }
 }

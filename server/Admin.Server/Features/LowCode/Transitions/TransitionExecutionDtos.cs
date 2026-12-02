@@ -118,8 +118,8 @@ public sealed class TraceNodeDto
     public int DocStatus { get; init; }
     public int Progress { get; init; }
     public bool NoSource { get; init; }
-    public bool IsSuperseded { get; init; }
-    public decimal Qty { get; init; }
+    public bool IsSuperseded { get; set; }
+    public decimal Qty { get; set; }
     public int Depth { get; init; }
     public string Direction { get; init; } = "root";
 }

@@ -720,6 +720,7 @@ public sealed class TransitionExecutionService(
         var queue = new Queue<(string Page, long Id, int Depth)>();
         queue.Enqueue((startPage, startId, 0));
 
+        var startKey = $"{startPage}:{startId}";
         while (queue.Count > 0)
         {
             var (curPage, curId, curDepth) = queue.Dequeue();
@@ -741,7 +742,8 @@ public sealed class TransitionExecutionService(
             foreach (var link in links)
             {
                 var edgeKey = $"{link.FromPage}:{link.FromId}:{link.FromLineId ?? 0}->{link.ToPage}:{link.ToId}:{link.ToLineId ?? 0}:{link.RuleCode}:{link.IsSuperseded}";
-                if (edgeSet.Add(edgeKey))
+                var addedEdge = edgeSet.Add(edgeKey);
+                if (addedEdge)
                 {
                     edges.Add(new TraceEdgeDto
                     {
@@ -763,7 +765,7 @@ public sealed class TransitionExecutionService(
                 var nextId = goUp ? link.FromId : link.ToId;
                 var nextKey = $"{nextPage}:{nextId}";
 
-                if (!nodesByKey.ContainsKey(nextKey))
+                if (!nodesByKey.TryGetValue(nextKey, out var existingNode))
                 {
                     var node = await LoadTraceNodeAsync(
                         nextPage, nextId, tenantId, curDepth + 1, goUp ? "up" : "down",
@@ -771,10 +773,14 @@ public sealed class TransitionExecutionService(
                     if (node is not null)
                     {
                         nodesByKey[nextKey] = node;
+                        queue.Enqueue((nextPage, nextId, curDepth + 1));
                     }
                 }
-
-                queue.Enqueue((nextPage, nextId, curDepth + 1));
+                else if (addedEdge && !string.Equals(nextKey, startKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    existingNode.Qty += link.Qty;
+                    existingNode.IsSuperseded = existingNode.IsSuperseded && link.IsSuperseded;
+                }
             }
         }
     }
