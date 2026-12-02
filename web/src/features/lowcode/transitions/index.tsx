@@ -4,12 +4,14 @@ import {
   ArrowRight,
   GitBranch,
   History,
+  List,
   Pencil,
   Plus,
   Power,
   RotateCcw,
   Search,
   Trash2,
+  Workflow,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Auth, useAuth } from '@/components/Auth';
@@ -31,6 +33,10 @@ import {
 } from '@/shared/lowcode';
 import { lowcodePagesApi } from '../api';
 import { PushLogsTab } from './PushLogsTab';
+import {
+  TransitionGraphView,
+  type TransitionConnectionDraft,
+} from './TransitionGraphView';
 import { TransitionRuleDrawer } from './TransitionRuleDrawer';
 import { lowcodeTransitionsApi } from './api';
 import { createDefaultTransitionRuleConfig, parseRuleConfig } from './utils';
@@ -53,6 +59,7 @@ export default function LowCodeTransitionsPage() {
   const { hasPermission } = useAuth();
 
   const [activeTab, setActiveTab] = useState<'rules' | 'pushLogs'>('rules');
+  const [viewMode, setViewMode] = useState<'list' | 'graph'>('list');
   const [keywordInput, setKeywordInput] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
   const [targetFilter, setTargetFilter] = useState('');
@@ -66,9 +73,14 @@ export default function LowCodeTransitionsPage() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<TransitionRuleDto | null>(null);
+  const [initialConnection, setInitialConnection] =
+    useState<TransitionConnectionDraft | null>(null);
   const [deletingRule, setDeletingRule] = useState<TransitionRuleDto | null>(null);
 
   const canSelect = hasPermission('lowcode:transition:select');
+  const canManageGraph =
+    hasPermission('lowcode:transition:create') ||
+    hasPermission('lowcode:transition:update');
 
   const publishedPagesQuery = useQuery({
     queryKey: ['lowcode-pages', 'published-all'],
@@ -94,6 +106,16 @@ export default function LowCodeTransitionsPage() {
         ...appliedFilters,
       }),
     enabled: canSelect,
+  });
+
+  const graphRulesQuery = useQuery({
+    queryKey: ['lowcode-transitions', 'graph-all'],
+    queryFn: () =>
+      lowcodeTransitionsApi.list({
+        page: 1,
+        pageSize: 200,
+      }),
+    enabled: canSelect && viewMode === 'graph',
   });
 
   const toggleMutation = useMutation({
@@ -276,6 +298,7 @@ export default function LowCodeTransitionsPage() {
                 aria-label={`编辑 ${row.original.name}`}
                 onClick={() => {
                   setEditingRule(row.original);
+                  setInitialConnection(null);
                   setDrawerOpen(true);
                 }}
               >
@@ -328,6 +351,7 @@ export default function LowCodeTransitionsPage() {
                 size="sm"
                 onClick={() => {
                   setEditingRule(null);
+                  setInitialConnection(null);
                   setDrawerOpen(true);
                 }}
               >
@@ -343,82 +367,130 @@ export default function LowCodeTransitionsPage() {
         value={activeTab}
         onValueChange={(val) => setActiveTab(val as 'rules' | 'pushLogs')}
       >
-        <TabsList>
-          <TabsTrigger value="rules" className="gap-1.5">
-            <GitBranch className="h-3.5 w-3.5" />
-            流转规则
-          </TabsTrigger>
-          <TabsTrigger value="pushLogs" className="gap-1.5">
-            <History className="h-3.5 w-3.5" />
-            推单执行记录
-          </TabsTrigger>
-        </TabsList>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <TabsList>
+            <TabsTrigger value="rules" className="gap-1.5">
+              <GitBranch className="h-3.5 w-3.5" />
+              流转规则
+            </TabsTrigger>
+            <TabsTrigger value="pushLogs" className="gap-1.5">
+              <History className="h-3.5 w-3.5" />
+              推单执行记录
+            </TabsTrigger>
+          </TabsList>
+
+          {activeTab === 'rules' ? (
+            <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-1">
+              <Button
+                type="button"
+                size="sm"
+                variant={viewMode === 'list' ? 'default' : 'ghost'}
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setViewMode('list')}
+              >
+                <List className="h-3.5 w-3.5" />
+                列表视图
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={viewMode === 'graph' ? 'default' : 'ghost'}
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setViewMode('graph')}
+              >
+                <Workflow className="h-3.5 w-3.5" />
+                流程图视图
+              </Button>
+            </div>
+          ) : null}
+        </div>
 
         <TabsContent value="rules" className="space-y-4">
-          <form
-            onSubmit={handleSearch}
-            className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3.5"
-          >
-            <Input
-              aria-label="搜索流转规则"
-              className="h-9 w-52 text-xs"
-              placeholder="规则编码或名称关键字"
-              value={keywordInput}
-              onChange={(e) => setKeywordInput(e.target.value)}
+          {viewMode === 'graph' ? (
+            <TransitionGraphView
+              rules={graphRulesQuery.data?.items ?? rulesQuery.data?.items ?? []}
+              pages={publishedPagesQuery.data ?? []}
+              loading={graphRulesQuery.isLoading}
+              canManage={canManageGraph}
+              onEditRule={(rule) => {
+                setEditingRule(rule);
+                setInitialConnection(null);
+                setDrawerOpen(true);
+              }}
+              onCreateConnection={(conn) => {
+                setEditingRule(null);
+                setInitialConnection(conn);
+                setDrawerOpen(true);
+              }}
             />
-            <SimpleSelect
-              aria-label="按来源页筛选"
-              className="h-9 w-44 text-xs"
-              allowClear
-              clearLabel="全部来源页"
-              value={sourceFilter}
-              options={pageOptions}
-              onValueChange={setSourceFilter}
-            />
-            <SimpleSelect
-              aria-label="按目标页筛选"
-              className="h-9 w-44 text-xs"
-              allowClear
-              clearLabel="全部目标页"
-              value={targetFilter}
-              options={pageOptions}
-              onValueChange={setTargetFilter}
-            />
-            <SimpleSelect
-              aria-label="按启用状态筛选"
-              className="h-9 w-32 text-xs"
-              allowClear
-              clearLabel="全部状态"
-              value={enabledFilter}
-              options={[
-                { label: '已启用', value: 'true' },
-                { label: '已停用', value: 'false' },
-              ]}
-              onValueChange={setEnabledFilter}
-            />
-            <Button type="submit" size="sm" variant="secondary">
-              <Search className="h-3.5 w-3.5" />
-              查询
-            </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={handleReset}>
-              <RotateCcw className="h-3.5 w-3.5" />
-              重置
-            </Button>
-          </form>
+          ) : (
+            <>
+              <form
+                onSubmit={handleSearch}
+                className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3.5"
+              >
+                <Input
+                  aria-label="搜索流转规则"
+                  className="h-9 w-52 text-xs"
+                  placeholder="规则编码或名称关键字"
+                  value={keywordInput}
+                  onChange={(e) => setKeywordInput(e.target.value)}
+                />
+                <SimpleSelect
+                  aria-label="按来源页筛选"
+                  className="h-9 w-44 text-xs"
+                  allowClear
+                  clearLabel="全部来源页"
+                  value={sourceFilter}
+                  options={pageOptions}
+                  onValueChange={setSourceFilter}
+                />
+                <SimpleSelect
+                  aria-label="按目标页筛选"
+                  className="h-9 w-44 text-xs"
+                  allowClear
+                  clearLabel="全部目标页"
+                  value={targetFilter}
+                  options={pageOptions}
+                  onValueChange={setTargetFilter}
+                />
+                <SimpleSelect
+                  aria-label="按启用状态筛选"
+                  className="h-9 w-32 text-xs"
+                  allowClear
+                  clearLabel="全部状态"
+                  value={enabledFilter}
+                  options={[
+                    { label: '已启用', value: 'true' },
+                    { label: '已停用', value: 'false' },
+                  ]}
+                  onValueChange={setEnabledFilter}
+                />
+                <Button type="submit" size="sm" variant="secondary">
+                  <Search className="h-3.5 w-3.5" />
+                  查询
+                </Button>
+                <Button type="button" size="sm" variant="ghost" onClick={handleReset}>
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  重置
+                </Button>
+              </form>
 
-          <DataTable
-            data={rulesQuery.data?.items ?? []}
-            columns={columns}
-            loading={rulesQuery.isLoading}
-            page={page}
-            pageSize={pageSize}
-            total={rulesQuery.data?.total ?? 0}
-            onPageChange={(nextPage, nextSize) => {
-              setPage(nextPage);
-              setPageSize(nextSize);
-            }}
-            emptyText="暂无单据流转规则，点击右上角“新建流转规则”开始配置"
-          />
+              <DataTable
+                data={rulesQuery.data?.items ?? []}
+                columns={columns}
+                loading={rulesQuery.isLoading}
+                page={page}
+                pageSize={pageSize}
+                total={rulesQuery.data?.total ?? 0}
+                onPageChange={(nextPage, nextSize) => {
+                  setPage(nextPage);
+                  setPageSize(nextSize);
+                }}
+                emptyText="暂无单据流转规则，点击右上角“新建流转规则”开始配置"
+              />
+            </>
+          )}
         </TabsContent>
 
         <TabsContent value="pushLogs">
@@ -429,7 +501,13 @@ export default function LowCodeTransitionsPage() {
       <TransitionRuleDrawer
         open={drawerOpen}
         editingRule={editingRule}
-        onOpenChange={setDrawerOpen}
+        initialConnection={initialConnection}
+        onOpenChange={(nextOpen) => {
+          setDrawerOpen(nextOpen);
+          if (!nextOpen) {
+            setInitialConnection(null);
+          }
+        }}
         onSaved={() => {
           void queryClient.invalidateQueries({ queryKey: ['lowcode-transitions'] });
         }}

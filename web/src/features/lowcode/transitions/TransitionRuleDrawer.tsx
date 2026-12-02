@@ -58,6 +58,7 @@ import {
 import { lowcodePagesApi } from '../api';
 import { JsonLogicEditor } from '../config/JsonLogicEditor';
 import { lowcodeTransitionsApi } from './api';
+import type { TransitionConnectionDraft } from './TransitionGraphView';
 import {
   createDefaultTransitionRuleConfig,
   extractPageConfig,
@@ -72,6 +73,7 @@ import {
 export interface TransitionRuleDrawerProps {
   open: boolean;
   editingRule: TransitionRuleDto | null;
+  initialConnection?: TransitionConnectionDraft | null;
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
 }
@@ -448,9 +450,37 @@ function FieldMapEditor({
   );
 }
 
-function buildInitialConfig(editingRule: TransitionRuleDto | null): TransitionRuleConfig {
+function buildInitialConfig(
+  editingRule: TransitionRuleDto | null,
+  initialConnection?: TransitionConnectionDraft | null,
+): TransitionRuleConfig {
   if (!editingRule) {
-    return createDefaultTransitionRuleConfig();
+    const base = createDefaultTransitionRuleConfig();
+    if (!initialConnection) {
+      return base;
+    }
+    const rawCode = `${initialConnection.sourcePage}_to_${initialConnection.targetPage}`
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '_')
+      .slice(0, 48);
+    const srcName = initialConnection.sourceName || initialConnection.sourcePage;
+    const tgtName = initialConnection.targetName || initialConnection.targetPage;
+    return {
+      ...base,
+      code: rawCode,
+      name: `${srcName} → ${tgtName}`,
+      sources: [
+        {
+          page: initialConnection.sourcePage,
+          detail: initialConnection.sourceDetail || 'items',
+        },
+      ],
+      target: {
+        page: initialConnection.targetPage,
+        detail: initialConnection.targetDetail || 'items',
+        slot: 'plan',
+      },
+    };
   }
   const parsed = parseRuleConfig(editingRule) ?? createDefaultTransitionRuleConfig();
   return {
@@ -482,9 +512,16 @@ function buildInitialConfig(editingRule: TransitionRuleDto | null): TransitionRu
 export function TransitionRuleDrawer({
   open,
   editingRule,
+  initialConnection = null,
   onOpenChange,
   onSaved,
 }: TransitionRuleDrawerProps) {
+  const formKey = editingRule
+    ? `edit-${editingRule.id}`
+    : initialConnection
+      ? `conn-${initialConnection.sourcePage}-${initialConnection.targetPage}`
+      : 'new-rule';
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="w-full sm:max-w-4xl overflow-y-auto">
@@ -502,8 +539,9 @@ export function TransitionRuleDrawer({
 
         {open ? (
           <TransitionRuleDrawerForm
-            key={editingRule?.id ?? 'new-rule'}
+            key={formKey}
             editingRule={editingRule}
+            initialConnection={initialConnection}
             onOpenChange={onOpenChange}
             onSaved={onSaved}
           />
@@ -515,20 +553,21 @@ export function TransitionRuleDrawer({
 
 function TransitionRuleDrawerForm({
   editingRule,
+  initialConnection,
   onOpenChange,
   onSaved,
 }: Omit<TransitionRuleDrawerProps, 'open'>) {
   const isEditing = Boolean(editingRule);
   const [sectionTab, setSectionTab] = useState('basic');
   const [config, setConfig] = useState<TransitionRuleConfig>(() =>
-    buildInitialConfig(editingRule),
+    buildInitialConfig(editingRule, initialConnection),
   );
   const [sort, setSort] = useState(() => editingRule?.sort ?? 0);
   const [description, setDescription] = useState(
     () => editingRule?.description ?? '',
   );
   const [codeManuallyEdited, setCodeManuallyEdited] = useState(() =>
-    Boolean(editingRule),
+    Boolean(editingRule || initialConnection),
   );
   const [submitError, setSubmitError] = useState<{
     title: string;

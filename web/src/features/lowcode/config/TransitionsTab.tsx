@@ -8,8 +8,14 @@ import {
   Link2,
   Loader2,
   Repeat,
+  Workflow,
 } from 'lucide-react';
 import { useInRouterContext, useNavigate } from 'react-router-dom';
+import {
+  FlowGraphCanvas,
+  type FlowGraphEdge,
+  type FlowGraphNode,
+} from '@/components/common/FlowGraphCanvas';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -75,7 +81,10 @@ export function TransitionsTab({ config, onNavigateTab }: TransitionsTabProps) {
     retry: false,
   });
 
-  const transitionRules = rulesQuery.data ?? [];
+  const transitionRules = useMemo(
+    () => rulesQuery.data ?? [],
+    [rulesQuery.data],
+  );
 
   const transitionActions = useMemo(
     () =>
@@ -89,6 +98,71 @@ export function TransitionsTab({ config, onNavigateTab }: TransitionsTabProps) {
     () => config.rules.filter((rule) => rule.type === 'requireLinked'),
     [config.rules],
   );
+
+  const previewGraph = useMemo(() => {
+    const nodesMap = new Map<string, FlowGraphNode>();
+    const edges: FlowGraphEdge[] = [];
+    if (!rawCode) {
+      return { nodes: [] as FlowGraphNode[], edges: [] as FlowGraphEdge[] };
+    }
+    const selfLabel = config.basic.name?.trim() || rawCode;
+    nodesMap.set(rawCode, {
+      id: rawCode,
+      label: selfLabel,
+      subtitle: rawCode,
+      badge: '当前页',
+      badgeVariant: 'info',
+      highlight: true,
+    });
+
+    const ensureNode = (code: string, roleBadge: string) => {
+      if (!code || nodesMap.has(code)) return;
+      nodesMap.set(code, {
+        id: code,
+        label: code,
+        subtitle: roleBadge,
+      });
+    };
+
+    for (const rule of transitionRules) {
+      const parsed = parseRuleConfig(rule);
+      const mode = parsed?.trigger?.mode ?? 'manualPull';
+      const sources = parsed?.sources?.length
+        ? parsed.sources.map((s) => s.page)
+        : [rule.sourcePage];
+      const dst = parsed?.target?.page || rule.targetPage;
+      for (const src of sources) {
+        if (!src || !dst) continue;
+        ensureNode(src, src === rawCode ? '来源' : '上游单据');
+        ensureNode(dst, dst === rawCode ? '目标' : '下游单据');
+        const modeLabel = TRANSITION_TRIGGER_MODE_LABELS[mode] ?? mode;
+        edges.push({
+          id: `rule-${rule.id}-${src}-${dst}`,
+          source: src,
+          target: dst,
+          label: rule.name ? `${rule.name} · ${modeLabel}` : rule.code,
+          dashed: mode === 'schedule' || !rule.enabled,
+          disabled: !rule.enabled,
+        });
+      }
+    }
+
+    for (const act of transitionActions) {
+      const tgt = act.targetPage?.trim();
+      if (!tgt) continue;
+      ensureNode(tgt, '操作目标');
+      edges.push({
+        id: `act-${act.code}-${tgt}`,
+        source: rawCode,
+        target: tgt,
+        label: act.label || act.code,
+        subLabel: act.handler === 'convert' ? '下推转换' : '打开新增',
+        color: '#4f46e5',
+      });
+    }
+
+    return { nodes: Array.from(nodesMap.values()), edges };
+  }, [rawCode, config.basic.name, transitionRules, transitionActions]);
 
   return (
     <div className="space-y-4">
@@ -134,6 +208,30 @@ export function TransitionsTab({ config, onNavigateTab }: TransitionsTabProps) {
           </Button>
         </div>
       </div>
+
+      {/* 局部只读流转拓扑预览 */}
+      {rawCode && previewGraph.edges.length > 0 ? (
+        <div className="space-y-2 rounded-xl border border-border bg-card p-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Workflow className="h-4 w-4 text-primary" />
+              <h3 className="text-sm font-semibold text-foreground">
+                关联流转拓扑图
+              </h3>
+            </div>
+            <span className="text-[11px] text-muted-foreground">
+              展示与 {currentCode} 直接相连的上下游单据与推单路径
+            </span>
+          </div>
+          <FlowGraphCanvas
+            compact
+            interactive={false}
+            height={240}
+            nodes={previewGraph.nodes}
+            edges={previewGraph.edges}
+          />
+        </div>
+      ) : null}
 
       {/* 关联流转规则卡片（来自 /api/v1/lc/transitions/by-page/{code}） */}
       <div className="space-y-2.5 rounded-xl border border-border bg-card p-4">

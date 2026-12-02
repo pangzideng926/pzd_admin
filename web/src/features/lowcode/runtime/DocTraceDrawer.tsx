@@ -7,10 +7,17 @@ import {
   ArrowUpDown,
   ExternalLink,
   GitBranch,
+  List,
   Loader2,
   RefreshCw,
+  Workflow,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import {
+  FlowGraphCanvas,
+  type FlowGraphEdge,
+  type FlowGraphNode,
+} from '@/components/common/FlowGraphCanvas';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -76,6 +83,7 @@ export function DocTraceDrawer({
   const navigate = useNavigate();
   const [direction, setDirection] = useState<TraceDirection>('both');
   const [depth, setDepth] = useState<number>(3);
+  const [viewMode, setViewMode] = useState<'list' | 'graph'>('list');
 
   const traceQuery = useQuery({
     queryKey: ['lowcode-runtime', 'trace', pageCode, recordId, direction, depth],
@@ -110,6 +118,72 @@ export function DocTraceDrawer({
       }
     }
     return Array.from(grouped.values());
+  }, [data]);
+
+  const traceGraph = useMemo(() => {
+    if (!data) {
+      return {
+        nodes: [] as Array<FlowGraphNode<TraceNodeDto>>,
+        edges: [] as FlowGraphEdge[],
+      };
+    }
+    const keyOf = (page: string, id: string | number) => `${page}:${String(id)}`;
+    const nodeMap = new Map<string, FlowGraphNode<TraceNodeDto>>();
+    const allNodes: TraceNodeDto[] = [data.root, ...(data.nodes ?? [])];
+    for (const node of allNodes) {
+      const k = keyOf(node.pageCode, node.recordId);
+      if (nodeMap.has(k)) continue;
+      const isRoot =
+        k === keyOf(data.root.pageCode, data.root.recordId) ||
+        node.direction === 'root';
+      const dirBadge = getDirectionBadge(node.direction, node.depth);
+      const statusMeta = getDocStatusMeta(node.docStatus);
+      nodeMap.set(k, {
+        id: k,
+        label: node.docNo || `#${node.recordId}`,
+        subtitle: `${node.pageName || node.pageCode} · ${statusMeta.label}`,
+        badge: isRoot ? '当前单据' : dirBadge.label,
+        badgeVariant: isRoot ? 'info' : dirBadge.variant,
+        highlight: isRoot,
+        dimmed: node.isSuperseded,
+        meta: node,
+      });
+    }
+
+    const edges: FlowGraphEdge[] = [];
+    for (const [idx, e] of (data.edges ?? []).entries()) {
+      const srcKey = keyOf(e.fromPage, e.fromId);
+      const dstKey = keyOf(e.toPage, e.toId);
+      if (!nodeMap.has(srcKey)) {
+        nodeMap.set(srcKey, {
+          id: srcKey,
+          label: `#${e.fromId}`,
+          subtitle: e.fromPage,
+        });
+      }
+      if (!nodeMap.has(dstKey)) {
+        nodeMap.set(dstKey, {
+          id: dstKey,
+          label: `#${e.toId}`,
+          subtitle: e.toPage,
+        });
+      }
+      edges.push({
+        id: `trace-edge-${idx}-${srcKey}-${dstKey}`,
+        source: srcKey,
+        target: dstKey,
+        label: e.ruleCode || e.action || '关联',
+        subLabel: e.qty > 0 ? `×${e.qty}` : undefined,
+        color: e.isSuperseded || !e.isActive ? '#9ca3af' : '#4f46e5',
+        dashed: e.isSuperseded || !e.isActive,
+        disabled: e.isSuperseded || !e.isActive,
+      });
+    }
+
+    return {
+      nodes: Array.from(nodeMap.values()),
+      edges,
+    };
   }, [data]);
 
   const handleClickNode = (node: TraceNodeDto) => {
@@ -200,6 +274,28 @@ export function DocTraceDrawer({
                 className={`h-3.5 w-3.5 ${traceQuery.isFetching ? 'animate-spin' : ''}`}
               />
             </Button>
+            <div className="flex items-center rounded-md border border-border bg-background p-0.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={viewMode === 'list' ? 'default' : 'ghost'}
+                className="h-7 px-2 text-xs"
+                onClick={() => setViewMode('list')}
+              >
+                <List className="h-3.5 w-3.5" />
+                列表
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={viewMode === 'graph' ? 'default' : 'ghost'}
+                className="h-7 px-2 text-xs"
+                onClick={() => setViewMode('graph')}
+              >
+                <Workflow className="h-3.5 w-3.5" />
+                拓扑图
+              </Button>
+            </div>
           </div>
         </div>
 
@@ -256,8 +352,20 @@ export function DocTraceDrawer({
                 </div>
               </div>
 
-              {/* 按页面分组展示关联单据 */}
-              {pageGroups.length === 0 ? (
+              {/* 拓扑图或按页面分组列表 */}
+              {viewMode === 'graph' ? (
+                <FlowGraphCanvas<TraceNodeDto>
+                  height={420}
+                  nodes={traceGraph.nodes}
+                  edges={traceGraph.edges}
+                  emptyText="当前单据暂无关联上下游节点"
+                  onNodeClick={(node) => {
+                    if (node.meta) {
+                      handleClickNode(node.meta);
+                    }
+                  }}
+                />
+              ) : pageGroups.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-border py-8 text-center text-xs text-muted-foreground">
                   当前单据暂无关联上下游单据
                 </div>
