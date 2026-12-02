@@ -126,6 +126,40 @@ public static class PageLookupEnhancementMigrator
             changed |= EnhanceFieldGroup(detail.Fields ?? [], headerCodeSet, isDetailTable: true);
         }
 
+        if (string.Equals(pageCode, "pur_order", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(pageCode, "sal_order", StringComparison.OrdinalIgnoreCase))
+        {
+            changed |= EnsureOrderAmountMetadata(config);
+        }
+
+        return changed;
+    }
+
+    private static bool EnsureOrderAmountMetadata(PageConfig config)
+    {
+        var changed = false;
+        var linesDetail = config.Details?
+            .FirstOrDefault(d => string.Equals(d.Code, "lines", StringComparison.OrdinalIgnoreCase));
+        if (linesDetail is not null)
+        {
+            var amountField = linesDetail.Fields?
+                .FirstOrDefault(f => string.Equals(f.Code, "amount", StringComparison.OrdinalIgnoreCase));
+            if (amountField is not null)
+            {
+                if (amountField.Form is null || amountField.Form.Readonly != true)
+                {
+                    amountField.Form ??= new FieldFormConfig();
+                    amountField.Form.Readonly = true;
+                    changed = true;
+                }
+                if (amountField.List is not null && string.IsNullOrWhiteSpace(amountField.List.Summary))
+                {
+                    amountField.List.Summary = "sum";
+                    changed = true;
+                }
+            }
+        }
+
         return changed;
     }
 
@@ -164,6 +198,14 @@ public static class PageLookupEnhancementMigrator
 
         rootNode["header"] = JsonSerializer.SerializeToNode(cfg.Header, JsonOptions);
         rootNode["details"] = JsonSerializer.SerializeToNode(cfg.Details, JsonOptions);
+        if (cfg.Rules is not null)
+        {
+            rootNode["rules"] = JsonSerializer.SerializeToNode(cfg.Rules, JsonOptions);
+        }
+        if (cfg.Actions.Count > 0)
+        {
+            rootNode["actions"] = JsonSerializer.SerializeToNode(cfg.Actions, JsonOptions);
+        }
         migratedJson = rootNode.ToJsonString(JsonOptions);
         return true;
     }

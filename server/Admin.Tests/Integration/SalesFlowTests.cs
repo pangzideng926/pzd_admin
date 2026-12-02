@@ -1212,6 +1212,37 @@ public sealed class SalesFlowTests
             && n.GetProperty("qty").GetDecimal() == 1m);
     }
 
+    [Fact]
+    public async Task SalesOrder_AutoComputeLineAmountAndHeaderTotalAmount_ShouldWork()
+    {
+        using var app = new SalesAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedTestMasterDataAsync(app, initialStockQty: 20m);
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        var (_, orderData) = await CreateDocAsync(client, token, SalesDocTypes.Order, new
+        {
+            partner_id = fx.CustomerId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.MaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 3m,
+                    unit_price = 40m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture)
+                }
+            }
+        });
+
+        orderData.GetProperty("lines")[0].GetProperty("amount").GetDecimal().Should().Be(120m);
+        orderData.GetProperty("total_amount").GetDecimal().Should().Be(120m);
+    }
+
     private static async Task<string> CreateReturnAuditUserAsync(
         SalesAppFactory app,
         long tenantId,

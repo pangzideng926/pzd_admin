@@ -168,6 +168,7 @@ public sealed class DocumentCommandService(
             }
 
             NormalizeAggregateChildren(doc);
+            RecalculateDerivedAmounts(def, doc);
             doc.RecalculateProgress(def.SupportsProgress);
 
             await EvaluateGatesAsync(def, doc, DocGateStage.Save, DocAction.Save, paramSnapshot, tenantId, userId, warnings, ct: ct);
@@ -2087,6 +2088,69 @@ public sealed class DocumentCommandService(
             currentUser.OrgId ?? 0,
             currentUser.UserId ?? 0
         );
+
+    private static void RecalculateDerivedAmounts(DocTypeDefinition def, DocumentAggregate doc)
+    {
+        var unitPriceSpec = def.ExtraLineFields?.FirstOrDefault(f =>
+            string.Equals(f.Code, "unit_price", StringComparison.OrdinalIgnoreCase));
+        var lineAmountSpec = def.ExtraLineFields?.FirstOrDefault(f =>
+            string.Equals(f.Code, "amount", StringComparison.OrdinalIgnoreCase));
+
+        if (unitPriceSpec is not null && lineAmountSpec is not null)
+        {
+            var amountScale = Math.Clamp(lineAmountSpec.Scale ?? 4, 0, 8);
+            foreach (var line in doc.Lines)
+            {
+                var unitPrice = ReadExtraDecimal(line.ExtraFields, "unit_price") ?? 0m;
+                var amount = Math.Round(line.Qty * unitPrice, amountScale, MidpointRounding.AwayFromZero);
+                line.ExtraFields["amount"] = amount;
+            }
+        }
+
+        var headerTotalSpec = def.ExtraHeaderFields?.FirstOrDefault(f =>
+            string.Equals(f.Code, "total_amount", StringComparison.OrdinalIgnoreCase));
+        if (headerTotalSpec is not null && lineAmountSpec is not null)
+        {
+            var totalScale = Math.Clamp(headerTotalSpec.Scale ?? 4, 0, 8);
+            decimal total = 0m;
+            foreach (var line in doc.Lines)
+            {
+                total += ReadExtraDecimal(line.ExtraFields, "amount") ?? 0m;
+            }
+            doc.ExtraFields["total_amount"] = Math.Round(total, totalScale, MidpointRounding.AwayFromZero);
+        }
+    }
+
+    private static decimal? ReadExtraDecimal(IReadOnlyDictionary<string, object?> extraFields, string key)
+    {
+        foreach (var (k, raw) in extraFields)
+        {
+            if (!string.Equals(k, key, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            return raw switch
+            {
+                null => null,
+                decimal d => d,
+                int i => i,
+                long l => l,
+                double db => (decimal)db,
+                float f => (decimal)f,
+                JsonElement { ValueKind: JsonValueKind.Number } el when el.TryGetDecimal(out var dec) => dec,
+                JsonElement { ValueKind: JsonValueKind.String } el when decimal.TryParse(
+                    el.GetString(),
+                    NumberStyles.Any,
+                    CultureInfo.InvariantCulture,
+                    out var dec) => dec,
+                string s when decimal.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var dec) => dec,
+                _ => null
+            };
+        }
+
+        return null;
+    }
 
     private void FlushLogs(List<LogEntryBase> logs)
     {

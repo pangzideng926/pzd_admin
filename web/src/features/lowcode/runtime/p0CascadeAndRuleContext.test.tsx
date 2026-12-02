@@ -7,6 +7,7 @@ import { useAuthStore } from '@/app/stores/authStore';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import type { PageConfig } from '@/shared/lowcode';
 import type { RuntimeMetaDto } from '../api';
+import { applyComputeRulesSafe } from './runtimeUtils';
 import LowCodeRuntimePage from './index';
 
 const mocks = vi.hoisted(() => ({
@@ -602,5 +603,66 @@ describe('P0-B 运行时数据回显、page 级联过滤清空与 ref/param 实�
       expect(within(dialog).getByLabelText('供应商等级')).toHaveValue('');
       expect(within(dialog).queryByLabelText('VIP 备忘')).not.toBeInTheDocument();
     });
+  });
+
+  it('系统绑定订单表单修改数量与单价后自动计算明细金额与订单总额 (#55)', () => {
+    const orderConfig: PageConfig = {
+      basic: {
+        code: 'pur_order',
+        name: '采购订单',
+        category: 'source',
+        storage: 'system',
+        systemSource: 'pur_order',
+        layout: 'masterDetail',
+        audit: 'confirmAudit',
+        openMode: 'drawer',
+      },
+      header: {
+        columns: 2,
+        fields: [
+          {
+            code: 'total_amount',
+            label: '订单总额',
+            dataType: 'decimal',
+            precision: 18,
+            scale: 4,
+            control: 'decimal',
+            form: { readonly: true },
+          },
+        ],
+      },
+      details: [
+        {
+          code: 'lines',
+          title: '单据明细',
+          kind: 'edit',
+          minRows: 1,
+          allowAdd: true,
+          allowDelete: true,
+          blankRow: true,
+          fields: [
+            { code: 'qty', label: '数量', dataType: 'decimal', precision: 18, scale: 6, control: 'decimal' },
+            { code: 'unit_price', label: '单价', dataType: 'decimal', precision: 18, scale: 6, control: 'decimal' },
+            { code: 'amount', label: '金额', dataType: 'decimal', precision: 18, scale: 4, control: 'decimal' },
+          ],
+        },
+      ],
+      actions: [],
+    };
+
+    const result = applyComputeRulesSafe(
+      orderConfig,
+      { total_amount: 0 },
+      {
+        lines: [
+          { qty: 4, unit_price: 50, amount: 0 },
+          { qty: 2.5, unit_price: 20, amount: 0 },
+        ],
+      },
+    );
+
+    expect(result.details.lines[0].amount).toBe(200);
+    expect(result.details.lines[1].amount).toBe(50);
+    expect(result.header.total_amount).toBe(250);
   });
 });

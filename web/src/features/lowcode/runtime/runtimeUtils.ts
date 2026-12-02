@@ -1885,6 +1885,78 @@ export function formatSummaryValue(
   return scale > 0 ? num.toFixed(scale) : String(Math.round(num * 100) / 100);
 }
 
+/** 系统绑定单据元数据驱动计算（金额 = 数量 × 单价、订单总额 = 合计行金额） */
+export function applySystemDerivedAmounts(
+  config: PageConfig,
+  header: Record<string, unknown>,
+  details: Record<string, RuntimeRecord[]>,
+): { header: Record<string, unknown>; details: Record<string, RuntimeRecord[]> } {
+  if (config.basic?.storage !== 'system') {
+    return { header, details };
+  }
+
+  const linesDetail = config.details?.find((d) => d.code === 'lines');
+  if (!linesDetail) {
+    return { header, details };
+  }
+
+  const qtyField = linesDetail.fields.find((f) => f.code === 'qty');
+  const priceField = linesDetail.fields.find((f) => f.code === 'unit_price');
+  const amountField = linesDetail.fields.find((f) => f.code === 'amount');
+  const totalField = config.header?.fields.find((f) => f.code === 'total_amount');
+
+  const rawRows = details.lines;
+  if (!Array.isArray(rawRows)) {
+    return { header, details };
+  }
+
+  let nextDetails = details;
+  let totalAmount = 0;
+
+  if (qtyField && priceField && amountField) {
+    const amountScale = Math.min(8, Math.max(0, amountField.scale ?? 4));
+    const factor = 10 ** amountScale;
+    let rowsChanged = false;
+    const nextRows = rawRows.map((row) => {
+      const qty = Number(row.qty ?? 0);
+      const price = Number(row.unit_price ?? 0);
+      const safeQty = Number.isFinite(qty) ? qty : 0;
+      const safePrice = Number.isFinite(price) ? price : 0;
+      const computed = Math.round(safeQty * safePrice * factor) / factor;
+      totalAmount += computed;
+      if (Number(row.amount ?? 0) !== computed || row.amount === undefined || row.amount === null) {
+        rowsChanged = true;
+        return { ...row, amount: computed };
+      }
+      return row;
+    });
+    if (rowsChanged) {
+      nextDetails = { ...details, lines: nextRows };
+    }
+  } else if (amountField) {
+    for (const row of rawRows) {
+      const amt = Number(row.amount ?? 0);
+      if (Number.isFinite(amt)) {
+        totalAmount += amt;
+      }
+    }
+  } else {
+    return { header, details };
+  }
+
+  let nextHeader = header;
+  if (totalField) {
+    const totalScale = Math.min(8, Math.max(0, totalField.scale ?? 4));
+    const factor = 10 ** totalScale;
+    const roundedTotal = Math.round(totalAmount * factor) / factor;
+    if (Number(header.total_amount ?? 0) !== roundedTotal || header.total_amount === undefined || header.total_amount === null) {
+      nextHeader = { ...header, total_amount: roundedTotal };
+    }
+  }
+
+  return { header: nextHeader, details: nextDetails };
+}
+
 /** 安全执行页面计算规则（捕获循环依赖等异常避免崩溃，支持注入 ref/param/user 上下文） */
 export function applyComputeRulesSafe(
   config: PageConfig,
@@ -1894,12 +1966,13 @@ export function applyComputeRulesSafe(
 ): { header: Record<string, unknown>; details: Record<string, RuntimeRecord[]> } {
   try {
     const res = applyComputeRules(config, header, details, context);
-    return {
-      header: res.header,
-      details: res.details as Record<string, RuntimeRecord[]>,
-    };
+    return applySystemDerivedAmounts(
+      config,
+      res.header,
+      res.details as Record<string, RuntimeRecord[]>,
+    );
   } catch {
-    return { header, details };
+    return applySystemDerivedAmounts(config, header, details);
   }
 }
 

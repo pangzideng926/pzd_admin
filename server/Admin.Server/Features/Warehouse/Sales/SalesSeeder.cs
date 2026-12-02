@@ -830,7 +830,7 @@ public static class SalesSeeder
             extraLineFields:
             [
                 DecimalField("unit_price", "单价", 18, 6),
-                DecimalField("amount", "金额", 18, 4),
+                DecimalField("amount", "金额", 18, 4, readOnly: true, summary: "sum"),
                 DateTimeField("delivery_date", "行交期")
             ]);
 
@@ -900,7 +900,8 @@ public static class SalesSeeder
         string category,
         List<FieldConfig> headerFields,
         List<FieldConfig> lineFields,
-        bool includeExecuteActions)
+        bool includeExecuteActions,
+        List<PageRuleConfig>? rules = null)
     {
         var actions = new PageActionCollection
         {
@@ -973,6 +974,7 @@ public static class SalesSeeder
                 }
             ],
             Actions = actions,
+            Rules = rules,
             Menu = new PageMenuConfig
             {
                 ParentId = parentMenuId.ToString(CultureInfo.InvariantCulture),

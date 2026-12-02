@@ -1185,6 +1185,53 @@ public sealed class PurchaseReceivingIntegrationTests
         (await MaterialOnHandAsync(fx.StrictMaterialId)).Should().Be(10m);
     }
 
+    [Fact]
+    public async Task PurchaseOrder_AutoComputeLineAmountAndHeaderTotalAmount_ShouldWork()
+    {
+        using var app = new PurchaseAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedTestMasterDataAsync(app);
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        var (orderId, orderData) = await CreateDocAsync(client, token, PurchaseDocTypes.Order, new
+        {
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            order_date = DateTime.UtcNow.ToString("O"),
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.ExemptMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 4m,
+                    unit_price = 50m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture)
+                },
+                new
+                {
+                    material_id = fx.ExemptMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 2.5m,
+                    unit_price = 20m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture)
+                }
+            }
+        });
+
+        orderData.GetProperty("lines")[0].GetProperty("amount").GetDecimal().Should().Be(200m);
+        orderData.GetProperty("lines")[1].GetProperty("amount").GetDecimal().Should().Be(50m);
+        orderData.GetProperty("total_amount").GetDecimal().Should().Be(250m);
+
+        var detailRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Order}/{orderId}", token));
+        detailRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var detail = (await detailRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        detail.GetProperty("total_amount").GetDecimal().Should().Be(250m);
+    }
+
     private static async Task<string> CreateUserWithReturnAuditWithoutNoSourceAsync(PurchaseAppFactory app, long tenantId, long orgId)
     {
         await using var scope = app.Factory.Services.CreateAsyncScope();
