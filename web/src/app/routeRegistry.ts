@@ -32,6 +32,7 @@ export const ROUTE_COMPONENTS: Record<string, LazyPageComponent> = {
   'inventory/fifo-violations': lazy(() => import('@/features/inventory/fifo-violations')),
   'inventory/checks': lazy(() => import('@/features/inventory/checks')),
   'inventory/trace': lazy(() => import('@/features/inventory/trace')),
+  'quality/nonconforming': lazy(() => import('@/features/quality/nonconforming')),
 };
 
 export interface KnownStaticRoute {
@@ -68,6 +69,7 @@ export const KNOWN_STATIC_ROUTES: ReadonlyArray<KnownStaticRoute> = [
   { path: '/inventory/fifo-violations', componentKey: 'inventory/fifo-violations', permissionCode: 'inv:fifo:select' },
   { path: '/inventory/checks', componentKey: 'inventory/checks', permissionCode: 'inv:check:select' },
   { path: '/inventory/trace', componentKey: 'inventory/trace', permissionCode: 'inv:trace:select' },
+  { path: '/quality/nonconforming', componentKey: 'quality/nonconforming', permissionCode: 'qm:review:select' },
 ];
 
 export interface DynamicRouteItem {

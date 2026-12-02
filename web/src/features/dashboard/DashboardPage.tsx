@@ -20,6 +20,7 @@ import {
   Printer,
   RefreshCw,
   Rocket,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   TrendingUp,
@@ -80,6 +81,14 @@ const ALL_QUICK_ACTIONS: QuickActionDef[] = [
     tone: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
   },
   {
+    title: '不合格品评审',
+    desc: '处理质量冻结区不合格品，三选一生成退货、让步接收或报废单据。',
+    path: '/quality/nonconforming',
+    permission: 'qm:review:select',
+    icon: ShieldAlert,
+    tone: 'bg-rose-500/10 text-rose-600 dark:text-rose-400',
+  },
+  {
     title: '协作与待办任务',
     desc: '查看、认领并处理指派给本人或本角色的业务协作任务。',
     path: '/system/tasks',
@@ -138,6 +147,10 @@ const TODO_VISUAL_META: Record<
   },
   pending_iqc: {
     icon: ClipboardCheck,
+    tone: 'bg-rose-500/10 text-rose-600 dark:text-rose-400',
+  },
+  pending_mrb: {
+    icon: ShieldAlert,
     tone: 'bg-rose-500/10 text-rose-600 dark:text-rose-400',
   },
   my_tasks: {
