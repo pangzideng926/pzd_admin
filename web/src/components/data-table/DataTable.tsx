@@ -591,83 +591,81 @@ export function DataTable<TData>({
               </TableRow>
             ))}
           </TableHeader>
-          <TableBody>
-            {loading ? (
-              Array.from({ length: Math.min(currentPageSize, 5) }).map((_, rowIdx) => (
-                <TableRow key={`skeleton-${rowIdx}`} className="hover:bg-transparent">
-                  {table.getVisibleLeafColumns().map((col) => (
-                    <TableCell key={col.id}>
-                      <Skeleton className="h-5 w-full max-w-[180px]" />
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))
-            ) : rows.length === 0 ? (
-              <TableRow className="hover:bg-transparent">
-                <TableCell
-                  colSpan={Math.max(1, table.getVisibleLeafColumns().length)}
-                  className="h-36 text-center"
-                >
-                  <div className="flex flex-col items-center justify-center gap-2 text-muted-foreground">
-                    <Inbox className="h-8 w-8 opacity-40" />
-                    <span className="text-sm">{emptyText}</span>
-                  </div>
-                </TableCell>
-              </TableRow>
-            ) : (
-              rows.map((row) => (
-                <React.Fragment key={row.id}>
-                  <TableRow data-state={row.getIsSelected() ? 'selected' : undefined}>
-                    {row.getVisibleCells().map((cell) => {
-                      const pinned = cell.column.getIsPinned();
-                      const pinningStyle = getPinningCellStyle(cell.column, false);
-                      return (
-                        <TableCell
-                          key={cell.id}
-                          data-pinned={pinned || undefined}
-                          className={cn(
-                            pinned && 'bg-card',
-                            pinned === 'left' && 'shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]',
-                            pinned === 'right' && 'shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.06)]',
-                          )}
-                          style={{
-                            ...(enableColumnResizing ? { width: cell.column.getSize() } : {}),
-                            ...pinningStyle,
-                          }}
-                        >
-                          <div className="flex items-center">
-                            {renderTreeCellPrefix(row, cell.column.id)}
-                            <div className="min-w-0 flex-1">
-                              {flexRender(
-                                cell.column.columnDef.cell,
-                                cell.getContext(),
-                              )}
-                            </div>
-                          </div>
+          {loading || rows.length > 0 ? (
+            <TableBody>
+              {loading
+                ? Array.from({ length: Math.min(currentPageSize, 5) }).map((_, rowIdx) => (
+                    <TableRow key={`skeleton-${rowIdx}`} className="hover:bg-transparent">
+                      {table.getVisibleLeafColumns().map((col) => (
+                        <TableCell key={col.id}>
+                          <Skeleton className="h-5 w-full max-w-[180px]" />
                         </TableCell>
-                      );
-                    })}
-                  </TableRow>
-                  {renderExpandedRow && row.getIsExpanded() ? (
-                    <TableRow className="bg-muted/20 hover:bg-muted/20">
-                      <TableCell
-                        colSpan={Math.max(1, table.getVisibleLeafColumns().length)}
-                        className="p-3"
-                      >
-                        {renderExpandedRow(row.original)}
-                      </TableCell>
+                      ))}
                     </TableRow>
-                  ) : null}
-                </React.Fragment>
-              ))
-            )}
-          </TableBody>
+                  ))
+                : rows.map((row) => (
+                    <React.Fragment key={row.id}>
+                      <TableRow data-state={row.getIsSelected() ? 'selected' : undefined}>
+                        {row.getVisibleCells().map((cell) => {
+                          const pinned = cell.column.getIsPinned();
+                          const pinningStyle = getPinningCellStyle(cell.column, false);
+                          return (
+                            <TableCell
+                              key={cell.id}
+                              data-pinned={pinned || undefined}
+                              className={cn(
+                                pinned && 'bg-card',
+                                pinned === 'left' && 'shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]',
+                                pinned === 'right' && 'shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.06)]',
+                              )}
+                              style={{
+                                ...(enableColumnResizing ? { width: cell.column.getSize() } : {}),
+                                ...pinningStyle,
+                              }}
+                            >
+                              <div className="flex items-center">
+                                {renderTreeCellPrefix(row, cell.column.id)}
+                                <div className="min-w-0 flex-1">
+                                  {flexRender(
+                                    cell.column.columnDef.cell,
+                                    cell.getContext(),
+                                  )}
+                                </div>
+                              </div>
+                            </TableCell>
+                          );
+                        })}
+                      </TableRow>
+                      {renderExpandedRow && row.getIsExpanded() ? (
+                        <TableRow className="bg-muted/20 hover:bg-muted/20">
+                          <TableCell
+                            colSpan={Math.max(1, table.getVisibleLeafColumns().length)}
+                            className="p-3"
+                          >
+                            {renderExpandedRow(row.original)}
+                          </TableCell>
+                        </TableRow>
+                      ) : null}
+                    </React.Fragment>
+                  ))}
+            </TableBody>
+          ) : null}
           {footerSlot
             ? typeof footerSlot === 'function'
               ? footerSlot(table)
               : footerSlot
             : null}
         </Table>
+
+        {!loading && rows.length === 0 ? (
+          <div
+            data-testid="datatable-empty-state"
+            className="flex h-36 w-full flex-col items-center justify-center gap-2 text-center text-muted-foreground"
+          >
+            <Inbox className="h-8 w-8 opacity-40" />
+            <span className="text-sm">{emptyText}</span>
+          </div>
+        ) : null}
 
         {showPagination ? (
           <div className="flex flex-col gap-2 border-t border-border bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">

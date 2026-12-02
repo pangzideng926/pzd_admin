@@ -125,4 +125,27 @@ describe('DataTable', () => {
     fireEvent.click(screen.getByRole('button', { name: '展开子行' }));
     expect(screen.getByText('研发部')).toBeInTheDocument();
   });
+
+  it('renders empty state centered outside horizontally scrollable wide table (#31)', () => {
+    const wideCols: ColumnDef<SampleRow>[] = Array.from({ length: 14 }, (_, i) => ({
+      accessorKey: i === 0 ? 'name' : 'score',
+      id: `col_${i}`,
+      header: `宽列${i + 1}`,
+      size: 220,
+    }));
+
+    render(
+      <DataTable
+        data={[]}
+        columns={wideCols}
+        enableColumnResizing
+        emptyText="当前条件下暂无单据"
+        showPagination={false}
+      />,
+    );
+
+    const emptyBox = screen.getByTestId('datatable-empty-state');
+    expect(emptyBox).toHaveTextContent('当前条件下暂无单据');
+    expect(emptyBox.closest('table')).toBeNull();
+  });
 });
