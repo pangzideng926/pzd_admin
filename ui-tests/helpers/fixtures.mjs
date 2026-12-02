@@ -55,9 +55,9 @@ export async function setupFixtures() {
 
   // 5. 物料：不同管控类型/检验方式组合
   const materialSpecs = [
-    ['matExemptLot', 'UI-MEL01', '免检批号料', 'lot', 'exempt'],
+    ['matExemptLot', 'UI-MEL01', 'P10免检批号料', 'lot', 'exempt'],
     ['matReqLot', 'UI-MRL01', '需检批号料', 'lot', 'required'],
-    ['matStrictLot', 'UI-MSL01', '严控批号料', 'lot', 'strict'],
+    ['matStrictLot', 'UI-MSL01', 'P10严控批号料', 'lot', 'strict'],
     ['matExemptItem', 'UI-MEI01', '免检品号料', 'item', 'exempt'],
     ['matExemptUnit', 'UI-MEU01', '免检单品料', 'unit', 'exempt'],
   ];
