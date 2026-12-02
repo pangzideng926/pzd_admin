@@ -5,6 +5,7 @@ using Admin.Framework.Web;
 using Admin.Server.Features.System.Auth;
 using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.Roles.Entities;
+using Admin.Server.Features.System.Tenants;
 using Admin.Server.Features.System.Tenants.Entities;
 using Microsoft.Extensions.Caching.Memory;
 using SqlSugar;
@@ -51,6 +52,9 @@ public sealed class MenuService(
 
                 filtered = filtered.Where(m => allowedIds.Contains(m.Id));
             }
+
+            var enableMes = await MesFeatureGuard.IsTenantMesEnabledAsync(db, tenantId, cancellationToken);
+            filtered = MesFeatureGuard.FilterMenusIfDisabled(filtered, enableMes);
         }
 
         if (!string.IsNullOrWhiteSpace(client))

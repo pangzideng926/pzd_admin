@@ -109,6 +109,7 @@ public sealed class TenantService(
             Name = name,
             Code = code,
             Status = request.Status,
+            EnableMes = request.EnableMes,
             ExpireAt = request.ExpireAt,
             AdminUserId = adminUserId,
             CreatedAt = now,
@@ -199,15 +200,22 @@ public sealed class TenantService(
         if (string.Equals(tenant.Code, "default", StringComparison.OrdinalIgnoreCase) && request.Status == 0)
             throw new BizException("不能禁用默认平台租户");
 
+        var mesChanged = tenant.EnableMes != request.EnableMes;
         tenant.Name = request.Name.Trim();
         tenant.Code = code;
         tenant.Status = request.Status;
+        tenant.EnableMes = request.EnableMes;
         tenant.ExpireAt = request.ExpireAt;
 
         await db.Updateable(tenant)
-            .UpdateColumns(t => new { t.Name, t.Code, t.Status, t.ExpireAt, t.UpdatedAt, t.UpdatedBy })
+            .UpdateColumns(t => new { t.Name, t.Code, t.Status, t.EnableMes, t.ExpireAt, t.UpdatedAt, t.UpdatedBy })
             .EnableDiffLogEvent()
             .ExecuteCommandAsync(cancellationToken);
+
+        if (mesChanged)
+        {
+            PermissionCacheKeys.BumpTenantVersion(cache, tenant.Id);
+        }
 
         return ToDto(tenant);
     }
@@ -329,6 +337,7 @@ public sealed class TenantService(
         tenant.Name,
         tenant.Code,
         tenant.Status,
+        tenant.EnableMes,
         tenant.ExpireAt,
         tenant.AdminUserId,
         tenant.CreatedAt);

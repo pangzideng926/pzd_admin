@@ -14,6 +14,7 @@ public sealed record TenantDto(
     string Name,
     string Code,
     int Status,
+    bool EnableMes,
     DateTime? ExpireAt,
     long? AdminUserId,
     DateTime CreatedAt);
@@ -23,6 +24,7 @@ public sealed class TenantSaveRequest
     public string Name { get; set; } = string.Empty;
     public string Code { get; set; } = string.Empty;
     public int Status { get; set; } = 1;
+    public bool EnableMes { get; set; }
     public DateTime? ExpireAt { get; set; }
     public string? AdminAccount { get; set; }
     public string? AdminPassword { get; set; }

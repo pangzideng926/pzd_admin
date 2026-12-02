@@ -184,6 +184,7 @@ public sealed class LowCodeRuntimeService(
         var whereBuilder = new StringBuilder("\"is_deleted\" = 0 AND \"tenant_id\" = @sys_tenant_id");
         parameters.Add(new SugarParameter("@sys_tenant_id", tenantId));
         LowCodeTableSchemaHelper.AppendDataScopePredicate(whereBuilder, parameters, dataScopeContext, userId);
+        LowCodeTableSchemaHelper.AppendWarehouseScopePredicate(whereBuilder, parameters, dataScopeContext, headerSchema, config);
 
         // 支持按 noSource 筛选（当单头启用审核且存在 no_source 列时）
         var remainingConditions = request.Conditions;
@@ -637,7 +638,7 @@ public sealed class LowCodeRuntimeService(
         CancellationToken ct)
     {
         var headerSchema = LowCodeTableSchemaHelper.ResolveHeaderSchema(pageCode, config, systemSourceRegistry);
-        var rawHeader = await LoadRawHeaderRowAsync(headerSchema.PhysicalTable, id, tenantId, userId)
+        var rawHeader = await LoadRawHeaderRowAsync(headerSchema, config, id, tenantId, userId)
             ?? throw new BizException("单据不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
 
         var createdById = rawHeader.TryGetValue("created_by", out var cb) && cb is not null and not DBNull
@@ -823,7 +824,8 @@ public sealed class LowCodeRuntimeService(
     }
 
     private async Task<Dictionary<string, object?>?> LoadRawHeaderRowAsync(
-        string tableName,
+        ResolvedHeaderSchema headerSchema,
+        PageConfig config,
         long id,
         long tenantId,
         long userId)
@@ -835,8 +837,9 @@ public sealed class LowCodeRuntimeService(
         };
         var whereBuilder = new StringBuilder("\"id\" = @id AND \"is_deleted\" = 0 AND \"tenant_id\" = @sys_tenant_id");
         LowCodeTableSchemaHelper.AppendDataScopePredicate(whereBuilder, parameters, dataScopeContext, userId);
+        LowCodeTableSchemaHelper.AppendWarehouseScopePredicate(whereBuilder, parameters, dataScopeContext, headerSchema, config);
 
-        var sql = $"SELECT * FROM {QuoteIdent(tableName)} WHERE {whereBuilder}";
+        var sql = $"SELECT * FROM {QuoteIdent(headerSchema.PhysicalTable)} WHERE {whereBuilder}";
         var table = await db.Ado.GetDataTableAsync(sql, parameters.ToArray());
         return table.Rows.Count == 0 ? null : DataRowToDictionary(table.Rows[0]);
     }

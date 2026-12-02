@@ -868,7 +868,7 @@ public static class TransferSeeder
 
         if (includeToWarehouse)
         {
-            fields.Add(LookupPageField("to_warehouse_id", "调入仓库", 32, "md_warehouse", showInList: true));
+            fields.Add(LookupPageField("to_warehouse_id", "调入仓库", 32, "md_warehouse", showInList: true, scopeAll: true));
         }
 
         fields.Add(StringField("source_doc_no", "来源单号", 64, readOnly: true, quickFilter: true));
@@ -905,8 +905,8 @@ public static class TransferSeeder
             DecimalField("executed_qty", executedLabel, 18, 6, readOnly: true, slot: "done", summary: "sum"),
             LookupPageField("warehouse_id", "仓库", 32, "md_warehouse"),
             LookupPageField("location_id", "库位", 32, "md_location"),
-            LookupPageField("to_warehouse_id", "目标仓库", 32, "md_warehouse"),
-            LookupPageField("to_location_id", "目标库位", 32, "md_location"),
+            LookupPageField("to_warehouse_id", "目标仓库", 32, "md_warehouse", scopeAll: true),
+            LookupPageField("to_location_id", "目标库位", 32, "md_location", scopeAll: true),
             StringField("lot_no", "批次号", 64),
             StringField("remark", "备注", 500)
         };
@@ -1040,7 +1040,7 @@ public static class TransferSeeder
             List = new FieldListConfig { Show = true, Width = 130, QuickFilter = quickFilter }
         };
 
-    private static FieldConfig LookupPageField(string code, string label, int length, string pageCode, bool required = false, bool showInList = true)
+    private static FieldConfig LookupPageField(string code, string label, int length, string pageCode, bool required = false, bool showInList = true, bool scopeAll = false)
         => new()
         {
             Code = code,
@@ -1054,7 +1054,10 @@ public static class TransferSeeder
                 Type = "page",
                 PageCode = pageCode,
                 ValueField = "id",
-                LabelField = "name"
+                LabelField = "name",
+                Params = scopeAll
+                    ? JsonSerializer.SerializeToElement(new { scope = "all" }, AdminJsonOptions.Default)
+                    : null
             },
             List = new FieldListConfig { Show = showInList, Width = 150 }
         };

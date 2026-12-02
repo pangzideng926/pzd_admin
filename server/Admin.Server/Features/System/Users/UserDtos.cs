@@ -25,6 +25,8 @@ public sealed class UserDto
     public bool IsTenantAdmin { get; set; }
     public IReadOnlyList<long> RoleIds { get; set; } = [];
     public IReadOnlyList<long> PostIds { get; set; } = [];
+    public IReadOnlyList<long> WarehouseIds { get; set; } = [];
+    public IReadOnlyList<string> WarehouseNames { get; set; } = [];
     public DateTime CreatedAt { get; set; }
 }
 
@@ -39,6 +41,7 @@ public sealed class UserSaveRequest
     public int Status { get; set; } = 1;
     public List<long>? RoleIds { get; set; }
     public List<long>? PostIds { get; set; }
+    public List<long>? WarehouseIds { get; set; }
 }
 
 public sealed class ResetPasswordRequest

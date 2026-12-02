@@ -870,7 +870,7 @@ public static class OtherScrapSeeder
         var headerFields = CreateCommonHeaderFields(spec, includeAutoAudit: true);
         headerFields.AddRange(
         [
-            LookupPageField("to_warehouse_id", "目标仓库", 32, "md_warehouse"),
+            LookupPageField("to_warehouse_id", "目标仓库", 32, "md_warehouse", scopeAll: true),
             DateTimeField("scrap_date", "报废日期"),
             SelectField("scrap_type", "报废类型", 32, CreateScrapTypeOptions(), required: true, quickFilter: true),
             TextAreaStringField("scrap_reason", "报废原因", 500),
@@ -1070,8 +1070,8 @@ public static class OtherScrapSeeder
             DecimalField("executed_qty", executedLabel, 18, 6, readOnly: true, slot: "done", summary: "sum"),
             LookupPageField("warehouse_id", "仓库", 32, "md_warehouse"),
             LookupPageField("location_id", "库位", 32, "md_location"),
-            LookupPageField("to_warehouse_id", "目标仓库", 32, "md_warehouse"),
-            LookupPageField("to_location_id", "目标库位", 32, "md_location"),
+            LookupPageField("to_warehouse_id", "目标仓库", 32, "md_warehouse", scopeAll: true),
+            LookupPageField("to_location_id", "目标库位", 32, "md_location", scopeAll: true),
             StringField("lot_no", "批次号", 64),
             StringField("source_page", "来源页面", 64),
             StringField("source_id", "来源单据ID", 32),
@@ -1207,7 +1207,7 @@ public static class OtherScrapSeeder
             List = new FieldListConfig { Show = true, Width = 130, QuickFilter = quickFilter }
         };
 
-    private static FieldConfig LookupPageField(string code, string label, int length, string pageCode, bool required = false, bool showInList = true)
+    private static FieldConfig LookupPageField(string code, string label, int length, string pageCode, bool required = false, bool showInList = true, bool scopeAll = false)
         => new()
         {
             Code = code,
@@ -1221,7 +1221,10 @@ public static class OtherScrapSeeder
                 Type = "page",
                 PageCode = pageCode,
                 ValueField = "id",
-                LabelField = "name"
+                LabelField = "name",
+                Params = scopeAll
+                    ? JsonSerializer.SerializeToElement(new { scope = "all" }, AdminJsonOptions.Default)
+                    : null
             },
             List = new FieldListConfig { Show = showInList, Width = 150 }
         };

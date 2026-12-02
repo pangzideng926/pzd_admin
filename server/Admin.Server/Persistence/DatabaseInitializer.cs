@@ -44,6 +44,7 @@ public static class DatabaseInitializer
             typeof(SysUser),
             typeof(SysUserRole),
             typeof(SysUserPost),
+            typeof(SysUserWarehouse),
             typeof(SysRole),
             typeof(SysRoleMenu),
             typeof(SysRoleOrg),
@@ -96,16 +97,35 @@ public static class DatabaseInitializer
 
         if (db.CurrentConnectionConfig.DbType == DbType.Sqlite)
         {
+            var tenantCols = db.DbMaintenance.GetColumnInfosByTableName("sys_tenant", false);
+            if (!tenantCols.Any(c => string.Equals(c.DbColumnName, "enable_mes", StringComparison.OrdinalIgnoreCase)))
+            {
+                db.Ado.ExecuteCommand("ALTER TABLE \"sys_tenant\" ADD COLUMN \"enable_mes\" INTEGER NOT NULL DEFAULT 0");
+            }
             db.Ado.ExecuteCommand(
                 "CREATE UNIQUE INDEX IF NOT EXISTS \"uq_print_request_tenant_request_id\" ON \"print_request\" (\"tenant_id\", \"request_id\") WHERE \"is_deleted\" = 0");
+            db.Ado.ExecuteCommand(
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"uq_sys_user_warehouse_tenant_user_wh\" ON \"sys_user_warehouse\" (\"tenant_id\", \"user_id\", \"warehouse_id\") WHERE \"is_deleted\" = 0");
         }
-        else if (!db.DbMaintenance.IsAnyIndex("uq_print_request_tenant_request_id"))
+        else
         {
-            db.DbMaintenance.CreateIndex(
-                "print_request",
-                ["tenant_id", "request_id"],
-                "uq_print_request_tenant_request_id",
-                isUnique: true);
+            if (!db.DbMaintenance.IsAnyIndex("uq_print_request_tenant_request_id"))
+            {
+                db.DbMaintenance.CreateIndex(
+                    "print_request",
+                    ["tenant_id", "request_id"],
+                    "uq_print_request_tenant_request_id",
+                    isUnique: true);
+            }
+
+            if (!db.DbMaintenance.IsAnyIndex("uq_sys_user_warehouse_tenant_user_wh"))
+            {
+                db.DbMaintenance.CreateIndex(
+                    "sys_user_warehouse",
+                    ["tenant_id", "user_id", "warehouse_id"],
+                    "uq_sys_user_warehouse_tenant_user_wh",
+                    isUnique: true);
+            }
         }
 
         MasterDataSchemaMigrator.InitializeTables(db);

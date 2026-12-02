@@ -23,4 +23,8 @@ public class SysTenant : PlatformEntityBase
 
     [SugarColumn(ColumnName = "remark", Length = 500, IsNullable = true)]
     public string? Remark { get; set; }
+
+    /// <summary>是否启用 MES 生产制造模块（默认关闭，按租户开关）。</summary>
+    [SugarColumn(ColumnName = "enable_mes", DefaultValue = "0")]
+    public bool EnableMes { get; set; }
 }

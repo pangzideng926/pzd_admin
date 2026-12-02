@@ -358,7 +358,8 @@ public sealed class TransferMoveFlowTests
         TransferAppFactory app,
         long tenantId,
         long orgId,
-        bool grantConfirmInPerm)
+        bool grantConfirmInPerm,
+        params long[] warehouseIds)
     {
         await using var scope = app.Factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
@@ -405,6 +406,20 @@ public sealed class TransferMoveFlowTests
                 CreatedAt = now,
                 UpdatedAt = now
             }).ExecuteCommandAsync();
+
+            if (warehouseIds.Length > 0)
+            {
+                var whLinks = warehouseIds.Distinct().Select(whId => new SysUserWarehouse
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = tenantId,
+                    UserId = user.Id,
+                    WarehouseId = whId,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                }).ToList();
+                await db.Insertable(whLinks).ExecuteCommandAsync();
+            }
 
             var allowedPerms = new List<string>
             {
@@ -722,8 +737,8 @@ public sealed class TransferMoveFlowTests
         using var app = new TransferAppFactory();
         await app.InitializeAsync();
         var fx = await SeedTestMasterDataAndStockAsync(app, initialStockQty: 60m);
-        var receiver = await CreateUserWithTransferPermsAsync(app, fx.TenantId, fx.OrgId, grantConfirmInPerm: true);
-        var outsider = await CreateUserWithTransferPermsAsync(app, fx.TenantId, fx.OrgId, grantConfirmInPerm: false);
+        var receiver = await CreateUserWithTransferPermsAsync(app, fx.TenantId, fx.OrgId, grantConfirmInPerm: true, fx.Wh2Id);
+        var outsider = await CreateUserWithTransferPermsAsync(app, fx.TenantId, fx.OrgId, grantConfirmInPerm: false, fx.Wh2Id);
 
         using var client = app.CreateClient();
         var adminToken = await LoginAsync(client);
@@ -932,8 +947,8 @@ public sealed class TransferMoveFlowTests
         using var app = new TransferAppFactory();
         await app.InitializeAsync();
         var fx = await SeedTestMasterDataAndStockAsync(app, initialStockQty: 40m);
-        var roleReceiver = await CreateUserWithTransferPermsAsync(app, fx.TenantId, fx.OrgId, grantConfirmInPerm: false);
-        var noRoleUser = await CreateUserWithTransferPermsAsync(app, fx.TenantId, fx.OrgId, grantConfirmInPerm: false);
+        var roleReceiver = await CreateUserWithTransferPermsAsync(app, fx.TenantId, fx.OrgId, grantConfirmInPerm: false, fx.Wh2Id);
+        var noRoleUser = await CreateUserWithTransferPermsAsync(app, fx.TenantId, fx.OrgId, grantConfirmInPerm: false, fx.Wh2Id);
 
         using var client = app.CreateClient();
         var adminToken = await LoginAsync(client);

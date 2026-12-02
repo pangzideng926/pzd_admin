@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Admin.Framework.Auth;
+using Admin.Framework.DataScope;
 using Admin.Framework.Logging;
 using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
@@ -43,7 +44,8 @@ public sealed class DocumentCommandService(
     ICurrentTenant currentTenant,
     IContainerService? containerService = null,
     IBackgroundLogQueue? logQueue = null,
-    TimeProvider? timeProvider = null) : IDocumentCommands
+    TimeProvider? timeProvider = null,
+    IDataScopeContext? dataScopeContext = null) : IDocumentCommands
 {
     private readonly Dictionary<string, IDocumentGate> _gatesByCode = gates
         .Where(g => !string.IsNullOrWhiteSpace(g.Code))
@@ -168,6 +170,7 @@ public sealed class DocumentCommandService(
             }
 
             NormalizeAggregateChildren(doc);
+            EnsureWarehouseAccess(def, doc, DocAction.Save);
             RecalculateDerivedAmounts(def, doc);
             doc.RecalculateProgress(def.SupportsProgress);
 
@@ -304,6 +307,12 @@ public sealed class DocumentCommandService(
             var fromStatus = doc.DocStatus;
             var expectedVersion = doc.Version;
             var paramSnapshot = await TryCreateParamSnapshotAsync(ct);
+            EnsureWarehouseAccess(def, doc, request.Action);
+            if (request.Action == DocAction.Audit)
+            {
+                await EnsureSelfAuditAllowedAsync(doc, userId, paramSnapshot, ct);
+            }
+
             var warnings = new List<string>();
             var payload = BuildGateActionPayload(request);
             var stage = MapActionToGateStage(request.Action);
@@ -415,6 +424,8 @@ public sealed class DocumentCommandService(
             doc = new DocumentAggregate { DocType = def.Code };
         }
 
+        EnsureWarehouseAccess(def, doc, DocAction.Save);
+
         var scanResult = await scanResolver.ResolveAsync(request.ScanValue.Trim(), ct);
         if (!scanResult.Matched)
         {
@@ -517,6 +528,7 @@ public sealed class DocumentCommandService(
             var doc = await repository.GetByIdAsync(def, id, tenantId, ct)
                 ?? throw new BizException("单据不存在", 404, 404);
 
+            EnsureWarehouseAccess(def, doc, DocAction.Delete);
             await EnsureNotHeldAsync(def.Code, doc.Id, tenantId, ct);
 
             var allowedStatuses = def.States.TryGetRule(DocAction.Delete, out var delRule)
@@ -529,6 +541,7 @@ public sealed class DocumentCommandService(
             }
 
             var paramSnapshot = await TryCreateParamSnapshotAsync(ct);
+
             var warnings = new List<string>();
             await EvaluateGatesAsync(def, doc, DocGateStage.Delete, DocAction.Delete, paramSnapshot, tenantId, userId, warnings, ct: ct);
 
@@ -605,6 +618,8 @@ public sealed class DocumentCommandService(
         {
             return false;
         }
+
+        await EnsureSelfAuditAllowedAsync(doc, userId, paramSnapshot, ct);
 
         await EvaluateGatesAsync(def, doc, DocGateStage.Audit, DocAction.Audit, paramSnapshot, tenantId, userId, warnings, ct: ct);
 
@@ -1497,6 +1512,58 @@ public sealed class DocumentCommandService(
             LineId = lineId,
             Payload = payload
         };
+
+    private void EnsureWarehouseAccess(DocTypeDefinition def, DocumentAggregate doc, DocAction action)
+    {
+        if (dataScopeContext is not { IsFilterEnabled: true } || dataScopeContext.Current.IsAllWarehouses)
+        {
+            return;
+        }
+
+        var scope = dataScopeContext.Current;
+        var hasToWarehouseField = (def.ExtraHeaderFields ?? []).Any(
+            f => string.Equals(f.Code, "to_warehouse_id", StringComparison.OrdinalIgnoreCase));
+
+        if (action == DocAction.Execute && hasToWarehouseField && doc.ToWarehouseId is > 0)
+        {
+            if (!scope.HasWarehouseAccess(doc.ToWarehouseId.Value))
+            {
+                throw new BizException("当前用户无权操作目标仓库的单据", 403, 403);
+            }
+            return;
+        }
+
+        if (doc.WarehouseId is > 0 && !scope.HasWarehouseAccess(doc.WarehouseId.Value))
+        {
+            throw new BizException("当前用户无权操作所选仓库的单据", 403, 403);
+        }
+
+        foreach (var line in doc.Lines)
+        {
+            if (line.WarehouseId is > 0 && !scope.HasWarehouseAccess(line.WarehouseId.Value))
+            {
+                throw new BizException("当前用户无权操作所选仓库的单据", 403, 403);
+            }
+        }
+    }
+
+    private async Task EnsureSelfAuditAllowedAsync(
+        DocumentAggregate doc,
+        long userId,
+        IParamSnapshot? paramSnapshot,
+        CancellationToken ct)
+    {
+        var creatorId = doc.CreatedBy;
+        if (creatorId <= 0 || creatorId != userId)
+        {
+            return;
+        }
+
+        if (await TryReadBoolParamAsync(DocumentParamKeys.ForbidSelfAudit, doc, paramSnapshot, ct))
+        {
+            throw new BizException("已启用禁止自审，制单人不能审核自己创建的单据", 422, 422);
+        }
+    }
 
     private async Task<bool> ShouldAutoAuditAsync(
         DocTypeDefinition def,

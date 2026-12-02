@@ -179,6 +179,8 @@ public sealed class LowCodeCommandPipeline(
                     ct,
                     allowIncompleteDraft);
 
+                EnsureWarehouseWriteAccess(payload);
+
                 // Step 7：validate（400/422/warn）与 requireLinked（422）
                 if (!allowIncompleteDraft)
                 {
@@ -322,6 +324,11 @@ public sealed class LowCodeCommandPipeline(
                     }
                     else
                     {
+                        if (await IsForbidSelfAuditEnabledAsync(paramSnapshot, payload.HeaderValues, ct))
+                        {
+                            throw new BizException("已启用禁止自审，制单人不能审核自己创建的单据", 422, 422);
+                        }
+
                         var hdrTable = QuoteIdent(headerSchema.PhysicalTable);
                         await db.Ado.ExecuteCommandAsync(
                             $"UPDATE {hdrTable} SET \"doc_status\" = 2, \"confirmed_by\" = @userId, \"confirmed_at\" = @now, " +
@@ -643,6 +650,8 @@ public sealed class LowCodeCommandPipeline(
                     headerConversionErrorFields,
                     failures,
                     ct);
+
+                EnsureWarehouseWriteAccess(payload);
 
                 // Step 7：validate 与 requireLinked
                 var evalCtx = await validator.BuildRuleEvalContextAsync(
@@ -1895,6 +1904,20 @@ public sealed class LowCodeCommandPipeline(
                 _ => "退回"
             };
             await EnsureNoActiveDownstreamLinksAsync(pageCode, ids, tenantId, actionText, ct);
+        }
+
+        if (toStatus == (int)DocStatus.Audited && fromStatus < (int)DocStatus.Audited)
+        {
+            foreach (var rec in records)
+            {
+                var creatorId = ReadNullableLongColumn(rec, "created_by");
+                if (creatorId is > 0
+                    && creatorId.Value == userId
+                    && await IsForbidSelfAuditEnabledAsync(paramSnapshot, rec, ct))
+                {
+                    throw new BizException("已启用禁止自审，制单人不能审核自己创建的单据", 422, 422);
+                }
+            }
         }
 
         // Step 8：BeforeStatusAsync / OnStatusChangingAsync
@@ -3934,6 +3957,7 @@ public sealed class LowCodeCommandPipeline(
         var pars = new List<SugarParameter> { new("@id", id), new("@sys_tenant_id", tenantId) };
         var whereBuilder = new StringBuilder("\"id\" = @id AND \"is_deleted\" = 0 AND \"tenant_id\" = @sys_tenant_id");
         LowCodeTableSchemaHelper.AppendDataScopePredicate(whereBuilder, pars, dataScopeContext, userId);
+        LowCodeTableSchemaHelper.AppendWarehouseScopePredicate(whereBuilder, pars, dataScopeContext, schema, config);
 
         var table = await db.Ado.GetDataTableAsync($"SELECT * FROM {QuoteIdent(schema.PhysicalTable)} WHERE {whereBuilder}", pars.ToArray());
         return table.Rows.Count == 0 ? null : DataRowToDictionary(table.Rows[0]);
@@ -3946,6 +3970,7 @@ public sealed class LowCodeCommandPipeline(
         var inNames = BuildIdParams(ids, pars);
         var whereBuilder = new StringBuilder($"\"id\" IN ({string.Join(", ", inNames)}) AND \"is_deleted\" = 0 AND \"tenant_id\" = @sys_tenant_id");
         LowCodeTableSchemaHelper.AppendDataScopePredicate(whereBuilder, pars, dataScopeContext, userId);
+        LowCodeTableSchemaHelper.AppendWarehouseScopePredicate(whereBuilder, pars, dataScopeContext, schema, config);
 
         var table = await db.Ado.GetDataTableAsync($"SELECT * FROM {QuoteIdent(schema.PhysicalTable)} WHERE {whereBuilder}", pars.ToArray());
         var list = new List<Dictionary<string, object?>>(table.Rows.Count);
@@ -4289,6 +4314,83 @@ public sealed class LowCodeCommandPipeline(
         if (DateTime.TryParse(str, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
             return DateTime.SpecifyKind(parsed, DateTimeKind.Utc);
         return null;
+    }
+
+    private void EnsureWarehouseWriteAccess(ValidatedSavePayload payload)
+    {
+        if (!dataScopeContext.IsFilterEnabled || dataScopeContext.Current.IsAllWarehouses)
+            return;
+
+        if (payload.HeaderValues.TryGetValue("warehouse_id", out var hwRaw)
+            && TryParsePositiveWarehouseId(hwRaw, out var headerWhId)
+            && !dataScopeContext.Current.HasWarehouseAccess(headerWhId))
+        {
+            throw new BizException("当前用户无权操作所选仓库", 403, 403);
+        }
+
+        foreach (var (_, rows) in payload.DetailRows)
+        {
+            foreach (var row in rows)
+            {
+                if (row.Values.TryGetValue("warehouse_id", out var dwRaw)
+                    && TryParsePositiveWarehouseId(dwRaw, out var detailWhId)
+                    && !dataScopeContext.Current.HasWarehouseAccess(detailWhId))
+                {
+                    throw new BizException("当前用户无权操作所选仓库", 403, 403);
+                }
+            }
+        }
+    }
+
+    private static bool TryParsePositiveWarehouseId(object? raw, out long warehouseId)
+    {
+        warehouseId = 0;
+        if (raw is null or DBNull)
+            return false;
+        if (raw is long l)
+        {
+            warehouseId = l;
+            return l > 0;
+        }
+        if (raw is int i)
+        {
+            warehouseId = i;
+            return i > 0;
+        }
+        return long.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out warehouseId)
+               && warehouseId > 0;
+    }
+
+    private async Task<bool> IsForbidSelfAuditEnabledAsync(
+        IParamSnapshot paramSnapshot,
+        IReadOnlyDictionary<string, object?> rowOrHeader,
+        CancellationToken ct)
+    {
+        var warehouseId = ReadNullableLongColumn(rowOrHeader, "warehouse_id");
+        try
+        {
+            var raw = await paramSnapshot.GetRawAsync(
+                "doc.forbid_self_audit",
+                new ParamResolveContext(WarehouseId: warehouseId),
+                ct);
+            var str = raw?.Trim();
+            return string.Equals(str, "true", StringComparison.OrdinalIgnoreCase) || str == "1";
+        }
+        catch (BizException ex) when (ex.Code == 404)
+        {
+            return false;
+        }
+    }
+
+    private static long? ReadNullableLongColumn(IReadOnlyDictionary<string, object?> row, string colName)
+    {
+        if (!row.TryGetValue(colName, out var raw) || raw is null or DBNull)
+            return null;
+        if (raw is long l) return l;
+        if (raw is int i) return i;
+        return long.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : null;
     }
 
     private static int ReadIntColumn(IReadOnlyDictionary<string, object?> row, string colName, int defaultValue)

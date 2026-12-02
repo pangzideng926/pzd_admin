@@ -341,6 +341,17 @@ public static class PageLookupEnhancementMigrator
                 {
                     changed |= EnsureSourceParamIfMissing(src, "warehouse_id", $"{{{{{whCode}}}}}");
                 }
+                if (string.Equals(field.Code, "to_location_id", StringComparison.OrdinalIgnoreCase))
+                {
+                    changed |= EnsureSourceParamIfMissing(src, "scope", "all");
+                }
+            }
+            else if (string.Equals(targetPage, "md_warehouse", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.Equals(field.Code, "to_warehouse_id", StringComparison.OrdinalIgnoreCase))
+                {
+                    changed |= EnsureSourceParamIfMissing(src, "scope", "all");
+                }
             }
             else if (string.Equals(targetPage, "md_material", StringComparison.OrdinalIgnoreCase))
             {

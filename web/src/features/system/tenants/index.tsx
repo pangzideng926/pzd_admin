@@ -15,10 +15,12 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { menuApi, tenantApi } from '@/app/http';
+import { authApi, menuApi, tenantApi } from '@/app/http';
+import { useAuthStore } from '@/app/stores/authStore';
 import { Auth } from '@/components/Auth';
 import { DictTag } from '@/components/DictTag';
 import { DataTable, type ColumnDef } from '@/components/data-table/DataTable';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
@@ -43,6 +45,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { TreeView, type TreeNodeData } from '@/components/ui/tree-view';
 import type {
   MenuTreeNode,
@@ -59,6 +62,7 @@ interface TenantFormState {
   name: string;
   code: string;
   status: number;
+  enableMes: boolean;
   expireAt: string;
   adminAccount: string;
   adminPassword: string;
@@ -169,6 +173,7 @@ function createInitialFormState(tenant?: TenantDto | null): TenantFormState {
       name: '',
       code: '',
       status: 1,
+      enableMes: false,
       expireAt: '',
       adminAccount: '',
       adminPassword: '',
@@ -179,6 +184,7 @@ function createInitialFormState(tenant?: TenantDto | null): TenantFormState {
     name: tenant.name,
     code: tenant.code,
     status: tenant.status,
+    enableMes: Boolean(tenant.enableMes),
     expireAt: tenant.expireAt ? dayjs(tenant.expireAt).format('YYYY-MM-DDTHH:mm') : '',
     adminAccount: '',
     adminPassword: '',
@@ -318,6 +324,23 @@ function TenantFormDialog({
                 </Label>
               </div>
             </RadioGroup>
+          </div>
+
+          <div className="flex items-center justify-between rounded-lg border border-border bg-muted/20 px-3 py-2.5">
+            <div className="space-y-0.5">
+              <Label htmlFor="tenant-enable-mes">MES 生产制造模块</Label>
+              <p className="text-xs text-muted-foreground">
+                开启后显示生产制造目录及工序、工艺路线、物料清单（BOM）菜单与权限
+              </p>
+            </div>
+            <Switch
+              id="tenant-enable-mes"
+              aria-label="MES 生产制造模块"
+              checked={formState.enableMes}
+              onCheckedChange={(enableMes) =>
+                setFormState((prev) => ({ ...prev, enableMes }))
+              }
+            />
           </div>
 
           <div className="space-y-1.5">
@@ -504,6 +527,7 @@ export default function TenantsPage() {
         name: values.name.trim(),
         code: values.code.trim(),
         status: values.status,
+        enableMes: values.enableMes,
         expireAt: values.expireAt ? dayjs(values.expireAt).toISOString() : null,
       };
       if (editingTenant) {
@@ -515,10 +539,22 @@ export default function TenantsPage() {
       return tenantApi.create(payload);
     },
     onSuccess: async () => {
+      const editedId = editingTenant?.id;
       toast.success(editingTenant ? '租户更新成功' : '租户创建成功');
       setModalOpen(false);
       setEditingTenant(null);
       await queryClient.invalidateQueries({ queryKey: ['tenants'] });
+
+      const authState = useAuthStore.getState();
+      const currentTid = authState.activeTenantId ?? authState.user?.tenantId;
+      if (editedId && currentTid === editedId && typeof authApi?.me === 'function') {
+        try {
+          const me = await authApi.me();
+          authState.setMe(me);
+        } catch {
+          // 忽略非关键会话刷新异常
+        }
+      }
     },
   });
 
@@ -623,6 +659,16 @@ export default function TenantsPage() {
       size: 100,
       cell: ({ row }) => (
         <DictTag dictCode="sys_common_status" value={row.original.status} />
+      ),
+    },
+    {
+      accessorKey: 'enableMes',
+      header: 'MES 模块',
+      size: 100,
+      cell: ({ row }) => (
+        <Badge variant={row.original.enableMes ? 'success' : 'secondary'}>
+          {row.original.enableMes ? '已启用' : '未启用'}
+        </Badge>
       ),
     },
     {

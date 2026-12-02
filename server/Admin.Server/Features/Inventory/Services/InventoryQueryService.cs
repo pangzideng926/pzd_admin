@@ -1,6 +1,7 @@
 using System.Data;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Admin.Framework.DataScope;
 using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
@@ -24,7 +25,8 @@ namespace Admin.Server.Features.Inventory.Services;
 public sealed partial class InventoryQueryService(
     ISqlSugarClient db,
     IInventoryPostingKernel postingKernel,
-    ICurrentTenant currentTenant) : IInventoryQueryService
+    ICurrentTenant currentTenant,
+    IDataScopeContext? dataScopeContext = null) : IInventoryQueryService
 {
     private const int MaxExportRows = 10_000;
 
@@ -49,6 +51,26 @@ public sealed partial class InventoryQueryService(
             [InventoryChangeTypes.StocktakeLoss] = "盘亏",
             [InventoryChangeTypes.OpeningInbound] = "期初入库"
         };
+
+    private bool TryGetRestrictedWarehouses(out IReadOnlyList<long> allowedWarehouseIds)
+    {
+        if (dataScopeContext is { IsFilterEnabled: true } && !dataScopeContext.Current.IsAllWarehouses)
+        {
+            allowedWarehouseIds = dataScopeContext.Current.AllowedWarehouseIds;
+            return true;
+        }
+
+        allowedWarehouseIds = [];
+        return false;
+    }
+
+    private void EnsureWarehouseAccess(long warehouseId)
+    {
+        if (TryGetRestrictedWarehouses(out _) && !dataScopeContext!.Current.HasWarehouseAccess(warehouseId))
+        {
+            throw new BizException("当前用户无权操作所选仓库的库存", 403, 403);
+        }
+    }
 
     [GeneratedRegex("^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.Compiled)]
     private static partial Regex SafeTableNameRegex();
@@ -83,7 +105,9 @@ public sealed partial class InventoryQueryService(
                 .ToListAsync(ct);
         }
 
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
         var sugarQuery = db.Queryable<InvBalance>()
+            .WhereIF(hasWhScope, b => allowedWhIds.Contains(b.WarehouseId))
             .WhereIF(query.MaterialId.HasValue, b => b.MaterialId == query.MaterialId!.Value)
             .WhereIF(query.WarehouseId.HasValue, b => b.WarehouseId == query.WarehouseId!.Value)
             .WhereIF(query.LocationId.HasValue, b => b.LocationId == query.LocationId!.Value)
@@ -133,6 +157,8 @@ public sealed partial class InventoryQueryService(
             .Where(b => b.Id == balanceId)
             .FirstAsync(ct)
             ?? throw new BizException($"现存量记录 {balanceId} 不存在", 404, 404);
+
+        EnsureWarehouseAccess(balance.WarehouseId);
 
         var balanceDto = (await MapBalancesAsync([balance], ct))[0];
 
@@ -197,7 +223,9 @@ public sealed partial class InventoryQueryService(
                 .ToListAsync(ct);
         }
 
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
         var sugarQuery = db.Queryable<InvLedger>()
+            .WhereIF(hasWhScope, l => allowedWhIds.Contains(l.WarehouseId))
             .WhereIF(query.MaterialId.HasValue, l => l.MaterialId == query.MaterialId!.Value)
             .WhereIF(query.WarehouseId.HasValue, l => l.WarehouseId == query.WarehouseId!.Value)
             .WhereIF(query.LocationId.HasValue, l => l.LocationId == query.LocationId!.Value)
@@ -248,7 +276,9 @@ public sealed partial class InventoryQueryService(
                 .ToListAsync(ct);
         }
 
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
         var sugarQuery = db.Queryable<InvLock>()
+            .WhereIF(hasWhScope, l => allowedWhIds.Contains(l.WarehouseId))
             .WhereIF(query.MaterialId.HasValue, l => l.MaterialId == query.MaterialId!.Value)
             .WhereIF(query.WarehouseId.HasValue, l => l.WarehouseId == query.WarehouseId!.Value)
             .WhereIF(query.LocationId.HasValue, l => l.LocationId == query.LocationId!.Value)
@@ -286,6 +316,8 @@ public sealed partial class InventoryQueryService(
         {
             throw new BizException("物料、仓库和库位 ID 必须有效", 422, 422);
         }
+
+        EnsureWarehouseAccess(request.WarehouseId);
 
         if (request.Qty <= 0m)
         {
@@ -374,6 +406,8 @@ public sealed partial class InventoryQueryService(
             .Where(l => l.Id == lockId)
             .FirstAsync(ct)
             ?? throw new BizException($"锁定记录 {lockId} 不存在", 404, 404);
+
+        EnsureWarehouseAccess(existing.WarehouseId);
 
         if (string.Equals(existing.Reason, InventoryLockReasons.QcUnqualified, StringComparison.OrdinalIgnoreCase))
         {
@@ -1276,7 +1310,9 @@ public sealed partial class InventoryQueryService(
                 .ToListAsync(ct);
         }
 
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
         var sugarQuery = db.Queryable<InvFifoViolation>()
+            .WhereIF(hasWhScope, v => allowedWhIds.Contains(v.WarehouseId))
             .WhereIF(query.MaterialId.HasValue, v => v.MaterialId == query.MaterialId!.Value)
             .WhereIF(query.WarehouseId.HasValue, v => v.WarehouseId == query.WarehouseId!.Value)
             .WhereIF(docPage is not null, v => v.DocPage == docPage!)

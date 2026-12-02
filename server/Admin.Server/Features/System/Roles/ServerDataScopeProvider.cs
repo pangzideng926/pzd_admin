@@ -72,6 +72,13 @@ public sealed class ServerDataScopeProvider(
 
         using var tenantScope = currentTenant.TenantId == tenantId ? null : currentTenant.Change(tenantId);
 
+        var allowedWarehouseIds = db.DbMaintenance.IsAnyTable("sys_user_warehouse", false)
+            ? await db.Queryable<SysUserWarehouse>()
+                .Where(uw => uw.UserId == userId && uw.TenantId == tenantId)
+                .Select(uw => uw.WarehouseId)
+                .ToListAsync(cancellationToken)
+            : [];
+
         var roles = await db.Queryable<SysUserRole>()
             .InnerJoin<SysRole>((ur, r) => ur.RoleId == r.Id)
             .Where((ur, r) => ur.UserId == userId && ur.TenantId == tenantId && r.TenantId == tenantId && r.Status == 1)
@@ -80,12 +87,22 @@ public sealed class ServerDataScopeProvider(
 
         if (roles.Count == 0)
         {
-            return EffectiveDataScope.None();
+            return EffectiveDataScope.From(
+                isAll: false,
+                includeSelf: false,
+                allowedOrgIds: [],
+                isAllWarehouses: false,
+                allowedWarehouseIds: allowedWarehouseIds);
         }
 
         if (roles.Any(r => r.DataScope == DataScopeType.All))
         {
-            return EffectiveDataScope.All();
+            return EffectiveDataScope.From(
+                isAll: true,
+                includeSelf: false,
+                allowedOrgIds: [],
+                isAllWarehouses: false,
+                allowedWarehouseIds: allowedWarehouseIds);
         }
 
         var includeSelf = roles.Any(r => r.DataScope == DataScopeType.Self);
@@ -140,6 +157,11 @@ public sealed class ServerDataScopeProvider(
             }
         }
 
-        return EffectiveDataScope.From(isAll: false, includeSelf: includeSelf, allowedOrgIds: allowedOrgIds);
+        return EffectiveDataScope.From(
+            isAll: false,
+            includeSelf: includeSelf,
+            allowedOrgIds: allowedOrgIds,
+            isAllWarehouses: false,
+            allowedWarehouseIds: allowedWarehouseIds);
     }
 }

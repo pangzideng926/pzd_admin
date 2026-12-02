@@ -75,6 +75,91 @@ internal static class LowCodeTableSchemaHelper
             : $" AND ({string.Join(" OR ", orClauses)})");
     }
 
+    /// <summary>
+    /// 按用户获准访问的仓库列表追加仓库权限过滤条件（超管/租户管理员放行；未分配仓库的非管理员默认 0 个仓库）。
+    /// </summary>
+    public static void AppendWarehouseScopePredicate(
+        StringBuilder whereBuilder,
+        List<SugarParameter> parameters,
+        IDataScopeContext dataScopeContext,
+        ResolvedHeaderSchema headerSchema,
+        PageConfig config)
+    {
+        var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var sysCols = headerSchema.SystemFieldCodes ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in sysCols)
+        {
+            cols.Add(c);
+        }
+        if (config.Header?.Fields is not null)
+        {
+            foreach (var f in config.Header.Fields)
+            {
+                if (!string.IsNullOrWhiteSpace(f.Code))
+                {
+                    cols.Add(GetPhysicalColumnName(f.Code, headerSchema.IsSystemStorage, sysCols));
+                }
+            }
+        }
+
+        AppendWarehouseScopePredicate(whereBuilder, parameters, dataScopeContext, headerSchema.PhysicalTable, cols);
+    }
+
+    /// <summary>
+    /// 按物理表及列集合追加用户仓库权限过滤条件。
+    /// </summary>
+    public static void AppendWarehouseScopePredicate(
+        StringBuilder whereBuilder,
+        List<SugarParameter> parameters,
+        IDataScopeContext dataScopeContext,
+        string physicalTable,
+        IReadOnlyCollection<string> availableColumns)
+    {
+        if (!dataScopeContext.IsFilterEnabled || dataScopeContext.Current.IsAllWarehouses)
+            return;
+
+        var isWarehouseMaster = string.Equals(physicalTable, "md_warehouse", StringComparison.OrdinalIgnoreCase);
+        var hasWarehouseCol = availableColumns.Contains("warehouse_id", StringComparer.OrdinalIgnoreCase);
+        var hasToWarehouseCol = availableColumns.Contains("to_warehouse_id", StringComparer.OrdinalIgnoreCase);
+
+        if (!isWarehouseMaster && !hasWarehouseCol && !hasToWarehouseCol)
+            return;
+
+        var allowedWhIds = dataScopeContext.Current.AllowedWarehouseIds;
+        if (allowedWhIds.Count == 0)
+        {
+            whereBuilder.Append(" AND 1 = 0");
+            return;
+        }
+
+        var prefix = $"@ws_wh_{parameters.Count}_";
+        var pNames = new List<string>(allowedWhIds.Count);
+        for (var i = 0; i < allowedWhIds.Count; i++)
+        {
+            var pName = $"{prefix}{i}";
+            pNames.Add(pName);
+            parameters.Add(new SugarParameter(pName, allowedWhIds[i]));
+        }
+
+        var inList = string.Join(", ", pNames);
+        if (isWarehouseMaster)
+        {
+            whereBuilder.Append($" AND \"id\" IN ({inList})");
+        }
+        else if (hasWarehouseCol && hasToWarehouseCol)
+        {
+            whereBuilder.Append($" AND (\"warehouse_id\" IN ({inList}) OR \"to_warehouse_id\" IN ({inList}))");
+        }
+        else if (hasWarehouseCol)
+        {
+            whereBuilder.Append($" AND \"warehouse_id\" IN ({inList})");
+        }
+        else
+        {
+            whereBuilder.Append($" AND \"to_warehouse_id\" IN ({inList})");
+        }
+    }
+
     public static ResolvedHeaderSchema ResolveHeaderSchema(
         string pageCode,
         PageConfig config,

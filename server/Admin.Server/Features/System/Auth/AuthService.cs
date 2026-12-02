@@ -8,6 +8,7 @@ using Admin.Server.Features.System.Config;
 using Admin.Server.Features.System.Menus;
 using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.Roles.Entities;
+using Admin.Server.Features.System.Tenants;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
 using Microsoft.Extensions.Caching.Memory;
@@ -466,9 +467,12 @@ public sealed class AuthService(
             ? MenuClient.Mobile
             : MenuClient.Web;
 
-        var allNavMenus = await db.Queryable<SysMenu>()
+        var rawNavMenus = await db.Queryable<SysMenu>()
             .Where(m => !m.IsDeleted && m.Type != MenuType.Button)
             .ToListAsync(cancellationToken);
+
+        var enableMes = await MesFeatureGuard.IsTenantMesEnabledAsync(db, tenantId, cancellationToken);
+        var allNavMenus = MesFeatureGuard.FilterMenusIfDisabled(rawNavMenus, enableMes).ToList();
 
         HashSet<long>? tenantMenuIds = null;
         if (!user.IsSuperAdmin)

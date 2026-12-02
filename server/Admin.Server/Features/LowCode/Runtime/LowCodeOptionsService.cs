@@ -239,6 +239,31 @@ public sealed class LowCodeOptionsService(
         var valueFilters = ExtractStringValues(request.Values);
         var isResolveByValues = valueFilters is { Count: > 0 };
 
+        var mergedParams = MergePageFilterParams(request.Source.Params, request.Params);
+        string? scopeParam = null;
+        foreach (var k in mergedParams.Keys.Where(k => k.Trim().Equals("scope", StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            if (mergedParams[k].ValueKind == JsonValueKind.String)
+            {
+                scopeParam = mergedParams[k].GetString()?.Trim();
+            }
+            mergedParams.Remove(k);
+        }
+
+        if (!isResolveByValues && !string.Equals(scopeParam, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            var availCols = new HashSet<string>(fieldsByCode.Keys, StringComparer.OrdinalIgnoreCase);
+            if (sysHeaderSet is not null)
+            {
+                foreach (var sc in sysHeaderSet)
+                {
+                    availCols.Add(sc);
+                }
+            }
+            LowCodeTableSchemaHelper.AppendWarehouseScopePredicate(
+                whereBuilder, parameters, dataScopeContext, headerPhysicalTableName, availCols);
+        }
+
         if (isResolveByValues)
         {
             var pNames = new List<string>(valueFilters!.Count);
@@ -259,7 +284,6 @@ public sealed class LowCodeOptionsService(
 
         // 主数据（md_* / qm_*）默认在搜索下拉时仅返回启用记录（status = 1）；
         // 按已选 ID 回显（Values 非空）或显式传入 includeDisabled=true 时保留停用记录，避免历史单据丢失名称。
-        var mergedParams = MergePageFilterParams(request.Source.Params, request.Params);
         var isMasterDataTable = headerPhysicalTableName.StartsWith("md_", StringComparison.OrdinalIgnoreCase)
             || headerPhysicalTableName.StartsWith("qm_", StringComparison.OrdinalIgnoreCase)
             || targetPage.Code.StartsWith("md_", StringComparison.OrdinalIgnoreCase)
@@ -730,7 +754,8 @@ public sealed class LowCodeOptionsService(
             if (trimmedKey.Equals("includeDisabled", StringComparison.OrdinalIgnoreCase)
                 || trimmedKey.Equals("include_disabled", StringComparison.OrdinalIgnoreCase)
                 || trimmedKey.Equals("activeOnly", StringComparison.OrdinalIgnoreCase)
-                || trimmedKey.Equals("active_only", StringComparison.OrdinalIgnoreCase))
+                || trimmedKey.Equals("active_only", StringComparison.OrdinalIgnoreCase)
+                || trimmedKey.Equals("scope", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }

@@ -141,7 +141,15 @@ describe('UsersPage', () => {
     });
     mocks.userRemove.mockResolvedValue(undefined);
     mocks.userResetPassword.mockResolvedValue(undefined);
-    mocks.httpPost.mockResolvedValue(undefined);
+    mocks.httpPost.mockImplementation(async (url: string) => {
+      if (url === '/lc/options') {
+        return {
+          items: [{ value: 'wh-1', label: '主仓库' }],
+          total: 1,
+        };
+      }
+      return undefined;
+    });
   });
 
   it('hides user action buttons when permission codes are missing', async () => {
@@ -218,9 +226,13 @@ describe('UsersPage', () => {
     await user.type(screen.getByPlaceholderText('请输入初始密码（至少 6 位）'), 'Secret123');
     await user.type(screen.getByPlaceholderText('请输入用户姓名'), '李四');
 
-    // Select a role from multi-select popover
+    // Select a role and warehouse from multi-select popovers
     await user.click(within(sheet).getByLabelText('角色'));
     await user.click(await screen.findByText('普通用户'));
+    await user.keyboard('{Escape}');
+
+    await user.click(within(sheet).getByLabelText('负责仓库'));
+    await user.click(await screen.findByText('主仓库'));
     await user.keyboard('{Escape}');
 
     await user.click(within(sheet).getByRole('button', { name: /保\s*存/ }));
@@ -234,6 +246,7 @@ describe('UsersPage', () => {
           name: '李四',
           status: 1,
           roleIds: ['r-1'],
+          warehouseIds: ['wh-1'],
         }),
       );
     });

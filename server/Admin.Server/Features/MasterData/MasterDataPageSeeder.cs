@@ -45,6 +45,13 @@ public static class MasterDataPageSeeder
         "qm_inspect_item"
     ];
 
+    private static readonly HashSet<string> MesPageCodes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "md_operation",
+        "md_routing",
+        "md_bom"
+    };
+
     private static readonly (string Action, string Title)[] StandardButtons =
     [
         (PermissionActions.Create, "新增"),
@@ -67,6 +74,7 @@ public static class MasterDataPageSeeder
             var now = DateTime.UtcNow;
 
             var baseDataDir = await EnsureBaseDataDirectoryMenuAsync(db, now, ct);
+            var mesDir = await EnsureMesDirectoryMenuAsync(db, now, ct);
             var specs = BuildAllSpecs();
 
             var tenants = await db.Queryable<SysTenant>()
@@ -77,7 +85,7 @@ public static class MasterDataPageSeeder
 
             var tenantIds = tenants.Count > 0 ? tenants.Select(t => t.Id).ToList() : [0L];
 
-            var allTenantGrantMenuIds = new List<long> { baseDataDir.Id };
+            var allTenantGrantMenuIds = new List<long> { baseDataDir.Id, mesDir.Id };
             var allExistingPages = await db.Queryable<LcPage>()
                 .Where(p => AllPageCodes.Contains(p.Code) && !p.IsDeleted)
                 .ToListAsync(ct);
@@ -88,7 +96,8 @@ public static class MasterDataPageSeeder
 
             foreach (var spec in specs)
             {
-                var config = spec.BuildConfig(baseDataDir.Id);
+                var parentDirId = MesPageCodes.Contains(spec.HeaderTable) ? mesDir.Id : baseDataDir.Id;
+                var config = spec.BuildConfig(parentDirId);
                 PageLookupEnhancementMigrator.ApplyToConfig(config);
                 PageConfigValidator.ValidateAndCompile(config);
 
@@ -98,7 +107,7 @@ public static class MasterDataPageSeeder
 
                 var (pageMenu, buttonMenus) = await EnsurePageMenuAndButtonsAsync(
                     db,
-                    baseDataDir.Id,
+                    parentDirId,
                     pageCode,
                     pageName,
                     spec.Icon,
@@ -277,6 +286,54 @@ public static class MasterDataPageSeeder
             Icon = "DatabaseOutlined",
             PermissionCode = null,
             Sort = 15,
+            Visible = true,
+            KeepAlive = false,
+            Client = MenuClient.All,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        await db.Insertable(dir).ExecuteCommandAsync(ct);
+        return dir;
+    }
+
+    private static async Task<SysMenu> EnsureMesDirectoryMenuAsync(
+        ISqlSugarClient db,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var existing = await db.Queryable<SysMenu>()
+            .Where(m => !m.IsDeleted && m.ParentId == 0 && m.Type == MenuType.Directory && (m.Path == "/mes" || m.Title == "生产制造"))
+            .FirstAsync(ct);
+
+        if (existing is not null)
+        {
+            if (existing.Title != "生产制造" || existing.Path != "/mes" || existing.Icon != "ToolOutlined" || existing.Sort != 25 || !existing.Visible)
+            {
+                existing.Title = "生产制造";
+                existing.Path = "/mes";
+                existing.Icon = "ToolOutlined";
+                existing.Sort = 25;
+                existing.Visible = true;
+                existing.Client = MenuClient.All;
+                existing.UpdatedAt = now;
+                await db.Updateable(existing)
+                    .UpdateColumns(m => new { m.Title, m.Path, m.Icon, m.Sort, m.Visible, m.Client, m.UpdatedAt })
+                    .ExecuteCommandAsync(ct);
+            }
+            return existing;
+        }
+
+        var dir = new SysMenu
+        {
+            Id = SnowFlakeSingle.Instance.NextId(),
+            ParentId = 0,
+            Type = MenuType.Directory,
+            Title = "生产制造",
+            Path = "/mes",
+            Component = null,
+            Icon = "ToolOutlined",
+            PermissionCode = null,
+            Sort = 25,
             Visible = true,
             KeepAlive = false,
             Client = MenuClient.All,

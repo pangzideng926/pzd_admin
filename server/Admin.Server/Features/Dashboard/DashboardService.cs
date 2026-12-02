@@ -1,5 +1,6 @@
 using System.Globalization;
 using Admin.Framework.Auth;
+using Admin.Framework.DataScope;
 using Admin.Framework.Tenancy;
 using Admin.Server.Features.Barcode.Entities;
 using Admin.Server.Features.Documents.Abstractions;
@@ -33,7 +34,8 @@ public sealed class DashboardService(
     ICurrentTenant currentTenant,
     IPermissionProvider permissionProvider,
     ITaskService taskService,
-    IParamResolver paramResolver) : IDashboardService
+    IParamResolver paramResolver,
+    IDataScopeContext? dataScopeContext = null) : IDashboardService
 {
     private delegate bool AnyPermissionPredicate(params string[] codes);
     private const int DefaultExpiryWarnDays = 30;
@@ -227,14 +229,31 @@ public sealed class DashboardService(
 
     private async Task<DashboardTodoCardDto> BuildPendingReceiveCardAsync(CancellationToken ct)
     {
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
+        if (hasWhScope && allowedWhIds.Count == 0)
+        {
+            return new DashboardTodoCardDto
+            {
+                Key = "pending_receive",
+                Title = "待收货",
+                Description = "已审核尚未完成收货的采购订单与送货单",
+                Count = 0,
+                TargetPath = $"/lc/{PurchaseDocTypes.Order}?docStatus=2&progress=0",
+                Severity = "normal",
+                Items = []
+            };
+        }
+
         var openOrders = await db.Queryable<WmsPurOrderHeader>()
             .Where(x => !x.IsDeleted && x.DocStatus == DocStatuses.Audited && x.Progress != DocProgresses.Completed)
+            .WhereIF(hasWhScope, x => x.WarehouseId == null || allowedWhIds.Contains(x.WarehouseId.Value))
             .OrderByDescending(x => x.CreatedAt)
             .Select(x => new { x.Id, x.DocNo, x.CreatedAt, x.DeliveryDate, x.Progress })
             .ToListAsync(ct);
 
         var openDeliveries = await db.Queryable<WmsPurDeliveryHeader>()
             .Where(x => !x.IsDeleted && x.DocStatus == DocStatuses.Audited && x.Progress != DocProgresses.Completed)
+            .WhereIF(hasWhScope, x => x.WarehouseId == null || allowedWhIds.Contains(x.WarehouseId.Value))
             .OrderByDescending(x => x.CreatedAt)
             .Select(x => new { x.Id, x.DocNo, x.CreatedAt, x.DeliveryDate, x.Progress })
             .ToListAsync(ct);
@@ -309,8 +328,15 @@ public sealed class DashboardService(
             }
 
             auditableDocTypes.Add(docType);
+            var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
+            if (hasWhScope && allowedWhIds.Count == 0)
+            {
+                return;
+            }
+
             var list = await db.Queryable<THeader>()
                 .Where(x => !x.IsDeleted && x.DocStatus == DocStatuses.Confirmed)
+                .WhereIF(hasWhScope, x => x.WarehouseId == null || allowedWhIds.Contains(x.WarehouseId.Value))
                 .OrderByDescending(x => x.ConfirmedAt ?? x.CreatedAt)
                 .Select(x => new { x.Id, x.DocNo, x.CreatedAt, x.ConfirmedAt })
                 .ToListAsync(ct);
@@ -383,13 +409,19 @@ public sealed class DashboardService(
 
     private async Task<DashboardTodoCardDto> BuildPendingTransferInCardAsync(CancellationToken ct)
     {
-        var list = await db.Queryable<WmsTransferHeader>()
-            .Where(x => !x.IsDeleted
-                && x.DocStatus == DocStatuses.Audited
-                && (x.TransferStatus == TransferStatuses.InTransit || x.TransferStatus == TransferStatuses.PartialIn))
-            .OrderByDescending(x => x.AuditedAt ?? x.CreatedAt)
-            .Select(x => new { x.Id, x.DocNo, x.TransferStatus, x.TransferDate, x.CreatedAt, x.AuditedAt })
-            .ToListAsync(ct);
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
+        var list = hasWhScope && allowedWhIds.Count == 0
+            ? []
+            : await db.Queryable<WmsTransferHeader>()
+                .Where(x => !x.IsDeleted
+                    && x.DocStatus == DocStatuses.Audited
+                    && (x.TransferStatus == TransferStatuses.InTransit || x.TransferStatus == TransferStatuses.PartialIn))
+                .WhereIF(hasWhScope, x =>
+                    (x.ToWarehouseId != null && allowedWhIds.Contains(x.ToWarehouseId.Value))
+                    || (x.WarehouseId != null && allowedWhIds.Contains(x.WarehouseId.Value)))
+                .OrderByDescending(x => x.AuditedAt ?? x.CreatedAt)
+                .Select(x => new { x.Id, x.DocNo, x.TransferStatus, x.TransferDate, x.CreatedAt, x.AuditedAt })
+                .ToListAsync(ct);
 
         var items = list.Take(MaxTodoPreviewItems).Select(x => new DashboardTodoItemDto
         {
@@ -419,11 +451,15 @@ public sealed class DashboardService(
 
     private async Task<DashboardTodoCardDto> BuildPendingIqcCardAsync(CancellationToken ct)
     {
-        var list = await db.Queryable<WmsPurIqcHeader>()
-            .Where(x => !x.IsDeleted && x.DocStatus < DocStatuses.Audited)
-            .OrderByDescending(x => x.CreatedAt)
-            .Select(x => new { x.Id, x.DocNo, x.DocStatus, x.Conclusion, x.InspectDate, x.CreatedAt })
-            .ToListAsync(ct);
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
+        var list = hasWhScope && allowedWhIds.Count == 0
+            ? []
+            : await db.Queryable<WmsPurIqcHeader>()
+                .Where(x => !x.IsDeleted && x.DocStatus < DocStatuses.Audited)
+                .WhereIF(hasWhScope, x => x.WarehouseId == null || allowedWhIds.Contains(x.WarehouseId.Value))
+                .OrderByDescending(x => x.CreatedAt)
+                .Select(x => new { x.Id, x.DocNo, x.DocStatus, x.Conclusion, x.InspectDate, x.CreatedAt })
+                .ToListAsync(ct);
 
         var items = list.Take(MaxTodoPreviewItems).Select(x => new DashboardTodoItemDto
         {
@@ -451,11 +487,15 @@ public sealed class DashboardService(
 
     private async Task<DashboardTodoCardDto> BuildPendingMrbCardAsync(CancellationToken ct)
     {
-        var list = await db.Queryable<QmNonconformingReview>()
-            .Where(x => !x.IsDeleted && x.Status == NonconformingReviewStatuses.Pending)
-            .OrderByDescending(x => x.CreatedAt)
-            .Select(x => new { x.Id, x.ReviewNo, x.IqcDocNo, x.Qty, x.DefectDesc, x.CreatedAt })
-            .ToListAsync(ct);
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
+        var list = hasWhScope && allowedWhIds.Count == 0
+            ? []
+            : await db.Queryable<QmNonconformingReview>()
+                .Where(x => !x.IsDeleted && x.Status == NonconformingReviewStatuses.Pending)
+                .WhereIF(hasWhScope, x => allowedWhIds.Contains(x.WarehouseId))
+                .OrderByDescending(x => x.CreatedAt)
+                .Select(x => new { x.Id, x.ReviewNo, x.IqcDocNo, x.Qty, x.DefectDesc, x.CreatedAt })
+                .ToListAsync(ct);
 
         var items = list.Take(MaxTodoPreviewItems).Select(x => new DashboardTodoItemDto
         {
@@ -517,6 +557,12 @@ public sealed class DashboardService(
     private async Task<(int Total, IReadOnlyList<DashboardLowStockItemDto> Items)> BuildLowStockAlertsAsync(
         CancellationToken ct)
     {
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
+        if (hasWhScope && allowedWhIds.Count == 0)
+        {
+            return (0, []);
+        }
+
         var materials = await db.Queryable<MdMaterial>()
             .Where(m => !m.IsDeleted && m.Status == 1 && m.SafetyStock > 0)
             .Select(m => new { m.Id, m.Code, m.Name, m.Spec, m.SafetyStock })
@@ -529,6 +575,7 @@ public sealed class DashboardService(
 
         var balances = await db.Queryable<InvBalance>()
             .Where(b => !b.IsDeleted && !b.NeedsCheck)
+            .WhereIF(hasWhScope, b => allowedWhIds.Contains(b.WarehouseId))
             .Select(b => new { b.MaterialId, b.OnHand, b.Locked })
             .ToListAsync(ct);
 
@@ -574,6 +621,12 @@ public sealed class DashboardService(
     private async Task<(int Total, int ExpiredTotal, IReadOnlyList<DashboardExpiringItemDto> Items)>
         BuildExpiringAlertsAsync(DateTime today, int warnDays, CancellationToken ct)
     {
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
+        if (hasWhScope && allowedWhIds.Count == 0)
+        {
+            return (0, 0, []);
+        }
+
         var cutoff = today.AddDays(warnDays);
 
         var barcodes = await db.Queryable<BcBarcode>()
@@ -583,6 +636,7 @@ public sealed class DashboardService(
                 && b.ExpireDate != null
                 && b.MaterialId != null
                 && b.Qty > 0)
+            .WhereIF(hasWhScope, b => b.WarehouseId != null && allowedWhIds.Contains(b.WarehouseId.Value))
             .Select(b => new
             {
                 b.Code,
@@ -597,6 +651,7 @@ public sealed class DashboardService(
 
         var nonBarcodeBalances = await db.Queryable<InvBalance>()
             .Where(b => !b.IsDeleted && !b.NeedsCheck && b.OnHand > 0 && b.FirstInDate != null)
+            .WhereIF(hasWhScope, b => allowedWhIds.Contains(b.WarehouseId))
             .Select(b => new
             {
                 b.MaterialId,
@@ -769,6 +824,12 @@ public sealed class DashboardService(
     {
         var items = new List<DashboardOverdueDocItemDto>();
 
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
+        if (hasWhScope && allowedWhIds.Count == 0)
+        {
+            return (0, []);
+        }
+
         if (hasAnyPerm("lc:pur_order:select", "lc:pur_receive:create"))
         {
             var rows = await db.Queryable<WmsPurOrderHeader>()
@@ -776,6 +837,7 @@ public sealed class DashboardService(
                     && x.DocStatus <= DocStatuses.Audited
                     && x.Progress != DocProgresses.Completed
                     && x.DeliveryDate != null)
+                .WhereIF(hasWhScope, x => x.WarehouseId == null || allowedWhIds.Contains(x.WarehouseId.Value))
                 .Select(x => new { x.Id, x.DocNo, x.DeliveryDate, x.DocStatus })
                 .ToListAsync(ct);
 
@@ -809,6 +871,7 @@ public sealed class DashboardService(
                     && x.DocStatus <= DocStatuses.Audited
                     && x.Progress != DocProgresses.Completed
                     && x.DeliveryDate != null)
+                .WhereIF(hasWhScope, x => x.WarehouseId == null || allowedWhIds.Contains(x.WarehouseId.Value))
                 .Select(x => new { x.Id, x.DocNo, x.DeliveryDate, x.DocStatus })
                 .ToListAsync(ct);
 
@@ -842,6 +905,7 @@ public sealed class DashboardService(
                     && x.DocStatus <= DocStatuses.Audited
                     && x.Progress != DocProgresses.Completed
                     && x.DeliveryDate != null)
+                .WhereIF(hasWhScope, x => x.WarehouseId == null || allowedWhIds.Contains(x.WarehouseId.Value))
                 .Select(x => new { x.Id, x.DocNo, x.DeliveryDate, x.DocStatus })
                 .ToListAsync(ct);
 
@@ -875,6 +939,7 @@ public sealed class DashboardService(
                     && x.DocStatus <= DocStatuses.Audited
                     && x.Progress != DocProgresses.Completed
                     && x.PlanDate != null)
+                .WhereIF(hasWhScope, x => x.WarehouseId == null || allowedWhIds.Contains(x.WarehouseId.Value))
                 .Select(x => new { x.Id, x.DocNo, x.PlanDate, x.DocStatus })
                 .ToListAsync(ct);
 
@@ -906,6 +971,7 @@ public sealed class DashboardService(
             var rows = await db.Queryable<InvInTransit>()
                 .Where(x => !x.IsDeleted
                     && (x.Status == InventoryInTransitStatuses.Open || x.Status == InventoryInTransitStatuses.Partial))
+                .WhereIF(hasWhScope, x => allowedWhIds.Contains(x.FromWarehouseId) || allowedWhIds.Contains(x.ToWarehouseId))
                 .Select(x => new { x.SourceId, x.SourceNo, x.DispatchedAt, x.Qty, x.ConfirmedQty })
                 .ToListAsync(ct);
 
@@ -976,6 +1042,7 @@ public sealed class DashboardService(
         DateTime today,
         CancellationToken ct)
     {
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
         var startDate = today.AddDays(-(days - 1));
         var queryStart = startDate.AddDays(-2);
 
@@ -985,18 +1052,21 @@ public sealed class DashboardService(
                 .ToListAsync(ct))
             .ToHashSet();
 
-        var ledgers = await db.Queryable<InvLedger>()
-            .Where(l => !l.IsDeleted && l.ReversalOfId == null && l.OccurredAt >= queryStart)
-            .Select(l => new
-            {
-                l.Id,
-                l.WarehouseId,
-                l.ChangeType,
-                l.Direction,
-                l.Qty,
-                l.OccurredAt
-            })
-            .ToListAsync(ct);
+        var ledgers = hasWhScope && allowedWhIds.Count == 0
+            ? []
+            : await db.Queryable<InvLedger>()
+                .Where(l => !l.IsDeleted && l.ReversalOfId == null && l.OccurredAt >= queryStart)
+                .WhereIF(hasWhScope, l => allowedWhIds.Contains(l.WarehouseId))
+                .Select(l => new
+                {
+                    l.Id,
+                    l.WarehouseId,
+                    l.ChangeType,
+                    l.Direction,
+                    l.Qty,
+                    l.OccurredAt
+                })
+                .ToListAsync(ct);
 
         var effective = ledgers
             .Where(l => !reversedOriginIds.Contains(l.Id))
@@ -1116,6 +1186,18 @@ public sealed class DashboardService(
             ChangeTypeBreakdown = changeTypeBreakdown,
             WarehouseBreakdown = warehouseBreakdown
         };
+    }
+
+    private bool TryGetRestrictedWarehouses(out IReadOnlyList<long> allowedWhIds)
+    {
+        if (dataScopeContext is { IsFilterEnabled: true } && !dataScopeContext.Current.IsAllWarehouses)
+        {
+            allowedWhIds = dataScopeContext.Current.AllowedWarehouseIds;
+            return true;
+        }
+
+        allowedWhIds = [];
+        return false;
     }
 
     private static DateTime NormalizeLocalDate(DateTime value)

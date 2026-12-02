@@ -3,6 +3,7 @@ using Admin.Server.Features.Documents.Core;
 using Admin.Server.Features.Documents.Gates;
 using Admin.Server.Features.Documents.SystemBinding;
 using Admin.Server.Features.LowCode.SystemBinding;
+using Admin.Server.Features.System.Params;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -23,6 +24,7 @@ public static class DocumentServiceExtensions
         services.TryAddSingleton<IDocTypeRegistry, DocTypeRegistry>();
         services.TryAddScoped<DocumentRepository>();
         services.TryAddScoped<IDocumentCommands, DocumentCommandService>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IParamDefinitionProvider, DocumentParamDefinitionProvider>());
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentGate, LinesNotEmptyGate>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentGate, MaterialEnabledGate>());

@@ -114,6 +114,7 @@ export interface TenantDto {
   name: string;
   code: string;
   status: number;
+  enableMes?: boolean;
   expireAt?: string | null;
   adminUserId?: string | null;
   createdAt?: string;
@@ -123,6 +124,7 @@ export interface TenantSaveRequest {
   name: string;
   code: string;
   status: number;
+  enableMes?: boolean;
   expireAt?: string | null;
   adminAccount?: string;
   adminPassword?: string;
@@ -180,6 +182,8 @@ export interface UserDto {
   isTenantAdmin: boolean;
   roleIds?: string[];
   postIds?: string[];
+  warehouseIds?: string[];
+  warehouseNames?: string[];
   createdAt?: string;
 }
 
@@ -193,6 +197,7 @@ export interface UserSaveRequest {
   status: number;
   roleIds?: string[];
   postIds?: string[];
+  warehouseIds?: string[];
 }
 
 export interface RoleDto {

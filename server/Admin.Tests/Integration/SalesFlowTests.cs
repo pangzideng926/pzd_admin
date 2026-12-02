@@ -710,7 +710,7 @@ public sealed class SalesFlowTests
         await ConfirmAndAuditAsync(client, adminToken, SalesDocTypes.Delivery, deliveryId);
 
         // 2. 无源退货审核：无 lc:sal_return:action:audit_no_source 返回 403，有权限用户放行
-        var noPermAccount = await CreateReturnAuditUserAsync(app, fx.TenantId, fx.OrgId, includeNoSourcePerm: false);
+        var noPermAccount = await CreateReturnAuditUserAsync(app, fx.TenantId, fx.OrgId, includeNoSourcePerm: false, fx.WarehouseId);
         var noPermToken = await LoginAsync(client, noPermAccount, "Test@12345");
 
         var (noSrcRetId, _) = await CreateDocAsync(client, noPermToken, SalesDocTypes.Return, new
@@ -738,7 +738,7 @@ public sealed class SalesFlowTests
         forbiddenAuditRes.StatusCode.Should().Be(HttpStatusCode.Forbidden, await forbiddenAuditRes.Content.ReadAsStringAsync());
 
         // 具备 lc:sal_return:action:audit_no_source 权限的用户可审核放行
-        var withPermAccount = await CreateReturnAuditUserAsync(app, fx.TenantId, fx.OrgId, includeNoSourcePerm: true);
+        var withPermAccount = await CreateReturnAuditUserAsync(app, fx.TenantId, fx.OrgId, includeNoSourcePerm: true, fx.WarehouseId);
         var withPermToken = await LoginAsync(client, withPermAccount, "Test@12345");
         var allowedAuditRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{SalesDocTypes.Return}/status", withPermToken, new { ids = new[] { noSrcRetId }, to = 2 }));
         allowedAuditRes.StatusCode.Should().Be(HttpStatusCode.OK, await allowedAuditRes.Content.ReadAsStringAsync());
@@ -1223,7 +1223,8 @@ public sealed class SalesFlowTests
         SalesAppFactory app,
         long tenantId,
         long orgId,
-        bool includeNoSourcePerm)
+        bool includeNoSourcePerm,
+        long warehouseId = 0)
     {
         await using var scope = app.Factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
@@ -1270,6 +1271,19 @@ public sealed class SalesFlowTests
                 CreatedAt = now,
                 UpdatedAt = now
             }).ExecuteCommandAsync();
+
+            if (warehouseId > 0)
+            {
+                await db.Insertable(new SysUserWarehouse
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = tenantId,
+                    UserId = user.Id,
+                    WarehouseId = warehouseId,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                }).ExecuteCommandAsync();
+            }
 
             var allowedPerms = new List<string>
             {

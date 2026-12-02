@@ -1,4 +1,5 @@
 using Admin.Framework.Auth;
+using Admin.Framework.DataScope;
 using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
@@ -29,7 +30,8 @@ public sealed class NonconformingReviewService(
     IDocumentCommands documentCommandService,
     IInventoryPostingKernel postingKernel,
     ITaskService taskService,
-    TimeProvider? timeProvider = null) : INonconformingReviewService
+    TimeProvider? timeProvider = null,
+    IDataScopeContext? dataScopeContext = null) : INonconformingReviewService
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
@@ -53,8 +55,12 @@ public sealed class NonconformingReviewService(
                 .ToListAsync(ct);
         }
 
+        var isWarehouseFiltered = dataScopeContext is { IsFilterEnabled: true } && !dataScopeContext.Current.IsAllWarehouses;
+        var allowedWhIds = isWarehouseFiltered ? dataScopeContext!.Current.AllowedWarehouseIds : [];
+
         var sugarQuery = db.Queryable<QmNonconformingReview>()
             .Where(r => r.TenantId == tenantId && !r.IsDeleted)
+            .WhereIF(isWarehouseFiltered, r => allowedWhIds.Contains(r.WarehouseId))
             .WhereIF(!string.IsNullOrEmpty(status), r => r.Status == status)
             .WhereIF(!string.IsNullOrEmpty(disposition), r => r.Disposition == disposition)
             .WhereIF(!string.IsNullOrEmpty(keyword), r =>
@@ -71,10 +77,12 @@ public sealed class NonconformingReviewService(
 
         var pendingCount = await db.Queryable<QmNonconformingReview>()
             .Where(r => r.TenantId == tenantId && !r.IsDeleted && r.Status == NonconformingReviewStatuses.Pending)
+            .WhereIF(isWarehouseFiltered, r => allowedWhIds.Contains(r.WarehouseId))
             .CountAsync(ct);
 
         var disposedCount = await db.Queryable<QmNonconformingReview>()
             .Where(r => r.TenantId == tenantId && !r.IsDeleted && r.Status == NonconformingReviewStatuses.Disposed)
+            .WhereIF(isWarehouseFiltered, r => allowedWhIds.Contains(r.WarehouseId))
             .CountAsync(ct);
 
         var dtos = await MapDtosAsync(rows, tenantId, ct);
@@ -122,6 +130,12 @@ public sealed class NonconformingReviewService(
                 .Where(r => r.Id == id && r.TenantId == tenantId && !r.IsDeleted)
                 .FirstAsync(ct)
                 ?? throw new BizException($"不合格品评审单 {id} 不存在", 404, 404);
+
+            if (dataScopeContext is { IsFilterEnabled: true } && !dataScopeContext.Current.IsAllWarehouses
+                && !dataScopeContext.Current.HasWarehouseAccess(review.WarehouseId))
+            {
+                throw new BizException("当前用户无权处置该仓库的不合格品评审单", 403, 403);
+            }
 
             if (!string.Equals(review.Status, NonconformingReviewStatuses.Pending, StringComparison.OrdinalIgnoreCase))
             {

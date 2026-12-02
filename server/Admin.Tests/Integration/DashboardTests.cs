@@ -161,6 +161,7 @@ public sealed class DashboardTests
         long tenantId;
         long orgId;
         long adminUserId;
+        long iqcWarehouseId;
         List<long> iqcMenuIds;
 
         await using (var scope = app.Factory.Services.CreateAsyncScope())
@@ -181,6 +182,19 @@ public sealed class DashboardTests
                 adminUserId = adminUser.Id;
 
                 var now = DateTime.UtcNow;
+                var iqcWh = new MdWarehouse
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = tenantId,
+                    Code = $"WH-IQC-{Guid.NewGuid():N}"[..16],
+                    Name = "检验待检仓",
+                    Type = WarehouseTypes.Normal,
+                    Status = MasterDataStatus.Enabled,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                await db.Insertable(iqcWh).ExecuteCommandAsync();
+                iqcWarehouseId = iqcWh.Id;
 
                 // 种入 1 条已确认待审核的采购订单、1 条待检验的 IQC、1 条在途调拨单、1 个超期销售订单
                 await db.Insertable(new WmsPurOrderHeader
@@ -203,6 +217,7 @@ public sealed class DashboardTests
                     Id = SnowFlakeSingle.Instance.NextId(),
                     TenantId = tenantId,
                     OrgId = orgId,
+                    WarehouseId = iqcWarehouseId,
                     DocNo = "IQC-DASH-001",
                     DocType = PurchaseDocTypes.Iqc,
                     DocStatus = DocStatuses.Draft,
@@ -273,7 +288,8 @@ public sealed class DashboardTests
             password = "IqcUser@123",
             name = "张质检",
             status = 1,
-            roleIds = new[] { roleId }
+            roleIds = new[] { roleId },
+            warehouseIds = new[] { iqcWarehouseId }
         }));
         var userRaw = await userRes.Content.ReadAsStringAsync();
         userRes.StatusCode.Should().Be(HttpStatusCode.OK, userRaw);

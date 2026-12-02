@@ -52,7 +52,8 @@ public sealed partial class PdaAppService(
     ICurrentTenant currentTenant,
     PdaIdempotencyService idempotencyService,
     PdaBizDedupService bizDedupService,
-    ITransitionExecutionService? transitionExecutionService = null)
+    ITransitionExecutionService? transitionExecutionService = null,
+    IDataScopeContext? dataScopeContext = null)
 {
     [GeneratedRegex("^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.Compiled)]
     private static partial Regex SafeSqlIdentRegex();
@@ -389,8 +390,13 @@ public sealed partial class PdaAppService(
                     ct);
 
                 var groupedPulls = await BuildPullCandidateTodosAsync(pullResp.Items, ct);
+                var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
                 foreach (var dto in groupedPulls)
                 {
+                    if (hasWhScope && (allowedWhIds.Count == 0 || (dto.WarehouseId is > 0 && !allowedWhIds.Contains(dto.WarehouseId.Value))))
+                    {
+                        continue;
+                    }
                     if (seenDocKeys.Add($"{dto.TodoKind}:{dto.SourcePage}:{dto.Id}"))
                     {
                         items.Add(dto);
@@ -444,6 +450,19 @@ public sealed partial class PdaAppService(
 
         var doc = await documentCommands.GetByIdAsync(def.Code, id, ct)
             ?? throw new BizException("单据不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+        if (TryGetRestrictedWarehouses(out var allowedWhIds))
+        {
+            var hasAccess = allowedWhIds.Count > 0 && (
+                (doc.WarehouseId is > 0 && allowedWhIds.Contains(doc.WarehouseId.Value))
+                || (doc.ToWarehouseId is > 0 && allowedWhIds.Contains(doc.ToWarehouseId.Value))
+                || doc.Lines.Any(l => (l.WarehouseId is > 0 && allowedWhIds.Contains(l.WarehouseId.Value))
+                                      || (l.ToWarehouseId is > 0 && allowedWhIds.Contains(l.ToWarehouseId.Value))));
+            if (!hasAccess && (doc.WarehouseId is > 0 || doc.ToWarehouseId is > 0 || doc.Lines.Any(l => l.WarehouseId is > 0 || l.ToWarehouseId is > 0)))
+            {
+                throw new BizException("当前用户无权查看所选仓库的单据", StatusCodes.Status403Forbidden, StatusCodes.Status403Forbidden);
+            }
+        }
 
         var matIds = doc.Lines.Select(l => l.MaterialId).Where(x => x > 0).Distinct().ToList();
         var uomIds = doc.Lines.Where(l => l.UomId is > 0).Select(l => l.UomId!.Value).Distinct().ToList();
@@ -1003,15 +1022,19 @@ public sealed partial class PdaAppService(
         RequireActor();
         var kw = keyword?.Trim();
         var wt = type?.Trim();
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
 
-        var list = await db.Queryable<MdWarehouse>()
-            .Where(w => w.Status == MasterDataStatus.Enabled)
-            .WhereIF(!string.IsNullOrEmpty(wt), w => w.Type == wt!)
-            .WhereIF(!string.IsNullOrEmpty(kw), w => w.Code.Contains(kw!) || w.Name.Contains(kw!))
-            .OrderBy(w => w.Code)
-            .OrderBy(w => w.Id)
-            .Take(200)
-            .ToListAsync(ct);
+        var list = hasWhScope && allowedWhIds.Count == 0
+            ? []
+            : await db.Queryable<MdWarehouse>()
+                .Where(w => w.Status == MasterDataStatus.Enabled)
+                .WhereIF(hasWhScope, w => allowedWhIds.Contains(w.Id))
+                .WhereIF(!string.IsNullOrEmpty(wt), w => w.Type == wt!)
+                .WhereIF(!string.IsNullOrEmpty(kw), w => w.Code.Contains(kw!) || w.Name.Contains(kw!))
+                .OrderBy(w => w.Code)
+                .OrderBy(w => w.Id)
+                .Take(200)
+                .ToListAsync(ct);
 
         return list.Select(w => new PdaWarehouseOptionDto
         {
@@ -1030,16 +1053,20 @@ public sealed partial class PdaAppService(
     {
         RequireActor();
         var kw = keyword?.Trim();
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
 
-        var list = await db.Queryable<MdLocation>()
-            .Where(l => l.Status == MasterDataStatus.Enabled)
-            .WhereIF(warehouseId is > 0, l => l.WarehouseId == warehouseId!.Value)
-            .WhereIF(!string.IsNullOrEmpty(kw), l => l.Code.Contains(kw!) || l.Name.Contains(kw!))
-            .OrderByDescending(l => l.IsDefault)
-            .OrderBy(l => l.Code)
-            .OrderBy(l => l.Id)
-            .Take(300)
-            .ToListAsync(ct);
+        var list = hasWhScope && allowedWhIds.Count == 0
+            ? []
+            : await db.Queryable<MdLocation>()
+                .Where(l => l.Status == MasterDataStatus.Enabled)
+                .WhereIF(hasWhScope, l => allowedWhIds.Contains(l.WarehouseId))
+                .WhereIF(warehouseId is > 0, l => l.WarehouseId == warehouseId!.Value)
+                .WhereIF(!string.IsNullOrEmpty(kw), l => l.Code.Contains(kw!) || l.Name.Contains(kw!))
+                .OrderByDescending(l => l.IsDefault)
+                .OrderBy(l => l.Code)
+                .OrderBy(l => l.Id)
+                .Take(300)
+                .ToListAsync(ct);
 
         return list.Select(l => new PdaLocationOptionDto
         {
@@ -1665,13 +1692,43 @@ public sealed partial class PdaAppService(
             ? " AND \"progress\" = 0" + (hasDiffDocCol ? " AND \"diff_doc_id\" IS NULL" : string.Empty)
             : " AND \"progress\" != @completed";
 
-        var hdrDt = await db.Ado.GetDataTableAsync(
-            $"SELECT * FROM \"{headerTable}\" WHERE \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 AND {statusFilter}{extraFilter} ORDER BY \"id\" DESC LIMIT 100",
-            new[]
+        var sqlParams = new List<SugarParameter>
+        {
+            new("@tenantId", tenantId),
+            new("@completed", DocProgresses.Completed)
+        };
+
+        var whScopeSql = string.Empty;
+        if (TryGetRestrictedWarehouses(out var allowedWhIds))
+        {
+            var colInfos = db.DbMaintenance.GetColumnInfosByTableName(headerTable, false);
+            var hasWhCol = colInfos.Any(c => string.Equals(c.DbColumnName, "warehouse_id", StringComparison.OrdinalIgnoreCase));
+            var hasToWhCol = colInfos.Any(c => string.Equals(c.DbColumnName, "to_warehouse_id", StringComparison.OrdinalIgnoreCase));
+            if (hasWhCol || hasToWhCol)
             {
-                new SugarParameter("@tenantId", tenantId),
-                new SugarParameter("@completed", DocProgresses.Completed)
-            });
+                if (allowedWhIds.Count == 0)
+                {
+                    return [];
+                }
+                var whParams = new List<string>(allowedWhIds.Count);
+                for (var wi = 0; wi < allowedWhIds.Count; wi++)
+                {
+                    var wp = $"@pda_wh_{wi}";
+                    whParams.Add(wp);
+                    sqlParams.Add(new SugarParameter(wp, allowedWhIds[wi]));
+                }
+                var inClause = string.Join(", ", whParams);
+                whScopeSql = hasWhCol && hasToWhCol
+                    ? $" AND (\"warehouse_id\" IN ({inClause}) OR \"to_warehouse_id\" IN ({inClause}))"
+                    : hasWhCol
+                        ? $" AND \"warehouse_id\" IN ({inClause})"
+                        : $" AND \"to_warehouse_id\" IN ({inClause})";
+            }
+        }
+
+        var hdrDt = await db.Ado.GetDataTableAsync(
+            $"SELECT * FROM \"{headerTable}\" WHERE \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 AND {statusFilter}{extraFilter}{whScopeSql} ORDER BY \"id\" DESC LIMIT 100",
+            sqlParams.ToArray());
 
         if (hdrDt.Rows.Count == 0)
         {
@@ -2186,6 +2243,18 @@ public sealed partial class PdaAppService(
             DocAction.Save => PermissionActions.Update,
             _ => PermissionActions.Other
         };
+    }
+
+    private bool TryGetRestrictedWarehouses(out IReadOnlyList<long> allowedWhIds)
+    {
+        if (dataScopeContext is { IsFilterEnabled: true } && !dataScopeContext.Current.IsAllWarehouses)
+        {
+            allowedWhIds = dataScopeContext.Current.AllowedWarehouseIds;
+            return true;
+        }
+
+        allowedWhIds = [];
+        return false;
     }
 
     private static bool TryGetLong(Dictionary<string, object?> dict, string key, out long value)

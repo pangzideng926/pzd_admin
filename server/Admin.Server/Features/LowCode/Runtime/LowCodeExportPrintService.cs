@@ -110,7 +110,7 @@ public sealed class LowCodeExportPrintService(
         var hasAudit = isExcel && LowCodeTableSchemaHelper.HasDocStatusColumn(config, headerSchema.SystemSource);
 
         var parameters = new List<SugarParameter>();
-        var whereBuilder = BuildBaseWhereClause(tenantId, userId, parameters);
+        var whereBuilder = BuildBaseWhereClause(tenantId, userId, parameters, headerSchema, config);
         var skipQuery = false;
 
         if (request.Ids is { Count: > 0 })
@@ -236,7 +236,7 @@ public sealed class LowCodeExportPrintService(
         var fieldPermissions = await fieldPermissionProvider.GetFieldPermissionsAsync(page.Id, userId, tenantId, ct);
         var headerSchema = LowCodeTableSchemaHelper.ResolveHeaderSchema(page.Code, config, systemSourceRegistry);
 
-        var rawHeaders = await LoadRawHeadersByIdsAsync(headerSchema.PhysicalTable, distinctIds, tenantId, userId);
+        var rawHeaders = await LoadRawHeadersByIdsAsync(headerSchema, config, distinctIds, tenantId, userId);
         if (rawHeaders.Count == 0)
             return [];
 
@@ -360,7 +360,7 @@ public sealed class LowCodeExportPrintService(
         var headerFields = config.Header?.Fields ?? [];
 
         var parameters = new List<SugarParameter>();
-        var whereBuilder = BuildBaseWhereClause(tenantId, userId, parameters);
+        var whereBuilder = BuildBaseWhereClause(tenantId, userId, parameters, headerSchema, config);
         LowCodeTableSchemaHelper.ApplyConditionsAndKeyword(
             db,
             page.Code,
@@ -465,12 +465,18 @@ public sealed class LowCodeExportPrintService(
         return (page, config);
     }
 
-    private StringBuilder BuildBaseWhereClause(long tenantId, long userId, List<SugarParameter> parameters)
+    private StringBuilder BuildBaseWhereClause(
+        long tenantId,
+        long userId,
+        List<SugarParameter> parameters,
+        ResolvedHeaderSchema headerSchema,
+        PageConfig config)
     {
         var whereBuilder = new StringBuilder();
         whereBuilder.Append("\"is_deleted\" = 0 AND \"tenant_id\" = @sys_tenant_id");
         parameters.Add(new SugarParameter("@sys_tenant_id", tenantId));
         AppendDataScopePredicate(whereBuilder, parameters, userId);
+        LowCodeTableSchemaHelper.AppendWarehouseScopePredicate(whereBuilder, parameters, dataScopeContext, headerSchema, config);
         return whereBuilder;
     }
 
@@ -509,7 +515,8 @@ public sealed class LowCodeExportPrintService(
     }
 
     private async Task<List<Dictionary<string, object?>>> LoadRawHeadersByIdsAsync(
-        string physicalHeaderTable,
+        ResolvedHeaderSchema headerSchema,
+        PageConfig config,
         IReadOnlyList<long> ids,
         long tenantId,
         long userId)
@@ -526,8 +533,9 @@ public sealed class LowCodeExportPrintService(
         var whereBuilder = new StringBuilder(
             $"\"id\" IN ({string.Join(", ", idPlaceholders)}) AND \"is_deleted\" = 0 AND \"tenant_id\" = @sys_tenant_id");
         AppendDataScopePredicate(whereBuilder, parameters, userId);
+        LowCodeTableSchemaHelper.AppendWarehouseScopePredicate(whereBuilder, parameters, dataScopeContext, headerSchema, config);
 
-        var sql = $"SELECT * FROM {QuoteIdent(physicalHeaderTable)} WHERE {whereBuilder}";
+        var sql = $"SELECT * FROM {QuoteIdent(headerSchema.PhysicalTable)} WHERE {whereBuilder}";
         var table = await db.Ado.GetDataTableAsync(sql, parameters.ToArray());
         return table.Rows.Cast<DataRow>().Select(DataRowToDictionary).ToList();
     }

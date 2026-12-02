@@ -966,7 +966,7 @@ public sealed class PurchaseReceivingIntegrationTests
         receiptAfterReturn.GetProperty("lines")[0].GetProperty("returned_qty").GetDecimal().Should().Be(2m);
 
         // 4. 无源退货审核无 lc:pur_return:action:audit_no_source 权限应返回 403
-        var noPermAccount = await CreateUserWithReturnAuditWithoutNoSourceAsync(app, fx.TenantId, fx.OrgId);
+        var noPermAccount = await CreateUserWithReturnAuditWithoutNoSourceAsync(app, fx.TenantId, fx.OrgId, fx.WarehouseId);
         var noPermToken = await LoginAsync(client, noPermAccount, "Test@12345");
 
         var (noSrcRetId, _) = await CreateDocAsync(client, noPermToken, PurchaseDocTypes.Return, new
@@ -1226,7 +1226,7 @@ public sealed class PurchaseReceivingIntegrationTests
         detail.GetProperty("total_amount").GetDecimal().Should().Be(250m);
     }
 
-    private static async Task<string> CreateUserWithReturnAuditWithoutNoSourceAsync(PurchaseAppFactory app, long tenantId, long orgId)
+    private static async Task<string> CreateUserWithReturnAuditWithoutNoSourceAsync(PurchaseAppFactory app, long tenantId, long orgId, long warehouseId)
     {
         await using var scope = app.Factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
@@ -1269,6 +1269,16 @@ public sealed class PurchaseReceivingIntegrationTests
                 TenantId = tenantId,
                 UserId = user.Id,
                 RoleId = role.Id,
+                CreatedAt = now,
+                UpdatedAt = now
+            }).ExecuteCommandAsync();
+
+            await db.Insertable(new SysUserWarehouse
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenantId,
+                UserId = user.Id,
+                WarehouseId = warehouseId,
                 CreatedAt = now,
                 UpdatedAt = now
             }).ExecuteCommandAsync();

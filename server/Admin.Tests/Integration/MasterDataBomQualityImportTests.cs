@@ -123,6 +123,14 @@ public sealed class MasterDataBomQualityImportTests
             var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
             MasterDataSchemaMigrator.InitializeTables(db);
             await MasterDataPageSeeder.SeedAsync(db);
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                await db.Updateable<SysTenant>()
+                    .SetColumns(t => t.EnableMes == true)
+                    .Where(t => t.Code == "default" && !t.IsDeleted)
+                    .ExecuteCommandAsync();
+            }
         }
 
         public void Dispose()
@@ -283,10 +291,19 @@ public sealed class MasterDataBomQualityImportTests
                     .FirstAsync(m => !m.IsDeleted && m.Type == MenuType.Directory && m.Title == "基础数据");
                 baseDataDir.Should().NotBeNull();
 
-                var childMenus = await db.Queryable<SysMenu>()
+                var baseChildMenus = await db.Queryable<SysMenu>()
                     .Where(m => !m.IsDeleted && m.ParentId == baseDataDir.Id && m.Type == MenuType.Menu)
                     .ToListAsync();
-                childMenus.Should().HaveCount(15);
+                baseChildMenus.Should().HaveCount(12);
+
+                var mesDir = await db.Queryable<SysMenu>()
+                    .FirstAsync(m => !m.IsDeleted && m.Type == MenuType.Directory && m.Path == "/mes");
+                mesDir.Should().NotBeNull();
+
+                var mesChildMenus = await db.Queryable<SysMenu>()
+                    .Where(m => !m.IsDeleted && m.ParentId == mesDir.Id && m.Type == MenuType.Menu)
+                    .ToListAsync();
+                mesChildMenus.Should().HaveCount(3);
 
                 var defaultTenantId = await GetDefaultTenantIdAsync(db);
                 var publishedPages = await db.Queryable<LcPage>()

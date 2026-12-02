@@ -74,6 +74,7 @@ interface UserFormState {
   status: number;
   roleIds: string[];
   postIds: string[];
+  warehouseIds: string[];
 }
 
 type UserFormErrors = Partial<Record<keyof UserFormState, string>>;
@@ -252,6 +253,7 @@ function createInitialUserFormState(
       status: source.status,
       roleIds: source.roleIds ?? [],
       postIds: source.postIds ?? [],
+      warehouseIds: source.warehouseIds ?? [],
     };
   }
   return {
@@ -264,6 +266,7 @@ function createInitialUserFormState(
     status: 1,
     roleIds: [],
     postIds: [],
+    warehouseIds: [],
   };
 }
 
@@ -275,8 +278,10 @@ interface UserFormSheetContentProps {
   orgSelectNodes: readonly TreeNodeData[];
   roleOptions: readonly MultiSelectOption[];
   postOptions: readonly MultiSelectOption[];
+  warehouseOptions: readonly MultiSelectOption[];
   rolesLoading: boolean;
   postsLoading: boolean;
+  warehousesLoading: boolean;
   isSubmitting: boolean;
   onCancel: () => void;
   onSubmit: (values: UserFormState) => void;
@@ -290,8 +295,10 @@ function UserFormSheetContent({
   orgSelectNodes,
   roleOptions,
   postOptions,
+  warehouseOptions,
   rolesLoading,
   postsLoading,
+  warehousesLoading,
   isSubmitting,
   onCancel,
   onSubmit,
@@ -514,6 +521,20 @@ function UserFormSheetContent({
                 loading={postsLoading}
               />
             </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="user-warehouses">负责仓库</Label>
+              <MultiSelectField
+                id="user-warehouses"
+                options={warehouseOptions}
+                value={formState.warehouseIds}
+                onChange={(warehouseIds) =>
+                  setFormState((prev) => ({ ...prev, warehouseIds }))
+                }
+                placeholder="请选择负责仓库（未分配默认无仓库权限）"
+                loading={warehousesLoading}
+              />
+            </div>
           </>
         )}
       </div>
@@ -711,6 +732,27 @@ export default function UsersPage() {
     enabled: drawerOpen,
   });
 
+  const warehousesQuery = useQuery({
+    queryKey: ['users', 'warehouses'],
+    queryFn: async () => {
+      const resp = await http.post<{
+        items?: Array<{ value: unknown; label: string }>;
+      }>('/lc/options', {
+        source: {
+          type: 'page',
+          pageCode: 'md_warehouse',
+          valueField: 'id',
+          labelField: 'name',
+          params: { scope: 'all' },
+        },
+        page: 1,
+        pageSize: 200,
+      });
+      return resp?.items ?? [];
+    },
+    enabled: drawerOpen,
+  });
+
   const roleOptions = useMemo<MultiSelectOption[]>(
     () => (rolesQuery.data ?? []).map((r) => ({ label: r.name, value: r.id })),
     [rolesQuery.data],
@@ -719,6 +761,15 @@ export default function UsersPage() {
   const postOptions = useMemo<MultiSelectOption[]>(
     () => (postsQuery.data ?? []).map((p) => ({ label: p.name, value: p.id })),
     [postsQuery.data],
+  );
+
+  const warehouseOptions = useMemo<MultiSelectOption[]>(
+    () =>
+      (warehousesQuery.data ?? []).map((w) => ({
+        label: w.label,
+        value: String(w.value),
+      })),
+    [warehousesQuery.data],
   );
 
   const saveMutation = useMutation({
@@ -732,6 +783,7 @@ export default function UsersPage() {
         status: values.status,
         roleIds: values.roleIds,
         postIds: values.postIds,
+        warehouseIds: values.warehouseIds,
       };
       if (!editingUser) {
         payload.password = values.password;
@@ -828,6 +880,19 @@ export default function UsersPage() {
       cell: ({ row }) => (
         <span className="text-muted-foreground">{row.original.orgName || '-'}</span>
       ),
+    },
+    {
+      accessorKey: 'warehouseNames',
+      header: '负责仓库',
+      size: 160,
+      cell: ({ row }) => {
+        const names = row.original.warehouseNames;
+        return (
+          <span className="truncate text-muted-foreground">
+            {names && names.length > 0 ? names.join('、') : '-'}
+          </span>
+        );
+      },
     },
     {
       accessorKey: 'phone',
@@ -1107,8 +1172,10 @@ export default function UsersPage() {
               orgSelectNodes={orgTreeNodes}
               roleOptions={roleOptions}
               postOptions={postOptions}
+              warehouseOptions={warehouseOptions}
               rolesLoading={rolesQuery.isLoading}
               postsLoading={postsQuery.isLoading}
+              warehousesLoading={warehousesQuery.isLoading}
               isSubmitting={saveMutation.isPending}
               onCancel={() => {
                 setDrawerOpen(false);

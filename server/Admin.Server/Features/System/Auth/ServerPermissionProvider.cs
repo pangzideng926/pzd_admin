@@ -2,6 +2,7 @@ using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
 using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.Roles.Entities;
+using Admin.Server.Features.System.Tenants;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
 using Microsoft.Extensions.Caching.Memory;
@@ -37,6 +38,14 @@ public sealed class ServerPermissionProvider(ISqlSugarClient db, IMemoryCache ca
                 if (!user.IsSuperAdmin && user.TenantId != tenantId)
                     return new HashSet<string>(StringComparer.Ordinal);
 
+                var enableMes = await MesFeatureGuard.IsTenantMesEnabledAsync(db, tenantId, cancellationToken);
+
+                HashSet<string> BuildPermSet(IEnumerable<string> rawCodes)
+                    => new(
+                        rawCodes.Where(c => !string.IsNullOrWhiteSpace(c)
+                                            && (enableMes || !MesFeatureGuard.IsMesPermission(c))),
+                        StringComparer.Ordinal);
+
                 if (user.IsSuperAdmin)
                 {
                     var allCodes = await db.Queryable<SysMenu>()
@@ -44,9 +53,7 @@ public sealed class ServerPermissionProvider(ISqlSugarClient db, IMemoryCache ca
                         .Select(m => m.PermissionCode!)
                         .ToListAsync(cancellationToken);
 
-                    return new HashSet<string>(
-                        allCodes.Where(c => !string.IsNullOrWhiteSpace(c)),
-                        StringComparer.Ordinal);
+                    return BuildPermSet(allCodes);
                 }
 
                 if (user.IsTenantAdmin)
@@ -59,9 +66,7 @@ public sealed class ServerPermissionProvider(ISqlSugarClient db, IMemoryCache ca
                         .Select((m, tm) => m.PermissionCode!)
                         .ToListAsync(cancellationToken);
 
-                    return new HashSet<string>(
-                        tenantCodes.Where(c => !string.IsNullOrWhiteSpace(c)),
-                        StringComparer.Ordinal);
+                    return BuildPermSet(tenantCodes);
                 }
 
                 var activeRoleIds = await db.Queryable<SysUserRole>()
@@ -85,9 +90,7 @@ public sealed class ServerPermissionProvider(ISqlSugarClient db, IMemoryCache ca
                     .Select((m, rm, tm) => m.PermissionCode!)
                     .ToListAsync(cancellationToken);
 
-                return new HashSet<string>(
-                    roleCodes.Where(c => !string.IsNullOrWhiteSpace(c)),
-                    StringComparer.Ordinal);
+                return BuildPermSet(roleCodes);
             }
         });
 

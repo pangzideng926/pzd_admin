@@ -193,6 +193,7 @@ describe('TenantsPage', () => {
 
     await user.type(screen.getByPlaceholderText('请输入租户名称'), '测试租户');
     await user.type(screen.getByPlaceholderText('请输入租户编码'), 'acme');
+    await user.click(screen.getByRole('switch', { name: 'MES 生产制造模块' }));
     await user.type(screen.getByPlaceholderText('请输入管理员登录账号'), 'acme_admin');
     await user.type(screen.getByPlaceholderText('请输入管理员初始密码'), 'Pass1234');
     await user.type(screen.getByPlaceholderText('请输入管理员姓名'), '张管理');
@@ -204,6 +205,7 @@ describe('TenantsPage', () => {
           name: '测试租户',
           code: 'acme',
           status: 1,
+          enableMes: true,
           expireAt: null,
           adminAccount: 'acme_admin',
           adminPassword: 'Pass1234',

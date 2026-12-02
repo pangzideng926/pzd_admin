@@ -2,6 +2,7 @@ using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
+using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.System.Auth.Entities;
 using Admin.Server.Features.System.Orgs.Entities;
 using Admin.Server.Features.System.Posts.Entities;
@@ -98,11 +99,35 @@ public sealed class UserService(
             .GroupBy(up => up.UserId)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<long>)g.Select(x => x.PostId).ToList());
 
-        var items = users.Select(u => MapDto(
-            u,
-            u.OrgId > 0 && orgNames.TryGetValue(u.OrgId, out var orgName) ? orgName : null,
-            rolesByUser.TryGetValue(u.Id, out var rIds) ? rIds : [],
-            postsByUser.TryGetValue(u.Id, out var pIds) ? pIds : [])).ToList();
+        var userWarehouses = await db.Queryable<SysUserWarehouse>()
+            .Where(uw => userIds.Contains(uw.UserId))
+            .ToListAsync(ct);
+        var whIdsByUser = userWarehouses
+            .GroupBy(uw => uw.UserId)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<long>)g.Select(x => x.WarehouseId).ToList());
+
+        var allWhIds = userWarehouses.Select(uw => uw.WarehouseId).Distinct().ToList();
+        var whNameMap = allWhIds.Count > 0
+            ? (await db.Queryable<MdWarehouse>().Where(w => allWhIds.Contains(w.Id)).ToListAsync(ct))
+                .ToDictionary(w => w.Id, w => w.Name)
+            : new Dictionary<long, string>();
+
+        var items = users.Select(u =>
+        {
+            var uWhIds = whIdsByUser.TryGetValue(u.Id, out var wIds) ? wIds : [];
+            var uWhNames = uWhIds
+                .Select(wId => whNameMap.TryGetValue(wId, out var wName) ? wName : null)
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Select(n => n!)
+                .ToList();
+            return MapDto(
+                u,
+                u.OrgId > 0 && orgNames.TryGetValue(u.OrgId, out var orgName) ? orgName : null,
+                rolesByUser.TryGetValue(u.Id, out var rIds) ? rIds : [],
+                postsByUser.TryGetValue(u.Id, out var pIds) ? pIds : [],
+                uWhIds,
+                uWhNames);
+        }).ToList();
 
         return new PagedResult<UserDto>
         {
@@ -152,7 +177,8 @@ public sealed class UserService(
 
         var roleIds = request.RoleIds?.Distinct().ToList() ?? [];
         var postIds = request.PostIds?.Distinct().ToList() ?? [];
-        await ValidateRoleAndPostIdsAsync(roleIds, postIds, ct);
+        var warehouseIds = request.WarehouseIds?.Distinct().ToList() ?? [];
+        await ValidateRoleAndPostIdsAsync(roleIds, postIds, warehouseIds, ct);
 
         var user = new SysUser
         {
@@ -188,6 +214,16 @@ public sealed class UserService(
                     PostId = pId
                 }).ToList();
                 await db.Insertable(postLinks).EnableDiffLogEvent().ExecuteCommandAsync(ct);
+            }
+
+            if (warehouseIds.Count > 0)
+            {
+                var whLinks = warehouseIds.Select(wId => new SysUserWarehouse
+                {
+                    UserId = user.Id,
+                    WarehouseId = wId
+                }).ToList();
+                await db.Insertable(whLinks).EnableDiffLogEvent().ExecuteCommandAsync(ct);
             }
         });
 
@@ -227,7 +263,8 @@ public sealed class UserService(
 
         var roleIds = request.RoleIds?.Distinct().ToList();
         var postIds = request.PostIds?.Distinct().ToList();
-        await ValidateRoleAndPostIdsAsync(roleIds ?? [], postIds ?? [], ct);
+        var warehouseIds = request.WarehouseIds?.Distinct().ToList();
+        await ValidateRoleAndPostIdsAsync(roleIds ?? [], postIds ?? [], warehouseIds ?? [], ct);
 
         var now = DateTime.UtcNow;
         var isDisabling = request.Status == 0;
@@ -275,6 +312,20 @@ public sealed class UserService(
                 }
             }
 
+            if (warehouseIds is not null)
+            {
+                await db.SoftDeleteAsync<SysUserWarehouse>(uw => uw.UserId == id, currentUser.UserId);
+                if (warehouseIds.Count > 0)
+                {
+                    var whLinks = warehouseIds.Select(wId => new SysUserWarehouse
+                    {
+                        UserId = id,
+                        WarehouseId = wId
+                    }).ToList();
+                    await db.Insertable(whLinks).EnableDiffLogEvent().ExecuteCommandAsync(ct);
+                }
+            }
+
             if (isDisabling)
             {
                 await RevokeRefreshTokensAsync(id, client: null, now, ct);
@@ -311,6 +362,7 @@ public sealed class UserService(
             await db.SoftDeleteByIdAsync<SysUser>(id, currentUser.UserId);
             await db.SoftDeleteAsync<SysUserRole>(ur => ur.UserId == id, currentUser.UserId);
             await db.SoftDeleteAsync<SysUserPost>(up => up.UserId == id, currentUser.UserId);
+            await db.SoftDeleteAsync<SysUserWarehouse>(uw => uw.UserId == id, currentUser.UserId);
             await RevokeRefreshTokensAsync(id, client: null, now, ct);
         });
 
@@ -393,6 +445,7 @@ public sealed class UserService(
     private async Task ValidateRoleAndPostIdsAsync(
         List<long> roleIds,
         List<long> postIds,
+        List<long> warehouseIds,
         CancellationToken ct)
     {
         if (roleIds.Count > 0)
@@ -414,6 +467,17 @@ public sealed class UserService(
             if (foundPostCount != postIds.Count)
             {
                 throw new BizException("包含无效的岗位ID");
+            }
+        }
+
+        if (warehouseIds.Count > 0)
+        {
+            var foundWhCount = await db.Queryable<MdWarehouse>()
+                .Where(w => warehouseIds.Contains(w.Id))
+                .CountAsync(ct);
+            if (foundWhCount != warehouseIds.Count)
+            {
+                throw new BizException("包含无效的仓库ID");
             }
         }
     }
@@ -451,7 +515,19 @@ public sealed class UserService(
             .Select(up => up.PostId)
             .ToListAsync(ct);
 
-        return MapDto(user, orgName, roleIds, postIds);
+        var warehouseIds = await db.Queryable<SysUserWarehouse>()
+            .Where(uw => uw.UserId == user.Id)
+            .Select(uw => uw.WarehouseId)
+            .ToListAsync(ct);
+
+        var warehouseNames = warehouseIds.Count > 0
+            ? await db.Queryable<MdWarehouse>()
+                .Where(w => warehouseIds.Contains(w.Id))
+                .Select(w => w.Name)
+                .ToListAsync(ct)
+            : [];
+
+        return MapDto(user, orgName, roleIds, postIds, warehouseIds, warehouseNames);
     }
 
     private void InvalidateTenantVersion()
@@ -467,7 +543,9 @@ public sealed class UserService(
         SysUser user,
         string? orgName,
         IReadOnlyList<long> roleIds,
-        IReadOnlyList<long> postIds)
+        IReadOnlyList<long> postIds,
+        IReadOnlyList<long> warehouseIds,
+        IReadOnlyList<string> warehouseNames)
         => new()
         {
             Id = user.Id,
@@ -483,6 +561,8 @@ public sealed class UserService(
             IsTenantAdmin = user.IsTenantAdmin,
             RoleIds = roleIds,
             PostIds = postIds,
+            WarehouseIds = warehouseIds,
+            WarehouseNames = warehouseNames,
             CreatedAt = user.CreatedAt
         };
 }
