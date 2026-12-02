@@ -166,6 +166,21 @@ async function runBusinessAction(page, docNo, actionName) {
     await page.waitForTimeout(400);
     await page.getByRole('menuitem', { name: actionName, exact: true }).first().click();
   }
+  // 调入确认会先弹出逐行录入对话框：数量默认填满剩余在途，直接点「确认调入」即全额调入。
+  // 对话框异步渲染且明细加载前按钮禁用，必须先等按钮出现再等可用。
+  const confirmInBtn = page.getByRole('button', { name: '确认调入', exact: true }).first();
+  const entryShown = await confirmInBtn
+    .waitFor({ state: 'visible', timeout: 6000 })
+    .then(() => true)
+    .catch(() => false);
+  if (entryShown) {
+    for (let i = 0; i < 20; i++) {
+      if (await confirmInBtn.isEnabled().catch(() => false)) break;
+      await page.waitForTimeout(300);
+    }
+    await confirmInBtn.click();
+    await page.waitForTimeout(1000);
+  }
   await page.waitForTimeout(2000);
   const result = await closeBatchDialog(page);
   await unselectRow(page, docNo);
@@ -316,18 +331,18 @@ try {
   );
   await shot(page, 'p12-07-transfer-admin-denied.png');
 
-  // Web 列表的“调入确认”没有数量/库位输入弹窗（默认按剩余在途全额确认）；用同一 API 合同补充验证超收拦截。
+  // 超收拦截用 API 合同直接补充验证（UI 对话框数量默认填满剩余在途，不产生超收）。
   const superToken = await apiLogin({ tenantCode: 'default', account: 'superadmin', password: 'Admin@123' });
   const over = await executeActionAs(superToken, 'inv_transfer', transfer.id, 'execute', {
     payload: { qty: transferQty + 1 }, reason: '超收拦截测试原因',
   });
   const overMsg = `${over.json?.message ?? ''}${over.text ?? ''}`;
   check(
-    'P12-11 调入数量不能超过调出数量（API 补充验证；Web UI 无数量入口）',
+    'P12-11 调入数量不能超过调出数量（API 补充验证）',
     (over.status === 422 || over.json?.code === 422) && overMsg.includes('调入数量不能超过调出数量'),
     `status=${over.status}; ${overMsg.slice(0, 160)}`,
   );
-  note('P12-11a 机制记录', '仓间调拨 Web 列表“调入确认”不弹出数量输入，默认全额调入；部分调入/少收只能通过 API/PDA 参数触发');
+  note('P12-11a 机制记录', '仓间调拨 Web 列表「调入确认」弹出逐行录入对话框：数量默认填满剩余在途、可改、填 0 跳过该行、部分调入强制少收原因；本套件按默认全额确认，部分调入路径由组件测试覆盖');
 
   const superPages = await newPage(browser);
   superContext = superPages.context;
