@@ -4032,6 +4032,14 @@ public sealed class LowCodeCommandPipeline(
             rawHeader.TryGetValue(physCol, out var rawCell);
             dict[sf.Code] = rawCell is null or DBNull ? sf.Initial : Convert.ToString(rawCell, CultureInfo.InvariantCulture);
         }
+        if (!dict.ContainsKey("progress") && rawHeader.TryGetValue("progress", out var rawProgress) && rawProgress is not null and not DBNull)
+        {
+            dict["progress"] = ReadIntColumn(rawHeader, "progress", 0);
+        }
+        if (!dict.ContainsKey("doc_status") && rawHeader.TryGetValue("doc_status", out var rawDocStatus) && rawDocStatus is not null and not DBNull)
+        {
+            dict["doc_status"] = ReadIntColumn(rawHeader, "doc_status", 0);
+        }
         return dict;
     }
 

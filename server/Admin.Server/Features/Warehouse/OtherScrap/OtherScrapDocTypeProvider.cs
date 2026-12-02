@@ -94,12 +94,7 @@ public sealed class OtherScrapDocTypeProvider : IDocTypeDefinitionProvider
                     ChangeType: InventoryChangeTypes.OtherInbound,
                     BarcodeAction: BarcodePostingActions.Putaway,
                     SupportsAutoAudit: true),
-                [DocAction.Execute] = new(
-                    PostingMode: DocPostingMode.StockInbound,
-                    ChangeType: InventoryChangeTypes.OtherInbound,
-                    BarcodeAction: BarcodePostingActions.Putaway),
                 [DocAction.Unaudit] = new(ReverseOnAction: true),
-                [DocAction.Unexecute] = new(ReverseOnAction: true),
                 [DocAction.RevokeLine] = new(ReverseOnAction: true)
             },
             Gates:

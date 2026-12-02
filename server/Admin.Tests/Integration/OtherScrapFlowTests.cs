@@ -1155,4 +1155,30 @@ public sealed class OtherScrapFlowTests
         scrapTypeField.GetProperty("required").GetBoolean().Should().BeTrue("报废类型应标为前端必填 (*)");
         disposalModeField.GetProperty("required").GetBoolean().Should().BeTrue("处置方式应标为前端必填 (*)");
     }
+
+    [Fact]
+    public async Task OthIn_MetaAndActions_ShouldAuditPostWithoutExecuteAction_AndGateExecuteActions()
+    {
+        using var app = new OtherScrapAppFactory();
+        await app.InitializeAsync();
+        await SeedMasterDataAsync(app);
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        var othInMetaRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{OtherScrapDocTypes.OthIn}/meta", token));
+        othInMetaRes.StatusCode.Should().Be(HttpStatusCode.OK, await othInMetaRes.Content.ReadAsStringAsync());
+        var othInActions = (await othInMetaRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("config").GetProperty("actions").EnumerateArray().ToList();
+
+        othInActions.Should().NotContain(a => a.GetProperty("code").GetString() == "execute", "其他入库单审核已过账，不应暴露冗余的执行动作");
+        othInActions.Should().NotContain(a => a.GetProperty("code").GetString() == "unexecute", "其他入库单应走反审冲销而非反执行");
+
+        var othOutMetaRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{OtherScrapDocTypes.OthOut}/meta", token));
+        othOutMetaRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var othOutActions = (await othOutMetaRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("config").GetProperty("actions").EnumerateArray().ToList();
+        var execAction = othOutActions.First(a => a.GetProperty("code").GetString() == "execute");
+        execAction.TryGetProperty("enabledWhen", out var enabledWhenEl).Should().BeTrue("需独立执行单据的执行按钮应配置 enabledWhen 门控");
+        enabledWhenEl.ValueKind.Should().Be(JsonValueKind.Object);
+    }
 }

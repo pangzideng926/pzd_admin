@@ -171,6 +171,45 @@ public static class PageLookupEnhancementMigrator
             }
         }
 
+        changed |= EnsureBuiltinExecuteActionRules(pageCode, config);
+
+        return changed;
+    }
+
+    private static bool EnsureBuiltinExecuteActionRules(string pageCode, PageConfig config)
+    {
+        if (config.Actions.Count == 0)
+            return false;
+
+        var changed = false;
+        if (string.Equals(pageCode, "oth_in", StringComparison.OrdinalIgnoreCase))
+        {
+            var removed = config.Actions.RemoveAll(a =>
+                string.Equals(a.Handler, "execute", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(a.Handler, "unexecute", StringComparison.OrdinalIgnoreCase));
+            return removed > 0;
+        }
+
+        foreach (var action in config.Actions)
+        {
+            if (string.Equals(action.Code, "execute", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(action.Handler, "execute", StringComparison.OrdinalIgnoreCase)
+                && !action.EnabledWhen.HasValue)
+            {
+                action.EnabledWhen = JsonDocument.Parse("""{"and":[{"==":[{"var":"doc_status"},2]},{"!=":[{"var":"progress"},2]}]}""").RootElement;
+                action.DisabledReason ??= "仅已审核且未全部执行的单据可执行";
+                changed = true;
+            }
+            else if (string.Equals(action.Code, "unexecute", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(action.Handler, "unexecute", StringComparison.OrdinalIgnoreCase)
+                && !action.EnabledWhen.HasValue)
+            {
+                action.EnabledWhen = JsonDocument.Parse("""{">":[{"var":"progress"},0]}""").RootElement;
+                action.DisabledReason ??= "仅存在已执行数量的单据可反执行";
+                changed = true;
+            }
+        }
+
         return changed;
     }
 

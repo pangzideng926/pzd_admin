@@ -924,8 +924,32 @@ public static class SalesSeeder
 
         if (includeExecuteActions)
         {
-            actions.Add(new PageActionConfig { Code = "execute", Label = "执行过账", Sort = 16, Scope = "batch", Handler = "execute", Permission = "other", Enabled = true, BlockedWhenHeld = true });
-            actions.Add(new PageActionConfig { Code = "unexecute", Label = "反执行", Sort = 17, Scope = "batch", Handler = "unexecute", Permission = "other", Enabled = true, BlockedWhenHeld = true });
+            actions.Add(new PageActionConfig
+            {
+                Code = "execute",
+                Label = "执行过账",
+                Sort = 16,
+                Scope = "batch",
+                Handler = "execute",
+                Permission = "other",
+                Enabled = true,
+                BlockedWhenHeld = true,
+                EnabledWhen = JsonDocument.Parse("""{"and":[{"==":[{"var":"doc_status"},2]},{"!=":[{"var":"progress"},2]}]}""").RootElement,
+                DisabledReason = "仅已审核且未全部执行的单据可执行"
+            });
+            actions.Add(new PageActionConfig
+            {
+                Code = "unexecute",
+                Label = "反执行",
+                Sort = 17,
+                Scope = "batch",
+                Handler = "unexecute",
+                Permission = "other",
+                Enabled = true,
+                BlockedWhenHeld = true,
+                EnabledWhen = JsonDocument.Parse("""{">":[{"var":"progress"},0]}""").RootElement,
+                DisabledReason = "仅存在已执行数量的单据可反执行"
+            });
         }
 
         return new PageConfig
