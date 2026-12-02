@@ -224,7 +224,7 @@ public sealed class LowCodeCommandPipeline(
                         Config = config,
                         Db = db,
                         HeaderValues = payload.HeaderValues,
-                        DetailRows = detailRowDicts,
+                        DetailRows = LowCodeRuntimeValidator.BuildDetailDictsWithMeta(payload),
                         SourceLink = options.SourceLink
                     }, ct);
                 }
@@ -267,7 +267,7 @@ public sealed class LowCodeCommandPipeline(
                         Config = config,
                         Db = db,
                         HeaderValues = payload.HeaderValues,
-                        DetailRows = detailRowDicts,
+                        DetailRows = LowCodeRuntimeValidator.BuildDetailDictsWithMeta(payload),
                         SourceLink = options.SourceLink
                     }, ct);
 
@@ -685,7 +685,7 @@ public sealed class LowCodeCommandPipeline(
                         Config = config,
                         Db = db,
                         HeaderValues = payload.HeaderValues,
-                        DetailRows = detailRowDicts
+                        DetailRows = LowCodeRuntimeValidator.BuildDetailDictsWithMeta(payload)
                     }, ct);
                 }
                 else
@@ -727,7 +727,7 @@ public sealed class LowCodeCommandPipeline(
                         Config = config,
                         Db = db,
                         HeaderValues = payload.HeaderValues,
-                        DetailRows = detailRowDicts
+                        DetailRows = LowCodeRuntimeValidator.BuildDetailDictsWithMeta(payload)
                     }, ct);
 
                     await PersistSystemExtensionColumnsAsync(config, id, tenantId, payload);
