@@ -2,6 +2,7 @@ using Admin.Framework;
 using Admin.Framework.Logging;
 using Admin.Framework.Web;
 using Admin.Server.Features.Barcode;
+using Admin.Server.Features.Dashboard;
 using Admin.Server.Features.Documents;
 using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.Documents.SystemBinding;
@@ -51,6 +52,7 @@ builder.Services.AddOtherScrapServices();
 builder.Services.AddTransferServices();
 builder.Services.AddStocktakeServices();
 builder.Services.AddPdaServices();
+builder.Services.AddDashboardServices();
 
 var app = builder.Build();
 

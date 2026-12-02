@@ -183,6 +183,7 @@ public static class InventoryParamKeys
 {
     public const string FifoLevel = "inv.fifo_level";
     public const string FifoOrder = "inv.fifo_order";
+    public const string ExpiryWarnDays = "inv.expiry_warn_days";
 }
 
 /// <summary>批号规范化辅助（非批号物料规范为空串 "" 以保证唯一索引生效）。</summary>
