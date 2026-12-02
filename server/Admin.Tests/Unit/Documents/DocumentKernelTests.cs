@@ -114,6 +114,7 @@ public sealed class DocumentKernelTests
     {
         private DateTimeOffset _utcNow = initialUtc.ToUniversalTime();
         public override DateTimeOffset GetUtcNow() => _utcNow;
+        public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
     }
 
     private sealed class TestParamDefinitionProvider : IParamDefinitionProvider
@@ -432,8 +433,9 @@ public sealed class DocumentKernelTests
         public IDocumentCommands Commands { get; }
         public RecordingExtension Recorder { get; }
         public ChannelBackgroundLogQueue LogQueue { get; }
+        public MutableTimeProvider Clock { get; }
 
-        public DocumentTestScope(long tenantId = 1L)
+        public DocumentTestScope(long tenantId = 1L, DateTimeOffset? initialUtc = null)
         {
             var dbName = $"doc_kernel_{Guid.NewGuid():N}";
             var connStr = $"Data Source={dbName};Mode=Memory;Cache=Shared";
@@ -441,7 +443,8 @@ public sealed class DocumentKernelTests
             _keepAlive.Open();
 
             var services = new ServiceCollection();
-            var timeProvider = new MutableTimeProvider(new DateTimeOffset(2026, 11, 30, 10, 0, 0, TimeSpan.Zero));
+            var timeProvider = new MutableTimeProvider(initialUtc ?? new DateTimeOffset(2026, 11, 30, 10, 0, 0, TimeSpan.Zero));
+            Clock = timeProvider;
             var testUser = new TestCurrentUser { TenantId = tenantId };
             var testPerms = new TestPermissionProvider();
             var recorder = new RecordingExtension();
@@ -1442,5 +1445,64 @@ public sealed class DocumentKernelTests
             .Where(b => b.MaterialId == seed.ItemMaterial.Id && b.WarehouseId == seed.Wh1.Id && b.LocationId == seed.Loc1.Id)
             .FirstAsync();
         balRestored.OnHand.Should().Be(20m);
+    }
+
+    [Fact]
+    public async Task Save_IdempotencyKey_WithFrozenHistoricalTimeProvider_ShouldReplayAndExpireByInjectedClock()
+    {
+        var frozenStart = new DateTimeOffset(2025, 1, 15, 8, 0, 0, TimeSpan.Zero);
+        using var scope = new DocumentTestScope(initialUtc: frozenStart);
+        var seed = await SeedMasterDataAsync(scope.Db);
+
+        DocumentAggregate BuildDoc()
+        {
+            var doc = new DocumentAggregate { WarehouseId = seed.Wh1.Id };
+            doc.AddLine(new DocumentLine
+            {
+                MaterialId = seed.LotMaterial.Id,
+                UomId = seed.IntUom.Id,
+                Qty = 5m,
+                WarehouseId = seed.Wh1.Id,
+                LocationId = seed.Loc1.Id,
+                LotNo = "LOT-CLK-01"
+            });
+            return doc;
+        }
+
+        var first = await scope.Commands.SaveAsync(new DocumentSaveRequest
+        {
+            DocType = TestDocTypeProvider.InboundCode,
+            Document = BuildDoc(),
+            IdempotencyKey = "doc-clock-001"
+        });
+        first.Duplicated.Should().BeFalse();
+
+        var req = await scope.Db.Queryable<LcCommandRequest>()
+            .Where(r => r.PageCode == TestDocTypeProvider.InboundCode && r.IdempotencyKey == "doc-clock-001")
+            .FirstAsync();
+        req.Should().NotBeNull();
+        req!.ExpireAt.Should().Be(frozenStart.UtcDateTime.AddHours(24));
+
+        // +1h 仍在有效期内 -> 命中幂等重放
+        scope.Clock.Advance(TimeSpan.FromHours(1));
+        var replay = await scope.Commands.SaveAsync(new DocumentSaveRequest
+        {
+            DocType = TestDocTypeProvider.InboundCode,
+            Document = BuildDoc(),
+            IdempotencyKey = "doc-clock-001"
+        });
+        replay.Duplicated.Should().BeTrue();
+        replay.Document.Id.Should().Be(first.Document.Id);
+
+        // 再推进 +24h（累计 +25h）-> 幂等过期，重新生成第 2 张单据
+        scope.Clock.Advance(TimeSpan.FromHours(24));
+        var second = await scope.Commands.SaveAsync(new DocumentSaveRequest
+        {
+            DocType = TestDocTypeProvider.InboundCode,
+            Document = BuildDoc(),
+            IdempotencyKey = "doc-clock-001"
+        });
+        second.Duplicated.Should().BeFalse();
+        second.Document.Id.Should().NotBe(first.Document.Id);
     }
 }

@@ -17,6 +17,7 @@ using Admin.Tests.Infrastructure;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using SqlSugar;
 using Xunit;
 
@@ -118,13 +119,25 @@ public sealed class LowCodeCommandPipelineTests
         }
     }
 
+    private sealed class MutableTimeProvider(DateTimeOffset initialUtc) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = initialUtc.ToUniversalTime();
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
+    }
+
     private sealed class SeededPipelineAppFactory : IDisposable
     {
         private readonly TestWebAppFactory _baseFactory = new();
         public Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> Factory { get; }
         public RecordingTrace Trace { get; } = new();
 
-        public SeededPipelineAppFactory(bool registerTraceHandlers = false, bool registerRecordAction = false)
+        public SeededPipelineAppFactory(
+            bool registerTraceHandlers = false,
+            bool registerRecordAction = false,
+            TimeProvider? timeProvider = null)
         {
             Factory = _baseFactory.WithWebHostBuilder(builder =>
             {
@@ -138,6 +151,12 @@ public sealed class LowCodeCommandPipelineTests
 
                 builder.ConfigureServices(services =>
                 {
+                    if (timeProvider is not null)
+                    {
+                        services.RemoveAll<TimeProvider>();
+                        services.AddSingleton(timeProvider);
+                    }
+
                     if (registerTraceHandlers)
                     {
                         services.AddSingleton(Trace);
@@ -827,5 +846,63 @@ public sealed class LowCodeCommandPipelineTests
         afterRevoke.GetProperty("done_total").GetDecimal().Should().Be(0m);
         afterRevoke.GetProperty("exec_logs").GetArrayLength().Should().Be(2);
         afterRevoke.GetProperty("exec_logs")[1].GetProperty("exec_qty").GetDecimal().Should().Be(-12.50m);
+    }
+
+    [Fact]
+    public async Task Pipeline_IdempotencyKey_WithFrozenHistoricalTimeProvider_ShouldReplayAndExpireByInjectedClock()
+    {
+        var frozenStart = new DateTimeOffset(2025, 1, 15, 8, 0, 0, TimeSpan.Zero);
+        var clock = new MutableTimeProvider(frozenStart);
+        using var app = new SeededPipelineAppFactory(timeProvider: clock);
+        var client = app.CreateClient();
+        var token = await LoginAsync(client);
+        await PublishPageAsync(client, token, BuildStandardOrderConfig("idem_clock_order"));
+
+        var createBody = new
+        {
+            supplier_code = "SUP-CLK",
+            items = new[] { new { sku = "SKU-CLK", qty = 2, price = 15m, done_qty = 0m } }
+        };
+
+        var r1 = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/idem_clock_order", token, createBody, idempotencyKey: "k-clock-1"));
+        r1.StatusCode.Should().Be(HttpStatusCode.OK, await r1.Content.ReadAsStringAsync());
+        var d1 = (await r1.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var id1 = d1.GetProperty("id").GetString()!;
+
+        using (var scope = app.Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            {
+                var req = await db.Queryable<LcCommandRequest>()
+                    .Where(r => r.PageCode == "idem_clock_order" && r.IdempotencyKey == "k-clock-1")
+                    .FirstAsync();
+                req.Should().NotBeNull();
+                req!.ExpireAt.Should().Be(frozenStart.UtcDateTime.AddHours(24));
+            }
+        }
+
+        // +1h 仍在有效期内 -> 命中幂等重放
+        clock.Advance(TimeSpan.FromHours(1));
+        var r2 = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/idem_clock_order", token, createBody, idempotencyKey: "k-clock-1"));
+        r2.StatusCode.Should().Be(HttpStatusCode.OK);
+        r2.Headers.GetValues("X-Idempotent-Replayed").Should().Contain("true");
+        var d2 = (await r2.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        d2.GetProperty("id").GetString().Should().Be(id1);
+        d2.GetProperty("duplicated").GetBoolean().Should().BeTrue();
+
+        // 再推进 +24h（累计 +25h，超过 24h 过期窗口）-> 应失效并重新执行生成第 2 条单据
+        clock.Advance(TimeSpan.FromHours(24));
+        var r3 = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/idem_clock_order", token, createBody, idempotencyKey: "k-clock-1"));
+        r3.StatusCode.Should().Be(HttpStatusCode.OK, await r3.Content.ReadAsStringAsync());
+        r3.Headers.Contains("X-Idempotent-Replayed").Should().BeFalse();
+        var d3 = (await r3.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        d3.GetProperty("id").GetString().Should().NotBe(id1);
+
+        using (var scope = app.Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            (await db.Ado.GetIntAsync("SELECT COUNT(1) FROM lc_idem_clock_order")).Should().Be(2);
+        }
     }
 }

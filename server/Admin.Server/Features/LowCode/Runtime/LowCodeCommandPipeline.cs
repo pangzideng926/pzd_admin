@@ -53,8 +53,10 @@ public sealed class LowCodeCommandPipeline(
     IOutboxService? outboxService = null,
     ILowCodeChangeLogRecorder? changeLogRecorder = null,
     IServiceProvider? serviceProvider = null,
-    IDocTypeRegistry? docTypeRegistry = null)
+    IDocTypeRegistry? docTypeRegistry = null,
+    TimeProvider? timeProvider = null)
 {
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private static readonly JsonSerializerOptions JsonOptions = new(AdminJsonOptions.Default)
     {
         PropertyNameCaseInsensitive = true
@@ -247,7 +249,7 @@ public sealed class LowCodeCommandPipeline(
                 }
 
                 // Step 9：生成流水号、初始化业务状态、数据落库（auto / system + ext_*）、关联写入与 autoAudit
-                var now = DateTime.UtcNow;
+                var now = _timeProvider.GetUtcNow().UtcDateTime;
                 await GenerateSerialFieldsAsync(pageCode, config, headerSchema, payload, tenantId, userId, ct);
                 InitializeStatusFields(config, payload.HeaderValues);
 
@@ -707,7 +709,7 @@ public sealed class LowCodeCommandPipeline(
                 }
 
                 // Step 9：落库与扩展列
-                var now = DateTime.UtcNow;
+                var now = _timeProvider.GetUtcNow().UtcDateTime;
                 await GenerateSerialFieldsAsync(pageCode, config, headerSchema, payload, tenantId, userId, ct);
 
                 var insertedDetails = new List<(DetailTableConfig Detail, long DetailId, NormalizedDetailRow Row, int RowNo)>();
@@ -1033,7 +1035,7 @@ public sealed class LowCodeCommandPipeline(
             // Step 9：上游引用保护 + 软删除
             await EnsureNoActiveDownstreamLinksAsync(pageCode, ids, tenantId, "删除", ct);
 
-            var now = DateTime.UtcNow;
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
             if (systemWriter is not null)
             {
                 await systemWriter.DeleteAsync(new SystemDeleteContext
@@ -1309,7 +1311,7 @@ public sealed class LowCodeCommandPipeline(
                     request.IdempotencyKey,
                     request.BizDedupKey,
                     new { ids = ids.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray(), to = request.To },
-                    DateTime.UtcNow,
+                    _timeProvider.GetUtcNow().UtcDateTime,
                     ct);
             }, ct);
         }
@@ -1596,7 +1598,7 @@ public sealed class LowCodeCommandPipeline(
                         pageCode, config, evalCtx, stage, trigger: null, request.AcknowledgedWarnings, null, tenantId, userId, pendingOpLogs, ct);
                 }
 
-                var now = DateTime.UtcNow;
+                var now = _timeProvider.GetUtcNow().UtcDateTime;
                 var handler = actionConfig.Handler;
                 var systemWriter = ResolveSystemWriterIfNeeded(config);
                 var handledFlowSideEffects = false;
@@ -1923,7 +1925,7 @@ public sealed class LowCodeCommandPipeline(
         }
 
         // Step 9：更新数据库状态 & 写入 lc_opinion
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         if (systemWriter is not null)
         {
             var sysAction = handler switch
@@ -2553,7 +2555,7 @@ public sealed class LowCodeCommandPipeline(
 
         var physCol = LowCodeTableSchemaHelper.GetPhysicalColumnName(sf.Code, headerSchema.IsSystemStorage, headerSchema.SystemFieldCodes);
         var tbl = QuoteIdent(headerSchema.PhysicalTable);
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
 
         await db.Ado.ExecuteCommandAsync(
             $"UPDATE {tbl} SET {QuoteIdent(physCol)} = @toVal, \"updated_by\" = @userId, \"updated_at\" = @now, \"version\" = \"version\" + 1 " +
@@ -2756,7 +2758,7 @@ public sealed class LowCodeCommandPipeline(
                         OperatorId = userId,
                         OperatorAccount = currentUser.Account,
                         TenantId = tenantId,
-                        CreatedAt = DateTime.UtcNow
+                        CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
                     });
                 }
                 else
@@ -2931,7 +2933,7 @@ public sealed class LowCodeCommandPipeline(
         if (string.IsNullOrEmpty(key) && string.IsNullOrEmpty(dedup))
             return null;
 
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         LcCommandRequest? existing = null;
         if (!string.IsNullOrEmpty(key))
         {
