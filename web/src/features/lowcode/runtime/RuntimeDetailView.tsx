@@ -290,6 +290,10 @@ export function RuntimeDetailView({
     () => extractManualPullRules(transitionsQuery.data, code),
     [transitionsQuery.data, code],
   );
+  const hasSourceRequiredPullRule = useMemo(
+    () => manualPullRules.some((r) => Boolean(r.sourceRequired)),
+    [manualPullRules],
+  );
   const writebackProtectedPaths = useMemo(
     () => collectWritebackProtectedPaths(transitionsQuery.data, code),
     [transitionsQuery.data, code],
@@ -1016,7 +1020,12 @@ export function RuntimeDetailView({
     () =>
       sortedActions.filter(
         (a) =>
-          a.scope === 'detailToolbar' &&
+          (a.scope === 'detailToolbar' ||
+            (isTransferConfirmAction(code, a) &&
+              !isNew &&
+              Boolean(recordId) &&
+              docStatus === 2 &&
+              Number(rawRecord?.progress ?? 0) < 2)) &&
           a.handler !== 'builtin.print' &&
           a.handler !== 'builtin.delete' &&
           a.handler !== 'builtin.flow.confirm' &&
@@ -1024,7 +1033,7 @@ export function RuntimeDetailView({
           a.handler !== 'builtin.flow.audit' &&
           a.handler !== 'builtin.flow.unaudit',
       ),
-    [sortedActions],
+    [sortedActions, code, isNew, recordId, docStatus, rawRecord?.progress],
   );
 
   const hasToolbarTraceAction = detailToolbarExtraActions.some(
@@ -1177,6 +1186,8 @@ export function RuntimeDetailView({
   );
 
   const showPullButton = manualPullRules.length > 0 && !isAuditLocked;
+  const showNoSourceCreateHint =
+    isNew && !effectiveSourceLink && hasSourceRequiredPullRule;
 
   const renderToolbarButtons = (includeSave: boolean) => (
     <div className="flex flex-wrap items-center gap-2">
@@ -1323,6 +1334,29 @@ export function RuntimeDetailView({
   const formBody = (
     <div className="space-y-4">
       {headerMetaCard}
+
+      {showNoSourceCreateHint ? (
+        <Alert
+          data-testid="nosource-create-hint"
+          className="flex flex-wrap items-center justify-between gap-2 border-amber-300/80 bg-amber-50/70 text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-100"
+        >
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <AlertDescription className="text-xs leading-relaxed">
+              当前未关联来源单据：直接保存将标记为「无源」单据（终审需具备独立无源审核权限），或点击右侧「选单」从上游单据带入。
+            </AlertDescription>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 shrink-0 text-xs"
+            onClick={() => setPullDialogOpen(true)}
+          >
+            从来源单据选单
+          </Button>
+        </Alert>
+      ) : null}
 
       {submitError ? (
         <Alert variant="destructive" className="relative pr-9">

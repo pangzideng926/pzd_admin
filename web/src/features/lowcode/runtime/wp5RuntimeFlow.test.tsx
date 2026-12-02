@@ -885,4 +885,147 @@ describe('WP5 Wave 5B Runtime Flow (Pull / Convert / Trace / Override / NoSource
       );
     });
   }, 15000);
+
+  it('shows noSource create hint when sourceRequired rule exists and hides it after pulling', async () => {
+    const user = userEvent.setup({ delay: null, skipHover: true });
+    renderApp('/lc/delivery_order');
+
+    expect(await screen.findByText('DEL-001')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '新增' }));
+
+    const drawer = await screen.findByRole('dialog');
+    const hint = await within(drawer).findByTestId('nosource-create-hint');
+    expect(hint).toHaveTextContent('当前未关联来源单据');
+
+    // 点击快捷按钮“从来源单据选单”弹出选单带入对话框
+    await user.click(within(hint).getByRole('button', { name: '从来源单据选单' }));
+    const pullDialog = await screen.findByRole('dialog', { name: '选单带入' });
+    await user.click(
+      within(pullDialog).getByRole('checkbox', { name: /SO-2026-001/ }),
+    );
+    await user.click(within(pullDialog).getByRole('button', { name: '确定带入' }));
+
+    // 带入来源后无源提示自动消失
+    await waitFor(() => {
+      expect(within(drawer).queryByTestId('nosource-create-hint')).not.toBeInTheDocument();
+    });
+  }, 15000);
+
+  it('exposes transfer-in confirm action inside inv_transfer detail view and opens line entry dialog', async () => {
+    const user = userEvent.setup({ delay: null, skipHover: true });
+    const transferConfig: PageConfig = {
+      basic: {
+        code: 'inv_transfer',
+        name: '仓间调拨单',
+        category: 'business',
+        storage: 'system',
+        systemSource: 'inv_transfer',
+        layout: 'masterDetail',
+        audit: 'confirmAudit',
+        openMode: 'drawer',
+        drawer: { placement: 'right', size: 75 },
+      },
+      header: {
+        columns: 2,
+        fields: [
+          { code: 'doc_no', label: '单号', dataType: 'string', control: 'serial', list: { show: true } },
+          {
+            code: 'to_warehouse_id',
+            label: '调入仓库',
+            dataType: 'string',
+            control: 'lookup',
+            source: { type: 'page', pageCode: 'md_warehouse', valueField: 'id', labelField: 'name' },
+            list: { show: true },
+          },
+        ],
+      },
+      details: [
+        {
+          code: 'lines',
+          title: '单据明细',
+          kind: 'edit',
+          allowAdd: true,
+          allowDelete: true,
+          fields: [
+            { code: 'material_id', label: '物料', dataType: 'string', control: 'input' },
+            { code: 'qty', label: '调拨数量', dataType: 'decimal', control: 'decimal', slot: 'plan' },
+            { code: 'executed_qty', label: '已执行数量', dataType: 'decimal', control: 'decimal', slot: 'done' },
+            {
+              code: 'to_location_id',
+              label: '目标库位',
+              dataType: 'string',
+              control: 'lookup',
+              source: { type: 'page', pageCode: 'md_location', valueField: 'id', labelField: 'name' },
+            },
+          ],
+        },
+      ],
+      actions: [
+        { code: 'view', label: '查看', sort: 1, scope: 'row', handler: 'builtin.view', permission: 'select', enabled: true },
+        { code: 'execute', label: '调入确认', sort: 2, scope: 'batch', handler: 'execute', permission: 'other', enabled: true },
+      ],
+      prints: [],
+      rules: [],
+      menu: { parentId: '0', sort: 10, client: 'All' },
+    };
+
+    mocks.getMeta.mockImplementation(async () => ({
+      pageId: 'p-tr',
+      code: 'inv_transfer',
+      name: '仓间调拨单',
+      version: 1,
+      config: transferConfig,
+      fieldPermissions: {},
+      permissions: ['lc:inv_transfer:select', 'lc:inv_transfer:other'],
+    }));
+    mocks.pageWithSummary.mockResolvedValue({
+      items: [
+        {
+          id: 'tr-101',
+          doc_no: 'TR-2026-101',
+          to_warehouse_id: 'wh-2',
+          docStatus: 2,
+          progress: 0,
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 15,
+      summary: {},
+    });
+    mocks.getRecord.mockResolvedValue({
+      id: 'tr-101',
+      doc_no: 'TR-2026-101',
+      to_warehouse_id: 'wh-2',
+      docStatus: 2,
+      progress: 0,
+      version: 1,
+      lines: [
+        {
+          id: 'trl-1',
+          material_id: 'mat-1',
+          material_id_label: '免检单品料',
+          qty: 10,
+          out_qty: 10,
+          in_qty: 0,
+          executed_qty: 0,
+          to_location_id: 'loc-2',
+          to_location_id_label: '二仓-01位',
+        },
+      ],
+    });
+    mocks.queryOptions.mockResolvedValue([]);
+
+    renderApp('/lc/inv_transfer');
+    const row = (await screen.findByText('TR-2026-101')).closest('tr')!;
+    await user.click(within(row).getByRole('button', { name: '查看' }));
+
+    const drawer = await screen.findByRole('dialog');
+    const confirmInBtn = await within(drawer).findByRole('button', { name: '调入确认' });
+    await user.click(confirmInBtn);
+
+    const confirmDialog = await screen.findByRole('dialog', { name: /调入确认/ });
+    expect(confirmDialog).toBeInTheDocument();
+    expect(within(confirmDialog).getByRole('button', { name: '确认调入' })).toBeInTheDocument();
+  }, 15000);
 });
