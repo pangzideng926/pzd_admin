@@ -261,21 +261,22 @@ export default function StocktakeWorkPage() {
               })}
             </div>
           </div>
-
-          <PdaSubmitFooter
-            label="提交盘点并生成差异单"
-            status={submitState.status}
-            isLocked={submitState.isLocked}
-            error={submitState.error}
-            queryMessage={submitState.queryMessage}
-            notFoundConfirmed={submitState.notFoundConfirmed}
-            confirmedFromQuery={submitState.confirmedFromQuery}
-            onSubmit={handleSubmit}
-            onQueryResult={() => void submitState.queryResult()}
-            onConfirmReset={submitState.confirmReset}
-          />
         </>
       ) : null}
+
+      <PdaSubmitFooter
+        label="提交盘点并生成差异单"
+        status={submitState.status}
+        isLocked={submitState.isLocked}
+        error={submitState.error}
+        queryMessage={submitState.queryMessage}
+        notFoundConfirmed={submitState.notFoundConfirmed}
+        confirmedFromQuery={submitState.confirmedFromQuery}
+        disabled={!selectedPlan}
+        onSubmit={handleSubmit}
+        onQueryResult={() => void submitState.queryResult()}
+        onConfirmReset={submitState.confirmReset}
+      />
     </PdaShell>
   );
 }

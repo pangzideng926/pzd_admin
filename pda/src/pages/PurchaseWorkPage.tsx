@@ -404,21 +404,22 @@ export default function PurchaseWorkPage() {
               />
             </>
           )}
-
-          <PdaSubmitFooter
-            label={mode === 'pur_iqc' ? '提交来料检验结果' : '一次性提交作业'}
-            status={submitState.status}
-            isLocked={submitState.isLocked}
-            error={submitState.error}
-            queryMessage={submitState.queryMessage}
-            notFoundConfirmed={submitState.notFoundConfirmed}
-            confirmedFromQuery={submitState.confirmedFromQuery}
-            onSubmit={handleSubmit}
-            onQueryResult={() => void submitState.queryResult()}
-            onConfirmReset={submitState.confirmReset}
-          />
         </>
       ) : null}
+
+      <PdaSubmitFooter
+        label={mode === 'pur_iqc' ? '提交来料检验结果' : '一次性提交作业'}
+        status={submitState.status}
+        isLocked={submitState.isLocked}
+        error={submitState.error}
+        queryMessage={submitState.queryMessage}
+        notFoundConfirmed={submitState.notFoundConfirmed}
+        confirmedFromQuery={submitState.confirmedFromQuery}
+        disabled={!selectedDoc}
+        onSubmit={handleSubmit}
+        onQueryResult={() => void submitState.queryResult()}
+        onConfirmReset={submitState.confirmReset}
+      />
     </PdaShell>
   );
 }

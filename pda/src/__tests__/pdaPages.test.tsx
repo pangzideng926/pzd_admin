@@ -354,6 +354,7 @@ describe('PDA pages integration flows', () => {
       expect(screen.getByText('暂无待盘点计划单')).toBeInTheDocument();
     });
     expect(screen.queryByLabelText('行 1 初盘数')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('作业提交成功');
   });
 
   it('ScanResolvePage renders container and all expandedBarcodes', async () => {
