@@ -459,7 +459,8 @@ public static class InventorySeeder
             ("调拨出库", InventoryChangeTypes.TransferOut, "gold", "direction:out;category:内部转移", 13),
             ("调拨入库", InventoryChangeTypes.TransferIn, "lime", "direction:in;category:内部转移", 14),
             ("盘盈", InventoryChangeTypes.StocktakeGain, "green", "direction:in;category:盘点", 15),
-            ("盘亏", InventoryChangeTypes.StocktakeLoss, "red", "direction:out;category:盘点", 16)
+            ("盘亏", InventoryChangeTypes.StocktakeLoss, "red", "direction:out;category:盘点", 16),
+            ("期初入库", InventoryChangeTypes.OpeningInbound, "blue", "direction:in;category:期初", 17)
         };
 
         var existingValues = (await db.Queryable<SysDictData>()

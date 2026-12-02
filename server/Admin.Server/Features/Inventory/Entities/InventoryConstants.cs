@@ -37,6 +37,7 @@ public static class InventoryChangeTypes
     public const string TransferIn = "transfer_in";
     public const string StocktakeGain = "stocktake_gain";
     public const string StocktakeLoss = "stocktake_loss";
+    public const string OpeningInbound = "opening_inbound";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -55,7 +56,8 @@ public static class InventoryChangeTypes
         TransferOut,
         TransferIn,
         StocktakeGain,
-        StocktakeLoss
+        StocktakeLoss,
+        OpeningInbound
     };
 
     public static bool IsValid(string? value) => !string.IsNullOrWhiteSpace(value) && All.Contains(value.Trim());

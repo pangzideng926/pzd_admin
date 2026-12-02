@@ -402,7 +402,8 @@ public sealed class InventoryCenterIntegrationTests
                 var items = await db.Queryable<SysDictData>()
                     .Where(d => d.TenantId == defaultTenant.Id && d.DictTypeId == dictType.Id && !d.IsDeleted)
                     .ToListAsync();
-                items.Should().HaveCount(16);
+                items.Should().HaveCount(17);
+                items.Should().Contain(i => i.Value == InventoryChangeTypes.OpeningInbound);
 
                 // 创建仅拥有 inv:balance:select 的普通只读用户
                 var rootOrg = await db.Queryable<SysOrg>()

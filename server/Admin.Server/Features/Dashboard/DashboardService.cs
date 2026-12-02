@@ -11,6 +11,7 @@ using Admin.Server.Features.System.Roles.Entities;
 using Admin.Server.Features.System.Tasks;
 using Admin.Server.Features.System.Tasks.Entities;
 using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Features.Warehouse.Opening.Entities;
 using Admin.Server.Features.Warehouse.OtherScrap.Entities;
 using Admin.Server.Features.Warehouse.Purchase.Entities;
 using Admin.Server.Features.Warehouse.Sales.Entities;
@@ -57,7 +58,8 @@ public sealed class DashboardService(
             [InventoryChangeTypes.TransferOut] = "调拨出库",
             [InventoryChangeTypes.TransferIn] = "调拨入库",
             [InventoryChangeTypes.StocktakeGain] = "盘盈入库",
-            [InventoryChangeTypes.StocktakeLoss] = "盘亏出库"
+            [InventoryChangeTypes.StocktakeLoss] = "盘亏出库",
+            [InventoryChangeTypes.OpeningInbound] = "期初入库"
         };
 
     public async Task<DashboardOverviewDto> GetOverviewAsync(int days = 7, CancellationToken ct = default)
@@ -349,6 +351,7 @@ public sealed class DashboardService(
         await CollectAsync<WmsStkPlanHeader>(StocktakeDocTypes.Plan, "盘点计划单");
         await CollectAsync<WmsStkDiffHeader>(StocktakeDocTypes.Diff, "盘点差异单");
         await CollectAsync<WmsStkAdjustHeader>(StocktakeDocTypes.Adjust, "盘点调整单");
+        await CollectAsync<WmsOpeningHeader>(OpeningDocTypes.Opening, "期初库存单");
 
         if (auditableDocTypes.Count == 0)
         {

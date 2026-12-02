@@ -13,6 +13,7 @@ using Admin.Server.Features.MasterData.Guards;
 using Admin.Server.Features.MasterData.Queries;
 using Admin.Server.Features.System.Params;
 using Admin.Server.Features.System.SerialRules;
+using Admin.Server.Features.Warehouse.Opening;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using SqlSugar;
@@ -119,6 +120,7 @@ public sealed partial class DocumentArchitectureTests
         services.AddScoped<IInventoryFreezeService, InventoryFreezeService>();
 
         services.AddSingleton<IDocTypeDefinitionProvider, SampleArchDocTypeProvider>();
+        services.AddOpeningServices();
         services.AddDocumentKernelServices();
 
         using var sp = services.BuildServiceProvider();

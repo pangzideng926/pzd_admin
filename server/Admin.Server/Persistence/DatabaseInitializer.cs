@@ -20,6 +20,7 @@ using Admin.Server.Features.System.SerialRules.Entities;
 using Admin.Server.Features.System.Tasks.Entities;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Features.Warehouse.Opening.Entities;
 using Admin.Server.Features.Warehouse.OtherScrap.Entities;
 using Admin.Server.Features.Warehouse.Purchase.Entities;
 using Admin.Server.Features.Warehouse.Sales.Entities;
@@ -114,5 +115,6 @@ public static class DatabaseInitializer
         OtherScrapSchemaMigrator.InitializeTables(db);
         TransferSchemaMigrator.InitializeTables(db);
         StocktakeSchemaMigrator.InitializeTables(db);
+        OpeningSchemaMigrator.InitializeTables(db);
     }
 }

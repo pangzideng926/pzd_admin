@@ -15,6 +15,7 @@ using Admin.Server.Features.System.SerialRules;
 using Admin.Server.Features.System.Tenants;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Features.Warehouse.Opening;
 using Admin.Server.Features.Warehouse.OtherScrap;
 using Admin.Server.Features.Warehouse.Purchase;
 using Admin.Server.Features.Warehouse.Sales;
@@ -83,6 +84,7 @@ public static class DatabaseSeeder
             await OtherScrapSeeder.SeedAsync(db, cancellationToken);
             await TransferSeeder.SeedAsync(db, cancellationToken);
             await StocktakeSeeder.SeedAsync(db, cancellationToken);
+            await OpeningSeeder.SeedAsync(db, cancellationToken);
             await PageLookupEnhancementMigrator.MigrateAsync(db, cancellationToken);
         }
     }

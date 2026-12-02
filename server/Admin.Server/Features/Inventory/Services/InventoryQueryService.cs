@@ -46,7 +46,8 @@ public sealed partial class InventoryQueryService(
             [InventoryChangeTypes.TransferOut] = "调拨出库",
             [InventoryChangeTypes.TransferIn] = "调拨入库",
             [InventoryChangeTypes.StocktakeGain] = "盘盈",
-            [InventoryChangeTypes.StocktakeLoss] = "盘亏"
+            [InventoryChangeTypes.StocktakeLoss] = "盘亏",
+            [InventoryChangeTypes.OpeningInbound] = "期初入库"
         };
 
     [GeneratedRegex("^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.Compiled)]
@@ -1633,7 +1634,7 @@ public sealed partial class InventoryQueryService(
 
     private static bool IsRootOrderPage(string docPage)
         => docPage.Trim().ToLowerInvariant() is
-            "purchase_order" or "sales_order" or "opening_stock" or "stocktake_adjust" or "inv_locks"
+            "purchase_order" or "sales_order" or "opening_stock" or "inv_opening" or "stocktake_adjust" or "inv_locks"
             or "pur_order" or "sal_order" or "oth_in_apply" or "oth_out_apply" or "stk_adjust";
 
     private sealed record PublishedDocMeta(

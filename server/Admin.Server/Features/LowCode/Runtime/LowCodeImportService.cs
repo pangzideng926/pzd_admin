@@ -86,7 +86,8 @@ public sealed class LowCodeImportService(
     IPermissionProvider permissionProvider,
     IFieldPermissionProvider fieldPermissionProvider,
     ILowCodeRuntimeService runtimeService,
-    IBackgroundLogQueue? logQueue = null) : ILowCodeImportService
+    IBackgroundLogQueue? logQueue = null,
+    ILowCodeOptionsService? optionsService = null) : ILowCodeImportService
 {
     private const long MaxFileSizeBytes = 10 * 1024 * 1024;
     private const int MaxImportRows = 5000;
@@ -277,10 +278,9 @@ public sealed class LowCodeImportService(
                 .Where(f => mapping.DetailMapping.ContainsKey(f.Code))
                 .ToList();
 
-        var dictLabelToValue = await LoadDictReverseMapsAsync(
-            mappedHeaderFields.Concat(mappedDetailFields).ToList(),
-            tenantId,
-            ct);
+        var allMappedFields = mappedHeaderFields.Concat(mappedDetailFields).ToList();
+        var dictLabelToValue = await LoadDictReverseMapsAsync(allMappedFields, tenantId, ct);
+        var lookupReverseMaps = await LoadLookupReverseMapsAsync(allMappedFields, ct);
 
         var rowErrors = new List<ImportRowErrorDto>();
         var totalRows = parsed.Rows.Count;
@@ -300,6 +300,7 @@ public sealed class LowCodeImportService(
                     mappedHeaderFields,
                     mappedDetailFields,
                     dictLabelToValue,
+                    lookupReverseMaps,
                     out var body,
                     out var conversionErrors))
             {
@@ -1080,10 +1081,11 @@ public sealed class LowCodeImportService(
 
     private static string NormalizeImportMode(string? mode, bool isMasterDataPage)
     {
+        _ = isMasterDataPage;
         var m = string.IsNullOrWhiteSpace(mode) ? "partial" : mode.Trim().ToLowerInvariant();
         return m switch
         {
-            "partial" => isMasterDataPage ? "rollback" : "partial",
+            "partial" => "partial",
             "rollback" => "rollback",
             "strict" => "strict",
             _ => throw new BizException($"不支持的导入模式 '{mode}'，仅支持 partial、rollback 或 strict")
@@ -1270,6 +1272,7 @@ public sealed class LowCodeImportService(
         IReadOnlyList<FieldConfig> mappedHeaderFields,
         IReadOnlyList<FieldConfig> mappedDetailFields,
         IReadOnlyDictionary<string, Dictionary<string, string>> dictLabelToValue,
+        IReadOnlyDictionary<string, ReverseSourceMap> lookupReverseMaps,
         out JsonElement body,
         out List<ImportRowErrorDto> errors)
     {
@@ -1284,7 +1287,7 @@ public sealed class LowCodeImportService(
         {
             var excelCol = mapping.HeaderMapping[field.Code];
             firstRow.Cells.TryGetValue(excelCol, out var rawCell);
-            if (TryConvertImportCell(rawCell, field, dictLabelToValue, out var converted, out var errMsg))
+            if (TryConvertImportCell(rawCell, field, dictLabelToValue, lookupReverseMaps, out var converted, out var errMsg))
             {
                 if (converted is not null)
                 {
@@ -1319,7 +1322,7 @@ public sealed class LowCodeImportService(
                 {
                     var excelCol = mapping.DetailMapping[field.Code];
                     row.Cells.TryGetValue(excelCol, out var rawCell);
-                    if (TryConvertImportCell(rawCell, field, dictLabelToValue, out var converted, out var errMsg))
+                    if (TryConvertImportCell(rawCell, field, dictLabelToValue, lookupReverseMaps, out var converted, out var errMsg))
                     {
                         if (converted is not null)
                         {
@@ -1361,6 +1364,7 @@ public sealed class LowCodeImportService(
         object? rawCell,
         FieldConfig field,
         IReadOnlyDictionary<string, Dictionary<string, string>> dictLabelToValue,
+        IReadOnlyDictionary<string, ReverseSourceMap> lookupReverseMaps,
         out object? converted,
         out string? errorMessage)
     {
@@ -1371,7 +1375,8 @@ public sealed class LowCodeImportService(
             return true;
 
         var cellValue = rawCell;
-        var reverseMap = BuildReverseSourceMap(field, dictLabelToValue);
+        var reverseMap = BuildReverseSourceMap(field, dictLabelToValue, lookupReverseMaps);
+        var isStrictLookupSource = lookupReverseMaps.ContainsKey(GetLookupSourceCacheKey(field.Source));
 
         if (field.Control == "multiSelect")
         {
@@ -1417,8 +1422,15 @@ public sealed class LowCodeImportService(
             if (string.IsNullOrEmpty(rawStr))
                 return true;
 
-            var resolved = ResolveReverseMappedToken(rawStr, reverseMap);
-            cellValue = resolved;
+            if (TryResolveReverseMappedToken(rawStr, reverseMap, out var resolved))
+            {
+                cellValue = resolved;
+            }
+            else if (isStrictLookupSource)
+            {
+                errorMessage = $"{field.Label} '{rawStr}' 未匹配到有效记录，请检查编码或名称";
+                return false;
+            }
         }
 
         switch (field.DataType)
@@ -1459,7 +1471,8 @@ public sealed class LowCodeImportService(
 
     private static ReverseSourceMap? BuildReverseSourceMap(
         FieldConfig field,
-        IReadOnlyDictionary<string, Dictionary<string, string>> dictLabelToValue)
+        IReadOnlyDictionary<string, Dictionary<string, string>> dictLabelToValue,
+        IReadOnlyDictionary<string, ReverseSourceMap> lookupReverseMaps)
     {
         var sourceType = ResolveSourceType(field.Source);
         if (sourceType == "dict" && !string.IsNullOrWhiteSpace(field.Source?.DictCode))
@@ -1484,8 +1497,60 @@ public sealed class LowCodeImportService(
             return CreateReverseSourceMap(pairs);
         }
 
+        if (sourceType is "page" or "entity")
+        {
+            var cacheKey = GetLookupSourceCacheKey(field.Source);
+            if (lookupReverseMaps.TryGetValue(cacheKey, out var lookupMap))
+                return lookupMap;
+        }
+
         return null;
     }
+
+    private static string GetLookupSourceCacheKey(DataSourceRef? source)
+    {
+        if (source is null) return string.Empty;
+        var type = ResolveSourceType(source);
+        return type switch
+        {
+            "page" => $"page:{source.PageCode?.Trim()}:{source.ValueField?.Trim()}:{source.LabelField?.Trim()}",
+            "entity" => $"entity:{source.Entity?.Trim()}:{source.ValueField?.Trim()}:{source.LabelField?.Trim()}",
+            _ => string.Empty
+        };
+    }
+
+    private static bool TryResolveReverseMappedToken(string raw, ReverseSourceMap map, out string resolved)
+    {
+        if (map.ValidValues.Contains(raw))
+        {
+            resolved = raw;
+            return true;
+        }
+
+        if (map.ValuesIgnoreCase.TryGetValue(raw, out var canonicalVal))
+        {
+            resolved = canonicalVal;
+            return true;
+        }
+
+        if (map.LabelToValueExact.TryGetValue(raw, out var mappedExact))
+        {
+            resolved = mappedExact;
+            return true;
+        }
+
+        if (map.LabelToValueIgnoreCase.TryGetValue(raw, out var mappedIgnoreCase))
+        {
+            resolved = mappedIgnoreCase;
+            return true;
+        }
+
+        resolved = raw;
+        return false;
+    }
+
+    private static string ResolveReverseMappedToken(string raw, ReverseSourceMap map)
+        => TryResolveReverseMappedToken(raw, map, out var resolved) ? resolved : raw;
 
     private static ReverseSourceMap CreateReverseSourceMap(IEnumerable<(string Value, string Label)> pairs)
     {
@@ -1506,23 +1571,6 @@ public sealed class LowCodeImportService(
         }
 
         return new ReverseSourceMap(validValues, valuesIgnoreCase, labelExact, labelIgnoreCase);
-    }
-
-    private static string ResolveReverseMappedToken(string raw, ReverseSourceMap map)
-    {
-        if (map.ValidValues.Contains(raw))
-            return raw;
-
-        if (map.ValuesIgnoreCase.TryGetValue(raw, out var canonicalVal))
-            return canonicalVal;
-
-        if (map.LabelToValueExact.TryGetValue(raw, out var mappedExact))
-            return mappedExact;
-
-        if (map.LabelToValueIgnoreCase.TryGetValue(raw, out var mappedIgnoreCase))
-            return mappedIgnoreCase;
-
-        return raw;
     }
 
     private static bool TryConvertBoolCell(object rawCell, string label, out object? converted, out string? errorMessage)
@@ -1836,6 +1884,83 @@ public sealed class LowCodeImportService(
                 }
             }
             result[dictType.Code] = valueToLabel;
+        }
+
+        return result;
+    }
+
+    private async Task<Dictionary<string, ReverseSourceMap>> LoadLookupReverseMapsAsync(
+        IReadOnlyList<FieldConfig> fields,
+        CancellationToken ct)
+    {
+        var result = new Dictionary<string, ReverseSourceMap>(StringComparer.Ordinal);
+        if (optionsService is null)
+            return result;
+
+        foreach (var field in fields)
+        {
+            var sourceType = ResolveSourceType(field.Source);
+            if (sourceType is not ("page" or "entity") || field.Source is null)
+                continue;
+
+            var cacheKey = GetLookupSourceCacheKey(field.Source);
+            if (string.IsNullOrEmpty(cacheKey) || result.ContainsKey(cacheKey))
+                continue;
+
+            var sanitizedSource = new DataSourceRef
+            {
+                Type = sourceType,
+                PageCode = field.Source.PageCode,
+                Entity = field.Source.Entity,
+                ValueField = field.Source.ValueField,
+                LabelField = field.Source.LabelField
+            };
+
+            try
+            {
+                var resp = await optionsService.QueryOptionsAsync(
+                    new RuntimeOptionsQueryRequest
+                    {
+                        Source = sanitizedSource,
+                        Page = 1,
+                        PageSize = 2000
+                    },
+                    ct);
+
+                var pairs = new List<(string Value, string Label)>();
+                foreach (var item in resp.Items)
+                {
+                    var val = Convert.ToString(item.Value, CultureInfo.InvariantCulture)?.Trim();
+                    if (string.IsNullOrEmpty(val))
+                        continue;
+
+                    // 优先建立编码 -> ID 映射
+                    if (item.Raw is not null && item.Raw.TryGetValue("code", out var rawCode))
+                    {
+                        var codeStr = Convert.ToString(rawCode, CultureInfo.InvariantCulture)?.Trim();
+                        if (!string.IsNullOrEmpty(codeStr))
+                            pairs.Add((val, codeStr));
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(item.Label))
+                    {
+                        pairs.Add((val, item.Label.Trim()));
+                    }
+
+                    if (item.Raw is not null && item.Raw.TryGetValue("name", out var rawName))
+                    {
+                        var nameStr = Convert.ToString(rawName, CultureInfo.InvariantCulture)?.Trim();
+                        if (!string.IsNullOrEmpty(nameStr))
+                            pairs.Add((val, nameStr));
+                    }
+                }
+
+                result[cacheKey] = CreateReverseSourceMap(pairs);
+            }
+            catch (BizException)
+            {
+                // 忽略尚未发布或权限受限的外部参照源，交由常规提交校验
+            }
         }
 
         return result;
