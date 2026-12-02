@@ -1225,4 +1225,116 @@ public sealed class InventoryPostingKernelTests
             .ToListAsync();
         ledgers.Should().HaveCount(2);
     }
+
+    [Fact]
+    public async Task Barcode_PureSplitMergeReplace_InStock_ShouldKeepInventoryFourDimensionsAndLedgerUnchanged()
+    {
+        using var scope = new InventoryTestScope();
+        var db = scope.Db;
+        var md = await SeedMasterDataAsync(db);
+        var key = new InventoryDimensionKey(md.Material.Id, md.Wh1.Id, md.Loc1.Id, "LOT-PURE-01");
+
+        var genBc = scope.CreateBarcodeGenerationService();
+        var gen = await genBc.GenerateOrPreviewAsync(new BarcodeGenerateRequest
+        {
+            Kind = BarcodeKinds.Lot,
+            MaterialId = md.Material.Id,
+            LotNo = "LOT-PURE-01",
+            TotalQty = 50m,
+            PerPackQty = 30m // 生成 30 和 20 两张在库条码
+        });
+        var bc30 = gen.Barcodes[0];
+        var bc20 = gen.Barcodes[1];
+
+        await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "pure-in-50",
+            SourcePage = "purchase_inbound",
+            SourceId = 801,
+            SourceNo = "PI-801",
+            Action = "execute",
+            Commands =
+            [
+                PostingCommand.In(key, 50m, InventoryChangeTypes.PurchaseInbound,
+                    barcodes: [new BarcodePostingSpec(bc30.Id), new BarcodePostingSpec(bc20.Id)])
+            ]
+        });
+        await scope.Kernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = "pure-lock-10",
+            SourcePage = "inv_lock",
+            SourceId = 802,
+            Action = "execute",
+            Commands = [PostingCommand.Lock(key, 10m, InventoryLockReasons.AdminFreeze)]
+        });
+
+        var ledgerCountBefore = await db.Queryable<InvLedger>().CountAsync();
+        var opSvc = scope.CreateBarcodeOperationService([new InventoryBarcodeReplaceStockHook(db)]);
+
+        async Task AssertFourDimensionsAndBarcodesAsync()
+        {
+            var bal = await db.Queryable<InvBalance>()
+                .Where(b => b.MaterialId == md.Material.Id && b.WarehouseId == md.Wh1.Id && b.LocationId == md.Loc1.Id && b.LotNo == "LOT-PURE-01")
+                .FirstAsync();
+            bal.Should().NotBeNull();
+            bal!.OnHand.Should().Be(50m);
+            bal.Locked.Should().Be(10m);
+            bal.Available.Should().Be(40m);
+
+            var activeTransit = (await db.Queryable<InvInTransit>()
+                .Where(t => t.MaterialId == md.Material.Id
+                         && !t.IsDeleted
+                         && (t.Status == InventoryInTransitStatuses.Open || t.Status == InventoryInTransitStatuses.Partial))
+                .ToListAsync()).Sum(t => t.Qty - t.ConfirmedQty);
+            activeTransit.Should().Be(0m);
+
+            (await db.Queryable<InvLedger>().CountAsync()).Should().Be(ledgerCountBefore);
+
+            var inStockBarcodeSum = (await db.Queryable<BcBarcode>()
+                .Where(b => b.MaterialId == md.Material.Id
+                         && b.WarehouseId == md.Wh1.Id
+                         && b.LocationId == md.Loc1.Id
+                         && b.LotNo == "LOT-PURE-01"
+                         && b.FlowStatus == BarcodeFlowStatuses.InStock
+                         && b.ValidStatus == BarcodeValidStatuses.Normal)
+                .ToListAsync()).Sum(b => b.Qty);
+            inStockBarcodeSum.Should().Be(50m);
+        }
+
+        await AssertFourDimensionsAndBarcodesAsync();
+
+        // 1. 纯拆分：30 -> 18 + 12
+        var splitRes = await opSvc.SplitAsync(bc30.Code, new BarcodeSplitRequest
+        {
+            SplitQty = 12m,
+            Remark = "纯拆分验证四维不变",
+            IdempotencyKey = "pure-split-1"
+        });
+        splitRes.Barcode.Qty.Should().Be(12m);
+        await AssertFourDimensionsAndBarcodesAsync();
+
+        // 2. 纯合并：18（原 bc30 剩余）+ 20（bc20）-> 38
+        var mergeRes = await opSvc.MergeAsync(bc30.Code, new BarcodeMergeRequest
+        {
+            Codes = [bc30.Code, bc20.Code],
+            Remark = "纯合并验证四维不变",
+            IdempotencyKey = "pure-merge-1"
+        });
+        mergeRes.Barcode.Qty.Should().Be(38m);
+        await AssertFourDimensionsAndBarcodesAsync();
+
+        // 3. 纯换码：38 -> 新码
+        var replaceRes = await opSvc.ReplaceAsync(mergeRes.Barcode.Code, new BarcodeReplaceRequest
+        {
+            Reason = "标签破损换码验证四维不变",
+            IdempotencyKey = "pure-replace-1"
+        });
+        replaceRes.Barcode.Qty.Should().Be(38m);
+        await AssertFourDimensionsAndBarcodesAsync();
+
+        // 4. 一致性核对 0 差异
+        var consistency = new InventoryConsistencyService(db, scope.LockManager, scope.User, scope.Tenant, scope.TimeProvider);
+        var summary = await consistency.RunCheckAsync();
+        summary.MismatchCount.Should().Be(0);
+    }
 }

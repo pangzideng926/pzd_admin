@@ -43,7 +43,7 @@
 | 物料有库存/条码时不能改管控类型；单位换算；场景默认仓位 | 已有 | `MasterDataCoreBindingTests`、`MasterDataDomainTests` |
 | 条码生成张数/尾数、单品码数量 1、批号码必须有批号 | 已有 | `BarcodeDomainTests.Generate_ShouldHandleRemainder...`、`Generate_ShouldEnforceControlTypeRules...` |
 | 在库条码不能直接作废；补打不改状态 | 已有 | `BarcodeDomainTests.Void_ShouldRejectInStock...`、`BarcodeApi_Generate1000_PrintRecord_Reprint...` |
-| 拆分、合并、换码库存不变且关系可追溯 | 部分 | 关系、数量与状态已有 `BarcodeDomainTests.Split_Merge_Replace...` 和 `InventoryPostingKernelTests.Barcode_Container...`；纯拆分/合并/换码操作后的库存四维断言仍可加强 |
+| 拆分、合并、换码库存不变且关系可追溯 | 已补齐 | `BarcodeDomainTests.Split_Merge_Replace...`、`InventoryPostingKernelTests.Barcode_Container...` 与 `InventoryPostingKernelTests.Barcode_PureSplitMergeReplace_InStock_ShouldKeepInventoryFourDimensionsAndLedgerUnchanged` |
 | 装箱校验：状态、同仓位、不在其他容器、容量、混装、品号物料不能装、最多 3 层、不成环 | 已有 | `BarcodeContainerIntegrationTests.ContainerApi_Pack7Validations...` |
 | 拆箱、转箱、扫容器展开、部分移动自动拆出 | 已有 | `BarcodeContainerIntegrationTests.ContainerApi_Pack7Validations_Unpack_Transfer_DocMovement_And_Scan...` |
 | 容器操作不产生库存流水 | 已补齐 | 本轮在 `InventoryPostingKernelTests.Barcode_Container...` 增加装箱/转箱/拆箱前后 `inv_ledger` 数量不变断言 |
@@ -64,7 +64,7 @@
 | 采购 P3：订单 → 送货单 → 暂收 → 暂收入库，上限为暂收行剩余 | 已补齐 | 同上，覆盖超暂收行 422 与合法暂收入库 |
 | 采购 P4：订单 → 暂收 → 暂收入库，上限为暂收行剩余 | 已补齐 | 同上，覆盖超暂收行 422 与合法暂收入库 |
 | 采购 P5：检验入库上限、合格/不合格、回写与冲回 | 已有 | `StrictMaterial_P1Blocked_And_P5_OrderReceiveIqcReceipt...` |
-| 两个出口共用暂收余量、超收参数、并发收货、可退量/超退权限 | 部分 | 超收/并发/退货已有单元或集成用例（`PurchaseFlowDomainTests`、退货测试）；“两个出口共用暂收余量”缺少明确端到端负例 |
+| 两个出口共用暂收余量、超收参数、并发收货、可退量/超退权限 | 已补齐 | 超收/并发/退货已有 `PurchaseFlowDomainTests` 与退货测试；`PurchaseReceivingIntegrationTests.ReceiveLine_TwoExits_And_SharedPool_ShouldEnforceMutualExclusionAndPoolCap` 已补齐双出口互斥与暂收共享池端到端验证 |
 | 销售可发数量公式（含未执行发货占用）、竞争出库、自动关闭、可退量、无源退货权限 | 已有 | `SalesFlowTests` |
 | 其他出入库累计执行不超过申请、保存即审核参数、报废锁定/转报废仓 | 已有 | `OtherScrapFlowTests` |
 | 调拨在途、只有调入方确认、调入不超过调出、跨仓移库拦截 | 已有 | `TransferMoveFlowTests`、`DocumentKernelTests.TransitTransfer...` |
@@ -85,5 +85,5 @@
 1. 库存一致性 C-03/C-04：已补（见 `InventoryCenterIntegrationTests.ConsistencyCheck_ShouldDetectC01ToC04...`）。
 2. 容器操作不产生库存流水：已补（见 `InventoryPostingKernelTests.Barcode_Container...`）。
 3. FIFO `none` 级与 strict 无独立权限负例：已补（见 `InventoryCenterIntegrationTests.Fifo_Recommend...`）。
-4. 采购 P2/P3/P4 端到端路径、P2 严控负例、两个出口共用暂收余量：仍待补。
-5. 拆分/合并/换码后库存四维不变的纯操作级断言：仍待评估是否并入现有库存/条码一致性用例。
+4. 采购 P2/P3/P4 端到端路径、P2 严控负例、两个出口共用暂收余量：已补齐（见 `PurchaseReceivingIntegrationTests.P2P3P4_ReceivePaths...` 与 `ReceiveLine_TwoExits_And_SharedPool...`）。
+5. 拆分/合并/换码后库存四维不变的纯操作级断言：已补齐（见 `InventoryPostingKernelTests.Barcode_PureSplitMergeReplace_InStock_ShouldKeepInventoryFourDimensionsAndLedgerUnchanged`）。
