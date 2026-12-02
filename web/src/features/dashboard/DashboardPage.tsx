@@ -1,5 +1,5 @@
 import { useMemo, useState, type ComponentType } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -19,6 +19,7 @@ import {
   PackageSearch,
   Printer,
   RefreshCw,
+  Rocket,
   ShieldCheck,
   SlidersHorizontal,
   TrendingUp,
@@ -38,6 +39,7 @@ import {
 } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { onboardingApi } from '@/features/onboarding/api';
 import { dashboardApi } from './api';
 import type {
   DashboardDailyInOutDto,
@@ -54,6 +56,13 @@ interface QuickActionDef {
 }
 
 const ALL_QUICK_ACTIONS: QuickActionDef[] = [
+  {
+    title: '新客户初始化向导',
+    desc: '按步骤设置组织、仓位、物料、客商与期初库存（专用期初单建账）。',
+    path: '/onboarding',
+    icon: Rocket,
+    tone: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400',
+  },
   {
     title: '库存余额查询',
     desc: '按仓库、库位、批号实时检索库存余量并下钻追溯流水与锁定。',
@@ -265,6 +274,7 @@ function InOutTrendChart({ series }: { series: DashboardDailyInOutDto[] }) {
 
 export default function DashboardPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { hasPermission } = useAuth();
   const user = useAuthStore((s) => s.user);
   const activeTenantId = useAuthStore((s) => s.activeTenantId);
@@ -276,6 +286,18 @@ export default function DashboardPage() {
   const overviewQuery = useQuery({
     queryKey: ['dashboard-overview', reportDays],
     queryFn: () => dashboardApi.getOverview(reportDays),
+  });
+
+  const onboardingQuery = useQuery({
+    queryKey: ['onboarding-status'],
+    queryFn: () => onboardingApi.getStatus(),
+  });
+
+  const dismissOnboardingMutation = useMutation({
+    mutationFn: () => onboardingApi.dismiss(),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['onboarding-status'] });
+    },
   });
 
   const overview = overviewQuery.data;
@@ -367,6 +389,53 @@ export default function DashboardPage() {
               : '请稍后重试或联系管理员检查服务状态。'}
           </AlertDescription>
         </Alert>
+      ) : null}
+
+      {onboardingQuery.data &&
+      !onboardingQuery.data.isCompleted &&
+      !onboardingQuery.data.dismissed ? (
+        <Card className="border-indigo-500/30 bg-indigo-50/50 dark:bg-indigo-950/20">
+          <CardContent className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
+                <Rocket className="h-4.5 w-4.5" />
+              </div>
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-semibold text-foreground">
+                    新客户初始化向导（已完成 {onboardingQuery.data.completedStepCount} /{' '}
+                    {onboardingQuery.data.totalStepCount} 步）
+                  </span>
+                  <Badge variant="outline" className="text-[11px]">
+                    推荐完成建账
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  按步骤配置组织、仓库与库位、物料、供应商客户，并通过专用期初库存单导入期初库存。
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => navigate('/onboarding')}
+              >
+                继续初始化向导
+                <ArrowRight className="ml-1 h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={dismissOnboardingMutation.isPending}
+                onClick={() => dismissOnboardingMutation.mutate()}
+              >
+                暂不提醒
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
       ) : null}
 
       {/* 一、今日待办（按角色/权限展示） */}

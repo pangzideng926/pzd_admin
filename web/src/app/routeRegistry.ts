@@ -4,6 +4,7 @@ import { MenuType, type MenuTreeNode } from '@/shared/api/types';
 export type LazyPageComponent = LazyExoticComponent<ComponentType>;
 
 export const ROUTE_COMPONENTS: Record<string, LazyPageComponent> = {
+  onboarding: lazy(() => import('@/features/onboarding/OnboardingWizardPage')),
   'system/tenants': lazy(() => import('@/features/system/tenants')),
   'system/orgs': lazy(() => import('@/features/system/orgs')),
   'system/posts': lazy(() => import('@/features/system/posts')),

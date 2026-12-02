@@ -120,6 +120,7 @@ export function AppRoutes() {
   const LowCodeDataSources = ROUTE_COMPONENTS['lowcode/datasources'];
   const LowCodeTransitions = ROUTE_COMPONENTS['lowcode/transitions'];
   const LowCodeRuntime = ROUTE_COMPONENTS['lowcode/runtime'];
+  const OnboardingWizard = ROUTE_COMPONENTS.onboarding;
 
   return (
     <Routes>
@@ -134,6 +135,14 @@ export function AppRoutes() {
       >
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={<DashboardPage />} />
+        <Route
+          path="onboarding"
+          element={
+            <Suspense fallback={<PageLoading />}>
+              <OnboardingWizard />
+            </Suspense>
+          }
+        />
         <Route
           path="lc/pages"
           element={

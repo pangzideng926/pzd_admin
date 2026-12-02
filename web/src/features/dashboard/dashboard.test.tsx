@@ -9,10 +9,19 @@ import DashboardPage from './DashboardPage';
 import type { DashboardOverviewDto } from './types';
 
 const mockGetOverview = vi.hoisted(() => vi.fn());
+const mockOnboardingGetStatus = vi.hoisted(() => vi.fn());
+const mockOnboardingDismiss = vi.hoisted(() => vi.fn());
 
 vi.mock('./api', () => ({
   dashboardApi: {
     getOverview: mockGetOverview,
+  },
+}));
+
+vi.mock('@/features/onboarding/api', () => ({
+  onboardingApi: {
+    getStatus: mockOnboardingGetStatus,
+    dismiss: mockOnboardingDismiss,
   },
 }));
 
@@ -176,6 +185,22 @@ function renderDashboard() {
 describe('DashboardPage', () => {
   beforeEach(() => {
     mockGetOverview.mockReset();
+    mockOnboardingGetStatus.mockReset();
+    mockOnboardingDismiss.mockReset();
+    mockOnboardingGetStatus.mockResolvedValue({
+      isCompleted: true,
+      dismissed: false,
+      completedStepCount: 5,
+      totalStepCount: 5,
+      steps: [],
+    });
+    mockOnboardingDismiss.mockResolvedValue({
+      isCompleted: false,
+      dismissed: true,
+      completedStepCount: 1,
+      totalStepCount: 5,
+      steps: [],
+    });
     useAuthStore.setState({
       user: {
         id: '1',
@@ -287,5 +312,28 @@ describe('DashboardPage', () => {
     expect(screen.queryByRole('tab', { name: /临期\/过期预警/ })).not.toBeInTheDocument();
     expect(screen.queryByText('基础仓储报表')).not.toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /超期未完成单据/ })).toBeInTheDocument();
+  });
+
+  it('shows onboarding wizard banner when incomplete and supports dismiss', async () => {
+    mockOnboardingGetStatus.mockResolvedValue({
+      isCompleted: false,
+      dismissed: false,
+      completedStepCount: 2,
+      totalStepCount: 5,
+      steps: [],
+    });
+    mockGetOverview.mockResolvedValue(buildAdminOverview(7));
+
+    const user = userEvent.setup();
+    renderDashboard();
+
+    expect(
+      await screen.findByText(/新客户初始化向导（已完成 2 \/ 5 步）/),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '暂不提醒' }));
+    await waitFor(() => {
+      expect(mockOnboardingDismiss).toHaveBeenCalledTimes(1);
+    });
   });
 });
