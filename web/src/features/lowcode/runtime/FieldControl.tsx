@@ -29,7 +29,7 @@ import {
   type RuntimeOptionItem,
   type RuntimeOptionsRequest,
 } from '../api';
-import { resolveSqlSourceParams } from './runtimeUtils';
+import { resolveDataSourceParams } from './runtimeUtils';
 
 export interface FieldControlProps {
   field: Field;
@@ -40,46 +40,118 @@ export interface FieldControlProps {
   invalid?: boolean;
   id?: string;
   ariaLabel?: string;
-  /** 当前表单值上下文（用于 SQL 数据源动态参数解析） */
+  /** 当前表单值上下文（用于 SQL 与 page 数据源动态参数解析） */
   formValues?: Record<string, unknown>;
+  /** 单头表单值上下文（明细行编辑时提供单头兜底） */
+  headerValues?: Record<string, unknown>;
   onChange: (value: unknown, matchedOption?: RuntimeOptionItem) => void;
   onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void;
 }
 
-/** 查询数据源选项（统一调用 POST /lc/options，SQL 数据源自动解析动态参数） */
+/** 查询数据源选项（统一调用 POST /lc/options，支持 sql 与 page 动态参数级联过滤） */
 function useSourceOptions(
   source: DataSourceRef | undefined,
   keyword = '',
   enabled = true,
   formValues?: Record<string, unknown>,
+  headerValues?: Record<string, unknown>,
 ) {
-  const serialized = useMemo(() => (source ? JSON.stringify(source) : ''), [source]);
-  const sqlParams = useMemo(() => {
-    if (source?.type !== 'sql' || !source.params) {
-      return undefined;
-    }
-    return resolveSqlSourceParams(source.params, formValues);
-  }, [source, formValues]);
+  const paramMeta = useMemo(
+    () => resolveDataSourceParams(source, formValues, headerValues),
+    [source, formValues, headerValues],
+  );
+  const serialized = useMemo(
+    () => (paramMeta.sanitizedSource ? JSON.stringify(paramMeta.sanitizedSource) : ''),
+    [paramMeta.sanitizedSource],
+  );
   const serializedParams = useMemo(
-    () => (sqlParams ? JSON.stringify(sqlParams) : ''),
-    [sqlParams],
+    () => (paramMeta.params ? JSON.stringify(paramMeta.params) : ''),
+    [paramMeta.params],
   );
 
-  return useQuery({
+  const isBlockedByParams = Boolean(
+    source &&
+      (source.type === 'page' || source.type === 'sql') &&
+      source.requireParams &&
+      paramMeta.missingRequiredParams.length > 0,
+  );
+
+  const query = useQuery({
     queryKey: ['lowcode-runtime', 'options', serialized, keyword, serializedParams],
-    enabled: Boolean(source) && enabled,
+    enabled: Boolean(paramMeta.sanitizedSource) && enabled && !isBlockedByParams,
     staleTime: 60 * 1000,
     queryFn: () => {
-      const req: RuntimeOptionsRequest & { params?: Record<string, unknown> } = {
-        source: source!,
+      const req: RuntimeOptionsRequest = {
+        source: paramMeta.sanitizedSource!,
         keyword: keyword.trim() || undefined,
         page: 1,
         pageSize: 50,
-        ...(sqlParams ? { params: sqlParams } : {}),
+        ...(paramMeta.params ? { params: paramMeta.params } : {}),
       };
-      return lowcodeRuntimeApi.queryOptions(req as RuntimeOptionsRequest);
+      return lowcodeRuntimeApi.queryOptions(req);
     },
   });
+
+  return {
+    ...query,
+    isBlockedByParams,
+    missingRequiredParams: paramMeta.missingRequiredParams,
+    sanitizedSource: paramMeta.sanitizedSource,
+    resolvedParams: paramMeta.params,
+  };
+}
+
+/** 当前选中值不在前 50 条分页列表中时，按 values 精准解析展示名称，防止超分页/停用记录裸露雪花 ID */
+function useResolvedSelectedOption(
+  source: DataSourceRef | undefined,
+  strValue: string,
+  loadedItems: readonly RuntimeOptionItem[],
+): RuntimeOptionItem | undefined {
+  const directMatch = useMemo(
+    () => loadedItems.find((item) => String(item.value) === strValue),
+    [loadedItems, strValue],
+  );
+
+  const baseSource = useMemo(
+    () => resolveDataSourceParams(source, undefined).sanitizedSource ?? source,
+    [source],
+  );
+  const serializedSource = useMemo(
+    () => (baseSource ? JSON.stringify(baseSource) : ''),
+    [baseSource],
+  );
+
+  const needsResolve = Boolean(
+    baseSource &&
+      baseSource.type !== 'options' &&
+      strValue.length > 0 &&
+      !directMatch,
+  );
+
+  const resolveQuery = useQuery({
+    queryKey: ['lowcode-runtime', 'option-by-val', serializedSource, strValue],
+    enabled: needsResolve,
+    staleTime: 5 * 60 * 1000,
+    queryFn: async () => {
+      try {
+        const res = await lowcodeRuntimeApi.queryOptions({
+          source: baseSource!,
+          values: [strValue],
+          page: 1,
+          pageSize: 20,
+        });
+        return (
+          res?.items?.find((it) => String(it.value) === strValue) ??
+          res?.items?.[0] ??
+          null
+        );
+      } catch {
+        return null;
+      }
+    },
+  });
+
+  return directMatch ?? resolveQuery.data ?? undefined;
 }
 
 function LookupControl({
@@ -90,6 +162,7 @@ function LookupControl({
   id,
   ariaLabel,
   formValues,
+  headerValues,
   onChange,
   onKeyDown,
 }: FieldControlProps) {
@@ -100,15 +173,20 @@ function LookupControl({
     search,
     Boolean(field.source),
     formValues,
+    headerValues,
   );
-  const items = optionsQuery.data?.items ?? [];
+  const items = useMemo(
+    () => optionsQuery.data?.items ?? [],
+    [optionsQuery.data?.items],
+  );
 
   const strValue =
     value !== undefined && value !== null ? String(value) : '';
-  const selectedItem = items.find((item) => item.value === strValue);
+  const selectedItem = useResolvedSelectedOption(field.source, strValue, items);
+  const isDisabled = Boolean(readOnly || optionsQuery.isBlockedByParams);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={isDisabled ? false : open} onOpenChange={(next) => !isDisabled && setOpen(next)}>
       <PopoverTrigger asChild>
         <button
           id={id}
@@ -116,7 +194,7 @@ function LookupControl({
           role="combobox"
           aria-expanded={open}
           aria-label={ariaLabel ?? field.label}
-          disabled={readOnly}
+          disabled={isDisabled}
           onKeyDown={onKeyDown}
           className={cn(
             'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left text-sm shadow-xs transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring/25 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
@@ -124,7 +202,12 @@ function LookupControl({
           )}
         >
           <span className={cn('truncate', !strValue && 'text-muted-foreground')}>
-            {selectedItem ? selectedItem.label : strValue || `请选择${field.label}`}
+            {selectedItem
+              ? selectedItem.label
+              : strValue ||
+                (optionsQuery.isBlockedByParams
+                  ? '请先选择前置条件'
+                  : `请选择${field.label}`)}
           </span>
           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         </button>
@@ -152,16 +235,16 @@ function LookupControl({
               </div>
             ) : (
               items.map((opt) => {
-                const selected = opt.value === strValue;
+                const selected = String(opt.value) === strValue;
                 return (
                   <button
-                    key={opt.value}
+                    key={String(opt.value)}
                     type="button"
                     role="option"
                     aria-selected={selected}
                     onClick={() => {
                       const nextVal =
-                        field.dataType === 'int' && /^\d+$/.test(opt.value)
+                        field.dataType === 'int' && /^\d+$/.test(String(opt.value))
                           ? Number(opt.value)
                           : opt.value;
                       onChange(nextVal, opt);
@@ -190,7 +273,7 @@ function LookupControl({
               size="sm"
               className="h-6 w-full text-xs"
               onClick={() => {
-                onChange(null);
+                onChange(null, undefined);
                 setOpen(false);
               }}
             >
@@ -211,6 +294,7 @@ function MultiSelectControl({
   id,
   ariaLabel,
   formValues,
+  headerValues,
   onChange,
   onKeyDown,
 }: FieldControlProps) {
@@ -220,14 +304,18 @@ function MultiSelectControl({
     '',
     Boolean(field.source),
     formValues,
+    headerValues,
   );
-  const items = optionsQuery.data?.items ?? [];
+  const items = useMemo(
+    () => optionsQuery.data?.items ?? [],
+    [optionsQuery.data?.items],
+  );
 
   const selectedValues = Array.isArray(value)
     ? value.map((v) => String(v))
     : [];
   const selectedLabels = selectedValues.map(
-    (v) => items.find((opt) => opt.value === v)?.label ?? v,
+    (v) => items.find((opt) => String(opt.value) === v)?.label ?? v,
   );
 
   return (
@@ -237,7 +325,7 @@ function MultiSelectControl({
           id={id}
           type="button"
           aria-label={ariaLabel ?? field.label}
-          disabled={readOnly}
+          disabled={readOnly || optionsQuery.isBlockedByParams}
           onKeyDown={onKeyDown}
           className={cn(
             'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left text-sm shadow-xs transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring/25 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
@@ -252,7 +340,9 @@ function MultiSelectControl({
           >
             {selectedLabels.length > 0
               ? selectedLabels.join('、')
-              : `请选择${field.label}`}
+              : optionsQuery.isBlockedByParams
+                ? '请先选择前置条件'
+                : `请选择${field.label}`}
           </span>
           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         </button>
@@ -265,10 +355,10 @@ function MultiSelectControl({
             </div>
           ) : (
             items.map((opt) => {
-              const checked = selectedValues.includes(opt.value);
+              const checked = selectedValues.includes(String(opt.value));
               return (
                 <label
-                  key={opt.value}
+                  key={String(opt.value)}
                   className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-muted"
                 >
                   <Checkbox
@@ -276,9 +366,9 @@ function MultiSelectControl({
                     onCheckedChange={(nextChecked) => {
                       const nextSet = new Set(selectedValues);
                       if (nextChecked === true) {
-                        nextSet.add(opt.value);
+                        nextSet.add(String(opt.value));
                       } else {
-                        nextSet.delete(opt.value);
+                        nextSet.delete(String(opt.value));
                       }
                       onChange(Array.from(nextSet), opt);
                     }}
@@ -303,6 +393,7 @@ function SelectOrRadioControl(props: FieldControlProps) {
     id,
     ariaLabel,
     formValues,
+    headerValues,
     onChange,
     onKeyDown,
   } = props;
@@ -311,18 +402,30 @@ function SelectOrRadioControl(props: FieldControlProps) {
     '',
     Boolean(field.source),
     formValues,
+    headerValues,
   );
-  const items = optionsQuery.data?.items ?? [];
+  const items = useMemo(
+    () => optionsQuery.data?.items ?? [],
+    [optionsQuery.data?.items],
+  );
   const strValue =
     value !== undefined && value !== null ? String(value) : '';
+  const resolvedSelected = useResolvedSelectedOption(field.source, strValue, items);
+  const effectiveItems = useMemo(() => {
+    if (resolvedSelected && !items.some((i) => String(i.value) === String(resolvedSelected.value))) {
+      return [resolvedSelected, ...items];
+    }
+    return items;
+  }, [items, resolvedSelected]);
+  const isDisabled = Boolean(readOnly || optionsQuery.isBlockedByParams);
 
   if (field.control === 'radio' && !compact) {
     return (
       <RadioGroup
         value={strValue}
-        disabled={readOnly}
+        disabled={isDisabled}
         onValueChange={(nextVal) => {
-          const matched = items.find((i) => i.value === nextVal);
+          const matched = effectiveItems.find((i) => String(i.value) === nextVal);
           const typedVal =
             field.dataType === 'int' && /^\d+$/.test(nextVal)
               ? Number(nextVal)
@@ -331,15 +434,15 @@ function SelectOrRadioControl(props: FieldControlProps) {
         }}
         className="flex flex-wrap gap-3 pt-1"
       >
-        {items.map((opt) => {
+        {effectiveItems.map((opt) => {
           const itemId = `${id ?? field.code}-${opt.value}`;
           return (
             <label
-              key={opt.value}
+              key={String(opt.value)}
               htmlFor={itemId}
               className="inline-flex cursor-pointer items-center gap-1.5 text-sm"
             >
-              <RadioGroupItem id={itemId} value={opt.value} />
+              <RadioGroupItem id={itemId} value={String(opt.value)} />
               <span>{opt.label}</span>
             </label>
           );
@@ -353,27 +456,35 @@ function SelectOrRadioControl(props: FieldControlProps) {
       <SimpleSelect
         id={id}
         aria-label={ariaLabel ?? field.label}
-        disabled={readOnly}
+        disabled={isDisabled}
         allowClear
-        clearLabel={`请选择${field.label}`}
-        placeholder={`请选择${field.label}`}
+        clearLabel={
+          optionsQuery.isBlockedByParams
+            ? '请先选择前置条件'
+            : `请选择${field.label}`
+        }
+        placeholder={
+          optionsQuery.isBlockedByParams
+            ? '请先选择前置条件'
+            : `请选择${field.label}`
+        }
         value={strValue}
         className={compact ? 'h-8 text-xs' : undefined}
         onValueChange={(nextVal) => {
           if (!nextVal) {
-            onChange(null);
+            onChange(null, undefined);
             return;
           }
-          const matched = items.find((i) => i.value === nextVal);
+          const matched = effectiveItems.find((i) => String(i.value) === nextVal);
           const typedVal =
             field.dataType === 'int' && /^\d+$/.test(nextVal)
               ? Number(nextVal)
               : nextVal;
           onChange(typedVal, matched);
         }}
-        options={items.map((opt) => ({
+        options={effectiveItems.map((opt) => ({
           label: opt.label,
-          value: opt.value,
+          value: String(opt.value),
         }))}
       />
     </div>

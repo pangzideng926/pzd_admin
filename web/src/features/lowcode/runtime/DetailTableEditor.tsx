@@ -12,15 +12,18 @@ import {
 import {
   buildEvalData,
   evaluateCondition,
+  extractVarRefsFromLogic,
   type DetailTable,
   type FieldPermissionMode,
   type PageAction,
+  type RuleEvalContextOptions,
 } from '@/shared/lowcode';
 import type { RuntimeOptionItem, RuntimeRecord } from '../api';
 import { FieldControl } from './FieldControl';
 import {
   applySourceFill,
   buildDefaultFieldValue,
+  clearDependentFields,
   computeDetailSummary,
   evaluateActionGate,
   getDetailFieldPermission,
@@ -31,6 +34,7 @@ export interface DetailTableEditorProps {
   detail: DetailTable;
   rows: RuntimeRecord[];
   headerValues?: Record<string, unknown>;
+  headerFieldCodes?: ReadonlySet<string>;
   detailsMap?: Record<string, RuntimeRecord[]>;
   fieldPermissions?: Record<string, FieldPermissionMode>;
   writebackProtectedPaths?: ReadonlySet<string>;
@@ -41,6 +45,13 @@ export interface DetailTableEditorProps {
   pageCode?: string;
   canPerm?: (perm: string) => boolean;
   onRevokeLine?: (detailCode: string, lineId: string, rowIndex: number) => void;
+  headerEvalContext?: RuleEvalContextOptions;
+  getRowEvalContext?: (row: RuntimeRecord) => RuleEvalContextOptions;
+  onOptionRawSelected?: (
+    fieldCode: string,
+    value: unknown,
+    raw: Record<string, unknown> | undefined,
+  ) => void;
   onChange: (nextRows: RuntimeRecord[]) => void;
 }
 
@@ -49,6 +60,7 @@ export function DetailTableEditor({
   detail,
   rows,
   headerValues,
+  headerFieldCodes,
   detailsMap,
   fieldPermissions,
   writebackProtectedPaths,
@@ -59,17 +71,59 @@ export function DetailTableEditor({
   pageCode,
   canPerm,
   onRevokeLine,
+  headerEvalContext,
+  getRowEvalContext,
+  onOptionRawSelected,
   onChange,
 }: DetailTableEditorProps) {
   const isRecordTable = detail.kind === 'record';
   const effectiveReadOnly = readOnly || isRecordTable;
 
-  const headerEvalData = buildEvalData(headerValues ?? {}, detailsMap ?? {});
-  const visibleFields = detail.fields.filter(
-    (f) =>
-      getDetailFieldPermission(detail.code, f.code, fieldPermissions) !== 'Hidden' &&
-      !evaluateCondition(f.form?.hiddenWhen, headerEvalData),
+  const headerEvalData = buildEvalData(
+    headerValues ?? {},
+    detailsMap ?? {},
+    undefined,
+    headerEvalContext,
   );
+  const detailFieldCodeSet = new Set(detail.fields.map((df) => df.code));
+  const visibleFields = detail.fields.filter((f) => {
+    if (
+      getDetailFieldPermission(detail.code, f.code, fieldPermissions) ===
+      'Hidden'
+    ) {
+      return false;
+    }
+    const hiddenLogic = f.form?.hiddenWhen;
+    if (!hiddenLogic) {
+      return true;
+    }
+    const usesRowContext = extractVarRefsFromLogic(hiddenLogic).some((ref) => {
+      if (ref === 'line' || ref.startsWith('line.')) {
+        return true;
+      }
+      if (ref.startsWith('ref.')) {
+        const refField = ref.slice('ref.'.length).split('.')[0];
+        return Boolean(
+          refField &&
+            detailFieldCodeSet.has(refField) &&
+            !headerFieldCodes?.has(refField),
+        );
+      }
+      return false;
+    });
+    if (usesRowContext) {
+      return rows.some((row) => {
+        const rowEvalData = buildEvalData(
+          headerValues ?? {},
+          detailsMap ?? {},
+          row,
+          getRowEvalContext?.(row),
+        );
+        return !evaluateCondition(hiddenLogic, rowEvalData);
+      });
+    }
+    return !evaluateCondition(hiddenLogic, headerEvalData);
+  });
 
   const handleAddRow = () => {
     if (effectiveReadOnly) {
@@ -103,14 +157,26 @@ export function DetailTableEditor({
       return;
     }
     onClearCellError?.(rowIndex, fieldCode);
+    onOptionRawSelected?.(fieldCode, nextVal, matchedOption?.raw);
     const fieldDef = detail.fields.find((f) => f.code === fieldCode);
     const updatedRows = rows.map((row, idx) => {
       if (idx !== rowIndex) {
         return row;
       }
       let nextRow: RuntimeRecord = { ...row, [fieldCode]: nextVal };
-      if (fieldDef?.source && matchedOption) {
-        nextRow = applySourceFill(nextRow, fieldDef.source, matchedOption);
+      nextRow = clearDependentFields(
+        nextRow,
+        fieldCode,
+        detail.fields,
+        headerFieldCodes,
+      );
+      if (fieldDef?.source) {
+        nextRow = applySourceFill(
+          nextRow,
+          fieldDef.source,
+          matchedOption,
+          nextVal === null,
+        );
       }
       return nextRow;
     });
@@ -131,6 +197,7 @@ export function DetailTableEditor({
           headerValues ?? {},
           detailsMap ?? {},
           row,
+          getRowEvalContext?.(row),
         );
         return evaluateCondition(col.form?.hiddenWhen, rowEvalData);
       },
@@ -144,6 +211,7 @@ export function DetailTableEditor({
           headerValues ?? {},
           detailsMap ?? {},
           row,
+          getRowEvalContext?.(row),
         );
         const cellReadOnly =
           effectiveReadOnly ||
@@ -163,6 +231,7 @@ export function DetailTableEditor({
             isNew={!row.id}
             readOnly={cellReadOnly}
             formValues={{ ...(headerValues ?? {}), ...row }}
+            headerValues={headerValues}
             ariaLabel={`${detail.title}-${col.label}-第${rowIdx + 1}行`}
             value={row[col.code]}
             onChange={(val, opt) =>

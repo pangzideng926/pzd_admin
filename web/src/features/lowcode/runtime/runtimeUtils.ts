@@ -14,6 +14,7 @@ import {
   type FieldPermissionMode,
   type PageAction,
   type PageConfig,
+  type RuleEvalContextOptions,
   type RuleWarningAckItem,
   type StandardPermissionAction,
   type StatusField,
@@ -511,13 +512,29 @@ export function buildSubmitPayload(
   ).payload;
 }
 
-/** 应用数据源 source.fill 自动带出映射 */
+/** 应用数据源 source.fill 自动带出映射（当 isCleared 为 true 时清空衍生字段为 null） */
 export function applySourceFill(
   currentValues: Record<string, unknown>,
   source: DataSourceRef | undefined,
   option: RuntimeOptionItem | undefined,
+  isCleared = false,
 ): Record<string, unknown> {
-  if (!source || !option || !('fill' in source) || !source.fill) {
+  if (!source || !('fill' in source) || !source.fill) {
+    return currentValues;
+  }
+  if (isCleared) {
+    const next = { ...currentValues };
+    let changed = false;
+    for (const targetField of Object.keys(source.fill)) {
+      if (!targetField) continue;
+      if (targetField in next && next[targetField] !== null && next[targetField] !== undefined) {
+        next[targetField] = null;
+        changed = true;
+      }
+    }
+    return changed ? next : currentValues;
+  }
+  if (!option) {
     return currentValues;
   }
   const rawRecord = option.raw ?? {};
@@ -1555,7 +1572,178 @@ export function parseSchemeQueryJson(queryJson: string | undefined | null): {
   }
 }
 
-/** 解析 SQL 数据源动态参数绑定（支持字段编码、header.字段编码 与 {{字段}} 模板写法） */
+export interface ResolvedDataSourceParamsResult {
+  params: Record<string, unknown> | undefined;
+  sanitizedSource: DataSourceRef | undefined;
+  dependencyFields: string[];
+  missingRequiredParams: string[];
+}
+
+function isEmptyParamVal(val: unknown): boolean {
+  if (val === undefined || val === null) return true;
+  if (typeof val === 'string') return val.trim().length === 0;
+  if (Array.isArray(val)) return val.length === 0;
+  return false;
+}
+
+function readContextFieldValue(
+  path: string,
+  formValues: Record<string, unknown> | undefined,
+  headerValues?: Record<string, unknown>,
+): { foundKey: boolean; value: unknown } {
+  if (path.startsWith('header.') || path.startsWith('head.')) {
+    const k = path.replace(/^(?:header|head)\./, '');
+    if (headerValues && k in headerValues) {
+      return { foundKey: true, value: headerValues[k] };
+    }
+    if (formValues && k in formValues) {
+      return { foundKey: true, value: formValues[k] };
+    }
+    return { foundKey: false, value: undefined };
+  }
+
+  const cleanKey = path.startsWith('line.') ? path.slice('line.'.length) : path;
+  const inRow = Boolean(formValues && cleanKey in formValues);
+  const inHeader = Boolean(headerValues && cleanKey in headerValues);
+  const rowVal = inRow ? formValues![cleanKey] : undefined;
+  const headerVal = inHeader ? headerValues![cleanKey] : undefined;
+
+  if (!isEmptyParamVal(rowVal)) {
+    return { foundKey: true, value: rowVal };
+  }
+  if (!isEmptyParamVal(headerVal)) {
+    return { foundKey: true, value: headerVal };
+  }
+  if (inRow) {
+    return { foundKey: true, value: rowVal };
+  }
+  if (inHeader) {
+    return { foundKey: true, value: headerVal };
+  }
+  if (formValues && path in formValues) {
+    return { foundKey: true, value: formValues[path] };
+  }
+  return { foundKey: false, value: undefined };
+}
+
+function extractBindingDepField(rawExpr: string): string | null {
+  const trimmed = (rawExpr ?? '').trim();
+  if (!trimmed || trimmed.startsWith('const:')) {
+    return null;
+  }
+  const clean =
+    trimmed.startsWith('{{') && trimmed.endsWith('}}')
+      ? trimmed.slice(2, -2).trim()
+      : trimmed;
+  if (!clean) return null;
+  return clean.replace(/^(?:header|head|line)\./, '');
+}
+
+/**
+ * 解析 page / sql 数据源动态参数绑定：
+ * - const:字面量 作为静态过滤常量保留在 source.params 中；
+ * - {{field}} / header.field / line.field 按动态字段解析；
+ * - page 裸字符串仅当命中表单字段键时按动态绑定解析，否则按静态过滤常量保留；
+ * - 发送给后端的 sanitizedSource 会剥离 {{...}} 模板串，仅由 request.params 传递实值。
+ */
+export function resolveDataSourceParams(
+  source: DataSourceRef | undefined,
+  formValues: Record<string, unknown> | undefined,
+  headerValues?: Record<string, unknown>,
+  knownFieldCodes?: ReadonlySet<string>,
+): ResolvedDataSourceParamsResult {
+  if (!source || (source.type !== 'sql' && source.type !== 'page') || !source.params) {
+    return {
+      params: undefined,
+      sanitizedSource: source,
+      dependencyFields: [],
+      missingRequiredParams: [],
+    };
+  }
+
+  const entries = Object.entries(source.params).filter(([key]) => Boolean(key.trim()));
+  if (entries.length === 0) {
+    return {
+      params: undefined,
+      sanitizedSource: source,
+      dependencyFields: [],
+      missingRequiredParams: [],
+    };
+  }
+
+  const resolved: Record<string, unknown> = {};
+  const staticSourceParams: Record<string, string> = {};
+  const dependencyFields: string[] = [];
+  const missingRequiredParams: string[] = [];
+
+  for (const [paramKey, rawExpr] of entries) {
+    const trimmed = (rawExpr ?? '').trim();
+    if (trimmed.startsWith('const:')) {
+      const lit = trimmed.slice('const:'.length);
+      resolved[paramKey] = lit;
+      staticSourceParams[paramKey] = lit;
+      continue;
+    }
+
+    const isExplicitTemplate =
+      (trimmed.startsWith('{{') && trimmed.endsWith('}}')) ||
+      trimmed.startsWith('header.') ||
+      trimmed.startsWith('head.') ||
+      trimmed.startsWith('line.');
+
+    const cleanPath = trimmed.startsWith('{{') && trimmed.endsWith('}}')
+      ? trimmed.slice(2, -2).trim()
+      : trimmed;
+
+    const depField = extractBindingDepField(trimmed);
+    const { foundKey, value } = readContextFieldValue(cleanPath, formValues, headerValues);
+
+    if (source.type === 'page' && !isExplicitTemplate) {
+      const isKnownField =
+        foundKey || (Boolean(depField) && Boolean(knownFieldCodes?.has(depField!)));
+      if (!isKnownField) {
+        resolved[paramKey] = rawExpr;
+        staticSourceParams[paramKey] = rawExpr;
+        continue;
+      }
+    }
+
+    if (depField && !dependencyFields.includes(depField)) {
+      dependencyFields.push(depField);
+    }
+
+    if (isEmptyParamVal(value)) {
+      missingRequiredParams.push(depField || paramKey);
+      if (source.type === 'sql') {
+        resolved[paramKey] = null;
+      }
+    } else {
+      resolved[paramKey] = value;
+    }
+  }
+
+  const hasResolvedKeys = Object.keys(resolved).length > 0;
+  const hasStaticKeys = Object.keys(staticSourceParams).length > 0;
+  const sanitizedSource: DataSourceRef =
+    source.type === 'page'
+      ? {
+          ...source,
+          ...(hasStaticKeys ? { params: staticSourceParams } : {}),
+        }
+      : source;
+  if (source.type === 'page' && !hasStaticKeys && 'params' in sanitizedSource) {
+    delete (sanitizedSource as { params?: Record<string, string> }).params;
+  }
+
+  return {
+    params: hasResolvedKeys ? resolved : undefined,
+    sanitizedSource,
+    dependencyFields,
+    missingRequiredParams,
+  };
+}
+
+/** 解析 SQL 数据源动态参数绑定（兼容旧签名：支持字段编码、header.字段编码 与 {{字段}} 模板写法） */
 export function resolveSqlSourceParams(
   paramBindings: Record<string, string> | undefined,
   formValues: Record<string, unknown> | undefined,
@@ -1570,11 +1758,17 @@ export function resolveSqlSourceParams(
   const resolved: Record<string, unknown> = {};
   for (const [paramKey, rawPath] of entries) {
     let cleanPath = (rawPath ?? '').trim();
+    if (cleanPath.startsWith('const:')) {
+      resolved[paramKey] = cleanPath.slice('const:'.length);
+      continue;
+    }
     if (cleanPath.startsWith('{{') && cleanPath.endsWith('}}')) {
       cleanPath = cleanPath.slice(2, -2).trim();
     }
-    if (cleanPath.startsWith('header.')) {
-      cleanPath = cleanPath.slice('header.'.length);
+    if (cleanPath.startsWith('header.') || cleanPath.startsWith('head.')) {
+      cleanPath = cleanPath.replace(/^(?:header|head)\./, '');
+    } else if (cleanPath.startsWith('line.')) {
+      cleanPath = cleanPath.slice('line.'.length);
     }
     if (formValues && cleanPath in formValues) {
       resolved[paramKey] = formValues[cleanPath] ?? null;
@@ -1585,6 +1779,94 @@ export function resolveSqlSourceParams(
     }
   }
   return resolved;
+}
+
+/** 收集字段组内“上游字段 -> 依赖它的下游字段列表”映射 */
+export function collectCascadeDependents(
+  fields: readonly Field[],
+  extraContextCodes?: ReadonlySet<string>,
+): Map<string, string[]> {
+  const knownCodes = new Set<string>(fields.map((f) => f.code));
+  if (extraContextCodes) {
+    for (const c of extraContextCodes) {
+      knownCodes.add(c);
+    }
+  }
+
+  const depsMap = new Map<string, string[]>();
+  for (const field of fields) {
+    const src = field.source;
+    if (!src || (src.type !== 'page' && src.type !== 'sql') || !src.params) {
+      continue;
+    }
+    for (const rawExpr of Object.values(src.params)) {
+      const trimmed = (rawExpr ?? '').trim();
+      if (!trimmed || trimmed.startsWith('const:')) continue;
+      const isTemplate =
+        (trimmed.startsWith('{{') && trimmed.endsWith('}}')) ||
+        trimmed.startsWith('header.') ||
+        trimmed.startsWith('head.') ||
+        trimmed.startsWith('line.');
+      const depField = extractBindingDepField(trimmed);
+      if (!depField) continue;
+      if (!isTemplate && !knownCodes.has(depField)) continue;
+
+      const list = depsMap.get(depField) ?? [];
+      if (!list.includes(field.code)) {
+        list.push(field.code);
+      }
+      depsMap.set(depField, list);
+    }
+  }
+  return depsMap;
+}
+
+/** 上游字段变更时递归清空依赖它的下游字段及其 source.fill 派生字段 */
+export function clearDependentFields(
+  values: Record<string, unknown>,
+  changedFieldCode: string,
+  fields: readonly Field[],
+  extraContextCodes?: ReadonlySet<string>,
+): Record<string, unknown> {
+  const depsMap = collectCascadeDependents(fields, extraContextCodes);
+  const fieldByCode = new Map(fields.map((f) => [f.code, f]));
+  const direct = depsMap.get(changedFieldCode);
+  if (!direct || direct.length === 0) {
+    return values;
+  }
+
+  let next = values;
+  const visited = new Set<string>([changedFieldCode]);
+  const queue = [...direct];
+
+  while (queue.length > 0) {
+    const depCode = queue.shift()!;
+    if (visited.has(depCode)) continue;
+    visited.add(depCode);
+
+    if (depCode in next && next[depCode] !== null && next[depCode] !== undefined) {
+      if (next === values) {
+        next = { ...values };
+      }
+      next[depCode] = null;
+    }
+
+    const depField = fieldByCode.get(depCode);
+    if (depField?.source) {
+      next = applySourceFill(next, depField.source, undefined, true);
+    }
+
+    const transitive = depsMap.get(depCode);
+    if (transitive) {
+      for (const t of transitive) {
+        if (!visited.has(t)) {
+          queue.push(t);
+        }
+      }
+    }
+  }
+
+  return next;
 }
 
 /** 格式化后端返回的全量汇总数值 */
@@ -1603,14 +1885,15 @@ export function formatSummaryValue(
   return scale > 0 ? num.toFixed(scale) : String(Math.round(num * 100) / 100);
 }
 
-/** 安全执行页面计算规则（捕获循环依赖等异常避免崩溃） */
+/** 安全执行页面计算规则（捕获循环依赖等异常避免崩溃，支持注入 ref/param/user 上下文） */
 export function applyComputeRulesSafe(
   config: PageConfig,
   header: Record<string, unknown>,
   details: Record<string, RuntimeRecord[]>,
+  context?: RuleEvalContextOptions,
 ): { header: Record<string, unknown>; details: Record<string, RuntimeRecord[]> } {
   try {
-    const res = applyComputeRules(config, header, details);
+    const res = applyComputeRules(config, header, details, context);
     return {
       header: res.header,
       details: res.details as Record<string, RuntimeRecord[]>,

@@ -77,6 +77,16 @@ export interface RuntimeOptionsRequest {
   page?: number;
   pageSize?: number;
   values?: string[];
+  params?: Record<string, unknown>;
+}
+
+/** 运行时规则上下文参数按需解析请求 */
+export interface RuntimeResolveParamsRequest {
+  materialId?: string;
+  partnerId?: string;
+  categoryId?: string;
+  warehouseId?: string;
+  keys?: string[];
 }
 
 /** 运行时选项查询响应 */
@@ -157,6 +167,15 @@ export const lowcodeRuntimeApi = {
   },
   queryOptions(req: RuntimeOptionsRequest): Promise<RuntimeOptionsResponse> {
     return http.post<RuntimeOptionsResponse>('/lc/options', req);
+  },
+  resolveParams(
+    code: string,
+    req: RuntimeResolveParamsRequest,
+  ): Promise<Record<string, unknown>> {
+    return http.post<Record<string, unknown>>(
+      `/lc/${encodeURIComponent(code)}/resolve-params`,
+      req,
+    );
   },
 };
 

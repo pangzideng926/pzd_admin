@@ -260,14 +260,21 @@ export type DataSourceRef =
       pageCode: string;
       valueField: string;
       labelField: string;
+      params?: Record<string, string>;
+      requireParams?: boolean;
       fill?: FillMap;
+      displayColumns?: string[];
+      pickerMode?: 'dropdown' | 'modal';
     }
   | { type: 'entity'; entity: 'user' | 'org' | 'post'; fill?: FillMap }
   | {
       type: 'sql';
       datasourceCode: string;
       params?: Record<string, string>;
+      requireParams?: boolean;
       fill?: FillMap;
+      displayColumns?: string[];
+      pickerMode?: 'dropdown' | 'modal';
     };
 
 /** 字段表单展示配置 */

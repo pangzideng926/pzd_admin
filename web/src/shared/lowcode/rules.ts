@@ -30,6 +30,12 @@ export interface RuleEvalContextOptions {
   user?: RuleDataRecord;
   /** 当天日期覆盖（YYYY-MM-DD） */
   today?: string;
+  /** 按明细编码与行数据动态解析该行专属规则上下文（如各行各自的 ref.<material_id>.*） */
+  resolveDetailRowContext?: (
+    detailCode: string,
+    row: RuleDataRecord,
+    rowIndex: number,
+  ) => RuleEvalContextOptions;
 }
 
 /** 变量引用分类 */
@@ -993,11 +999,14 @@ export function applyComputeRules(
     ) {
       const detailCode = rule.scope.detail;
       const rows = nextDetails[detailCode] ?? [];
-      for (const row of rows) {
-        const evalData = buildEvalData(nextHeader, nextDetails, row, contextOptions);
+      rows.forEach((row, rowIndex) => {
+        const rowContext =
+          contextOptions?.resolveDetailRowContext?.(detailCode, row, rowIndex) ??
+          contextOptions;
+        const evalData = buildEvalData(nextHeader, nextDetails, row, rowContext);
         const raw = evaluateJsonLogic(rule.logic, evalData);
         row[target] = roundByTargetField(raw, targetField);
-      }
+      });
     }
   }
 
@@ -1072,9 +1081,13 @@ export function evaluateValidateRules(
       typeof rule.scope === 'object' &&
       typeof rule.scope.detail === 'string'
     ) {
-      const rows = Array.isArray(details[rule.scope.detail]) ? details[rule.scope.detail] : [];
+      const detailCode = rule.scope.detail;
+      const rows = Array.isArray(details[detailCode]) ? details[detailCode] : [];
       rows.forEach((row, rowIndex) => {
-        const evalData = buildEvalData(header, details, row, context);
+        const rowContext =
+          context?.resolveDetailRowContext?.(detailCode, row, rowIndex) ??
+          context;
+        const evalData = buildEvalData(header, details, row, rowContext);
         if (!jsonLogic.truthy(evaluateJsonLogic(rule.logic, evalData))) {
           violations.push({
             ruleId: rule.id,
@@ -1091,4 +1104,68 @@ export function evaluateValidateRules(
   }
 
   return violations;
+}
+
+function collectAllConfigVarReferences(config: PageConfig): Set<string> {
+  const refs = new Set<string>();
+  const collect = (logic: unknown) => {
+    if (logic === undefined || logic === null) {
+      return;
+    }
+    for (const ref of extractVarRefsFromLogic(logic)) {
+      refs.add(ref);
+    }
+  };
+
+  for (const field of config.header?.fields ?? []) {
+    collect(field.form?.readonlyWhen);
+    collect(field.form?.hiddenWhen);
+  }
+  for (const detail of config.details ?? []) {
+    for (const field of detail.fields ?? []) {
+      collect(field.form?.readonlyWhen);
+      collect(field.form?.hiddenWhen);
+    }
+  }
+  for (const rule of config.rules ?? []) {
+    collect(rule.logic);
+  }
+
+  return refs;
+}
+
+/**
+ * 提取页面配置所有规则与条件表达式中引用的 ref.{fieldCode}.* 字段编码集合
+ */
+export function extractReferencedFields(config: PageConfig): Set<string> {
+  const fields = new Set<string>();
+  for (const varRef of collectAllConfigVarReferences(config)) {
+    if (!varRef.startsWith('ref.')) {
+      continue;
+    }
+    const rest = varRef.slice('ref.'.length);
+    const dotIdx = rest.indexOf('.');
+    const fieldCode = (dotIdx > 0 ? rest.slice(0, dotIdx) : rest).trim();
+    if (fieldCode) {
+      fields.add(fieldCode);
+    }
+  }
+  return fields;
+}
+
+/**
+ * 提取页面配置所有规则与条件表达式中引用的 param.{key} 参数键集合
+ */
+export function extractReferencedParamKeys(config: PageConfig): Set<string> {
+  const keys = new Set<string>();
+  for (const varRef of collectAllConfigVarReferences(config)) {
+    if (!varRef.startsWith('param.')) {
+      continue;
+    }
+    const key = varRef.slice('param.'.length).trim();
+    if (key) {
+      keys.add(key);
+    }
+  }
+  return keys;
 }

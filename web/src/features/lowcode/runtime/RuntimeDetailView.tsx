@@ -83,6 +83,8 @@ import {
   applySourceFill,
   buildOpenPagePrefill,
   buildSubmitPayloadWithMeta,
+  clearDependentFields,
+  collectCascadeDependents,
   collectWritebackProtectedPaths,
   evaluateActionGate,
   extractManualPullRules,
@@ -101,6 +103,7 @@ import {
   resolveRecordProgressMeta,
   stripBlankDetailRows,
 } from './runtimeUtils';
+import { useRuntimeRuleContext } from './useRuntimeRuleContext';
 
 export interface RuntimeDetailViewProps {
   open: boolean;
@@ -348,6 +351,21 @@ export function RuntimeDetailView({
   const detailsMap = activeDraft ? activeDraft.details : baseState.details;
   const rowVersion = baseState.rowVersion;
   const isDirty = activeDraft !== null;
+
+  const headerFieldCodes = useMemo(
+    () => new Set(config.header.fields.map((f) => f.code)),
+    [config.header.fields],
+  );
+
+  const { headerEvalContext, getRowEvalContext, registerOptionRaw } =
+    useRuntimeRuleContext({
+      code,
+      config,
+      open,
+      headerValues,
+      detailsMap,
+    });
+
   const effectiveSourceLink =
     (pulledSourceState && pulledSourceState.key === sessionKey
       ? pulledSourceState.sourceLink
@@ -388,8 +406,10 @@ export function RuntimeDetailView({
           doc_status: docStatus,
         },
         detailsMap,
+        undefined,
+        headerEvalContext,
       ),
-    [headerValues, detailsMap, docStatus],
+    [headerValues, detailsMap, docStatus, headerEvalContext],
   );
 
   const invalidateAllQueries = async () => {
@@ -643,7 +663,7 @@ export function RuntimeDetailView({
       config,
       headerValues,
       strippedDetails,
-      'save',
+      { trigger: 'save', context: headerEvalContext },
     );
     const blockingViolations = violations.filter((v) => v.level !== 'warn');
 
@@ -740,11 +760,81 @@ export function RuntimeDetailView({
       clearRemainingSummaryIfEmpty(nextHeaderErrs, detailCellErrors);
     }
 
-    let nextHeader = { ...headerValues, [field.code]: nextVal };
-    if (field.source && matchedOption) {
-      nextHeader = applySourceFill(nextHeader, field.source, matchedOption);
+    registerOptionRaw(field.code, nextVal, matchedOption?.raw);
+
+    let nextHeader: Record<string, unknown> = {
+      ...headerValues,
+      [field.code]: nextVal,
+    };
+    nextHeader = clearDependentFields(
+      nextHeader,
+      field.code,
+      config.header.fields,
+    );
+    if (field.source) {
+      nextHeader = applySourceFill(
+        nextHeader,
+        field.source,
+        matchedOption,
+        nextVal === null,
+      );
     }
-    const computed = applyComputeRulesSafe(config, nextHeader, detailsMap);
+
+    const nextDetails: Record<string, RuntimeRecord[]> = { ...detailsMap };
+    for (const detail of config.details) {
+      const depsMap = collectCascadeDependents(detail.fields, headerFieldCodes);
+      if (!depsMap.has(field.code)) {
+        continue;
+      }
+      const existingRows = detailsMap[detail.code];
+      if (!Array.isArray(existingRows) || existingRows.length === 0) {
+        continue;
+      }
+      let detailChanged = false;
+      const updatedRows = existingRows.map((row) => {
+        const hasRowOwnValue =
+          row[field.code] !== undefined &&
+          row[field.code] !== null &&
+          row[field.code] !== '';
+        if (hasRowOwnValue) {
+          return row;
+        }
+        const clearedRow = clearDependentFields(
+          row,
+          field.code,
+          detail.fields,
+          headerFieldCodes,
+        );
+        if (clearedRow !== row) {
+          detailChanged = true;
+        }
+        return clearedRow as RuntimeRecord;
+      });
+      if (detailChanged) {
+        nextDetails[detail.code] = updatedRows;
+      }
+    }
+
+    const immediateContext =
+      matchedOption?.raw &&
+      nextVal !== null &&
+      nextVal !== undefined &&
+      nextVal !== ''
+        ? {
+            ...headerEvalContext,
+            ref: {
+              ...(headerEvalContext.ref ?? {}),
+              [field.code]: matchedOption.raw,
+            },
+          }
+        : headerEvalContext;
+
+    const computed = applyComputeRulesSafe(
+      config,
+      nextHeader,
+      nextDetails,
+      immediateContext,
+    );
     setDraft({
       key: sessionKey,
       header: computed.header,
@@ -777,7 +867,12 @@ export function RuntimeDetailView({
       ...detailsMap,
       [detailCode]: nextRows,
     };
-    const computed = applyComputeRulesSafe(config, headerValues, nextDetails);
+    const computed = applyComputeRulesSafe(
+      config,
+      headerValues,
+      nextDetails,
+      headerEvalContext,
+    );
     setDraft({
       key: sessionKey,
       header: computed.header,
@@ -862,7 +957,12 @@ export function RuntimeDetailView({
       }
     }
 
-    const computed = applyComputeRulesSafe(config, nextHeader, nextDetails);
+    const computed = applyComputeRulesSafe(
+      config,
+      nextHeader,
+      nextDetails,
+      headerEvalContext,
+    );
     setDraft({
       key: sessionKey,
       header: computed.header,
@@ -1527,6 +1627,10 @@ export function RuntimeDetailView({
                         rows={detailsMap[detail.code] ?? []}
                         headerValues={headerValues}
                         detailsMap={detailsMap}
+                        headerFieldCodes={headerFieldCodes}
+                        headerEvalContext={headerEvalContext}
+                        getRowEvalContext={getRowEvalContext}
+                        onOptionRawSelected={registerOptionRaw}
                         fieldPermissions={fieldPermissions}
                         writebackProtectedPaths={writebackProtectedPaths}
                         readOnly={isAuditLocked}

@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   useMutation,
   useQueries,
@@ -141,6 +148,7 @@ import {
   mergeColumnSettings,
   parseSchemeQueryJson,
   resolveActionPromptSpec,
+  resolveDataSourceParams,
   resolveRecordProgressMeta,
   resolveRuntimeRoute,
   serializeQuickFilterRows,
@@ -254,6 +262,52 @@ function renderListCell(
       {String(value)}
     </span>
   );
+}
+
+const ListFieldOptionMapContext = createContext<
+  ReadonlyMap<string, RuntimeOptionItem[]>
+>(new Map());
+
+function RuntimeBusinessCell({
+  field,
+  fieldIdx,
+  showDocStatusCol,
+  rowOriginal,
+}: {
+  field: Field;
+  fieldIdx: number;
+  showDocStatusCol: boolean;
+  rowOriginal: RuntimeRecord;
+}) {
+  const optionMap = useContext(ListFieldOptionMapContext);
+  const labelMap = useMemo(() => {
+    const opts = optionMap.get(field.code) ?? [];
+    return new Map(opts.map((o) => [String(o.value), o.label]));
+  }, [optionMap, field.code]);
+  const content = renderListCell(field, rowOriginal[field.code], labelMap);
+  const showInlineHold =
+    fieldIdx === 0 && !showDocStatusCol && Boolean(rowOriginal.isHeld);
+  const showInlineNoSource =
+    fieldIdx === 0 && !showDocStatusCol && Boolean(rowOriginal.noSource);
+  if (showInlineHold || showInlineNoSource) {
+    const holdTitle =
+      typeof rowOriginal.holdReason === 'string' &&
+      rowOriginal.holdReason.trim()
+        ? `单据已挂起：${rowOriginal.holdReason.trim()}`
+        : '单据已挂起';
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {content}
+        {showInlineHold ? (
+          <Badge variant="destructive" title={holdTitle}>
+            已挂起
+          </Badge>
+        ) : null}
+        {showInlineNoSource ? <Badge variant="warning">无源</Badge> : null}
+      </div>
+    );
+  }
+  return <>{content}</>;
 }
 
 function ColumnHeaderFilterPopover({
@@ -715,36 +769,111 @@ function LowCodeRuntimeView({
   }, [visibleBusinessFields]);
 
   const optionQueries = useQueries({
-    queries: sourceFields.map((field) => ({
-      queryKey: [
-        'lowcode-runtime',
-        'list-options',
-        code,
-        field.code,
-        JSON.stringify(field.source),
-      ],
-      enabled: Boolean(meta) && Boolean(field.source),
-      staleTime: 60 * 1000,
-      queryFn: async () => {
-        try {
-          return await lowcodeRuntimeApi.queryOptions({
-            source: field.source!,
-            page: 1,
-            pageSize: 100,
-          });
-        } catch {
-          return { items: [] as RuntimeOptionItem[], total: 0 };
+    queries: sourceFields.map((field) => {
+      const sanitizedSource =
+        resolveDataSourceParams(field.source, undefined).sanitizedSource ??
+        field.source!;
+      return {
+        queryKey: [
+          'lowcode-runtime',
+          'list-options',
+          code,
+          field.code,
+          JSON.stringify(sanitizedSource),
+        ],
+        enabled: Boolean(meta) && Boolean(field.source),
+        staleTime: 60 * 1000,
+        queryFn: async () => {
+          try {
+            return await lowcodeRuntimeApi.queryOptions({
+              source: sanitizedSource,
+              page: 1,
+              pageSize: 100,
+            });
+          } catch {
+            return { items: [] as RuntimeOptionItem[], total: 0 };
+          }
+        },
+      };
+    }),
+  });
+
+  // 按当前列表行实值反查前 100 条之外或已停用的关联主数据，防止列表列裸露雪花 ID
+  const missingRowValuesPerField = useMemo(() => {
+    return sourceFields.map((field, idx) => {
+      const firstPageQuery = optionQueries[idx];
+      if (
+        !field.source ||
+        field.source.type === 'options' ||
+        rowsList.length === 0 ||
+        firstPageQuery?.isPending
+      ) {
+        return [] as string[];
+      }
+      const loadedValues = new Set(
+        (firstPageQuery?.data?.items ?? []).map((it) => String(it.value)),
+      );
+      const missing = new Set<string>();
+      for (const row of rowsList) {
+        const rawVal = row[field.code];
+        if (rawVal === null || rawVal === undefined) continue;
+        if (Array.isArray(rawVal)) {
+          for (const item of rawVal) {
+            const s = String(item).trim();
+            if (s && !loadedValues.has(s)) missing.add(s);
+          }
+        } else {
+          const s = String(rawVal).trim();
+          if (s && !loadedValues.has(s)) missing.add(s);
         }
-      },
-    })),
+      }
+      return Array.from(missing).sort();
+    });
+  }, [sourceFields, optionQueries, rowsList]);
+
+  const missingOptionQueries = useQueries({
+    queries: sourceFields.map((field, idx) => {
+      const missingVals = missingRowValuesPerField[idx] ?? [];
+      const sanitizedSource =
+        resolveDataSourceParams(field.source, undefined).sanitizedSource ??
+        field.source!;
+      return {
+        queryKey: [
+          'lowcode-runtime',
+          'list-options-by-val',
+          code,
+          field.code,
+          missingVals.join(','),
+        ],
+        enabled: Boolean(meta) && missingVals.length > 0 && Boolean(field.source),
+        staleTime: 5 * 60 * 1000,
+        queryFn: async () => {
+          try {
+            return await lowcodeRuntimeApi.queryOptions({
+              source: sanitizedSource,
+              values: missingVals,
+              page: 1,
+              pageSize: Math.min(200, Math.max(20, missingVals.length)),
+            });
+          } catch {
+            return { items: [] as RuntimeOptionItem[], total: 0 };
+          }
+        },
+      };
+    }),
   });
 
   const fieldOptionMap = useMemo(() => {
     const result = new Map<string, RuntimeOptionItem[]>();
     sourceFields.forEach((field, idx) => {
       const remoteItems = optionQueries[idx]?.data?.items ?? [];
-      if (remoteItems.length > 0) {
-        result.set(field.code, remoteItems);
+      const extraItems = missingOptionQueries[idx]?.data?.items ?? [];
+      if (remoteItems.length > 0 || extraItems.length > 0) {
+        const deduped = new Map<string, RuntimeOptionItem>();
+        for (const item of [...remoteItems, ...extraItems]) {
+          deduped.set(String(item.value), item);
+        }
+        result.set(field.code, Array.from(deduped.values()));
       } else if (field.source?.type === 'options') {
         result.set(
           field.code,
@@ -755,7 +884,7 @@ function LowCodeRuntimeView({
       }
     });
     return result;
-  }, [sourceFields, optionQueries]);
+  }, [sourceFields, optionQueries, missingOptionQueries]);
 
   const effectiveShowSystemFields =
     showSystemFieldsDraft ?? columnsQuery.data?.showSystemFields ?? false;
@@ -1516,46 +1645,20 @@ function LowCodeRuntimeView({
     ];
 
     visibleBusinessFields.forEach((field, fieldIdx) => {
-      const opts = fieldOptionMap.get(field.code) ?? [];
-      const labelMap = new Map(opts.map((o) => [o.value, o.label]));
       result.push({
         id: field.code,
         accessorKey: field.code,
         header: field.label,
         size: field.list?.width ?? 140,
         enableSorting: Boolean(field.list?.sortable),
-        cell: ({ row }) => {
-          const content = renderListCell(
-            field,
-            row.original[field.code],
-            labelMap,
-          );
-          const showInlineHold =
-            fieldIdx === 0 && !showDocStatusCol && Boolean(row.original.isHeld);
-          const showInlineNoSource =
-            fieldIdx === 0 && !showDocStatusCol && Boolean(row.original.noSource);
-          if (showInlineHold || showInlineNoSource) {
-            const holdTitle =
-              typeof row.original.holdReason === 'string' &&
-              row.original.holdReason.trim()
-                ? `单据已挂起：${row.original.holdReason.trim()}`
-                : '单据已挂起';
-            return (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {content}
-                {showInlineHold ? (
-                  <Badge variant="destructive" title={holdTitle}>
-                    已挂起
-                  </Badge>
-                ) : null}
-                {showInlineNoSource ? (
-                  <Badge variant="warning">无源</Badge>
-                ) : null}
-              </div>
-            );
-          }
-          return content;
-        },
+        cell: ({ row }) => (
+          <RuntimeBusinessCell
+            field={field}
+            fieldIdx={fieldIdx}
+            showDocStatusCol={showDocStatusCol}
+            rowOriginal={row.original}
+          />
+        ),
       });
     });
 
@@ -1821,7 +1924,6 @@ function LowCodeRuntimeView({
     page,
     pageSize,
     visibleBusinessFields,
-    fieldOptionMap,
     showDocStatusCol,
     showProgressCol,
     printingLoading,
@@ -2310,8 +2412,9 @@ function LowCodeRuntimeView({
         </Alert>
       ) : null}
 
-      <DataTable<RuntimeRecord>
-        data={rowsList}
+      <ListFieldOptionMapContext.Provider value={fieldOptionMap}>
+        <DataTable<RuntimeRecord>
+          data={rowsList}
         columns={columns}
         getRowId={(row, idx) =>
           row.id !== undefined && row.id !== null ? String(row.id) : String(idx)
@@ -2554,7 +2657,8 @@ function LowCodeRuntimeView({
               }
             : undefined
         }
-      />
+        />
+      </ListFieldOptionMapContext.Provider>
 
       {/* 抽屉模式详情编辑器 */}
       <RuntimeDetailView
