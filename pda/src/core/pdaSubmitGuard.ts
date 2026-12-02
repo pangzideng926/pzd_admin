@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { ApiClientError } from '@shared/api/client';
@@ -181,35 +181,36 @@ export function usePdaSubmit<T = unknown>(options?: UsePdaSubmitOptions) {
   const clearGlobalPending = usePdaPendingSubmitStore((s) => s.clearPending);
   const setGlobalQuerying = usePdaPendingSubmitStore((s) => s.setQuerying);
 
-  // 顶部全局横幅也能触发“查询提交结果”。该路径只写全局 store；
-  // 这里把全局完成/重置结果同步回当前作业页的本地 footer 状态，避免横幅已成功而按钮仍锁定。
-  useEffect(() => {
-    if (globalPending || status !== 'pending_confirm') {
-      return;
-    }
-    if (globalLastConfirmedResult !== null) {
-      setResult(globalLastConfirmedResult as T);
-      setStatus('success');
-      setConfirmedFromQuery(true);
-      setNotFoundConfirmed(false);
-      setQueryMessage('服务端已成功处理该笔作业，已呈现首次提交结果');
-      return;
-    }
-    setStatus('idle');
-    setIdempotencyKey(null);
-    setError(null);
-    setNotFoundConfirmed(false);
-  }, [globalPending, globalLastConfirmedResult, status]);
+  // 顶部全局横幅也能触发“查询提交结果”或重置，该路径只写全局 store。
+  // 这里在渲染期把横幅造成的全局状态变化派生进 footer 呈现状态（与 effectiveStatus 同一模式），
+  // 避免横幅已成功/已重置而按钮仍锁定；不用 effect 同步写本地 state（react-hooks/set-state-in-effect）。
+  const bannerResolved = !globalPending && status === 'pending_confirm';
+  const bannerSucceeded = bannerResolved && globalLastConfirmedResult !== null;
+  const bannerReset = bannerResolved && !bannerSucceeded;
 
   const effectiveStatus: PdaSubmitPhase =
-    globalPending && status !== 'submitting' ? 'pending_confirm' : status;
-  const effectiveKey = globalPending?.idempotencyKey ?? idempotencyKey;
-  const effectiveNotFound = globalPending?.notFoundConfirmed ?? notFoundConfirmed;
+    globalPending && status !== 'submitting'
+      ? 'pending_confirm'
+      : bannerSucceeded
+        ? 'success'
+        : bannerReset
+          ? 'idle'
+          : status;
+  const effectiveKey = globalPending?.idempotencyKey ?? (bannerReset ? null : idempotencyKey);
+  const effectiveResult = bannerSucceeded ? (globalLastConfirmedResult as T) : result;
+  const effectiveNotFound = globalPending?.notFoundConfirmed ?? (bannerResolved ? false : notFoundConfirmed);
+  const effectiveError = bannerReset ? null : error;
+  const effectiveQueryMessage = bannerSucceeded
+    ? '服务端已成功处理该笔作业，已呈现首次提交结果'
+    : queryMessage;
+  const effectiveConfirmedFromQuery = confirmedFromQuery || bannerSucceeded;
   const isLocked = effectiveStatus === 'submitting' || effectiveStatus === 'pending_confirm';
 
   const submit = useCallback(
     async (submitFn: (key: string) => Promise<T>, label?: string): Promise<SubmitOutcome<T>> => {
-      if (usePdaPendingSubmitStore.getState().pending || status === 'pending_confirm') {
+      // 锁定判定只看全局 store：本地 pending_confirm 总是与全局 pending 同时产生，
+      // 横幅查询/重置解除全局 pending 后必须能再次提交（本地状态残留不构成锁定）。
+      if (usePdaPendingSubmitStore.getState().pending) {
         const msg = '存在待确认的超时提交，已锁定提交按钮，请先查询提交结果';
         setError(msg);
         setStatus('pending_confirm');
@@ -256,7 +257,7 @@ export function usePdaSubmit<T = unknown>(options?: UsePdaSubmitOptions) {
         return { ok: false, error: msg };
       }
     },
-    [options?.actionLabel, setGlobalPending, status],
+    [options?.actionLabel, setGlobalPending],
   );
 
   const queryResult = useCallback(async (): Promise<PdaRequestStatusDto<T> | null> => {
@@ -315,11 +316,11 @@ export function usePdaSubmit<T = unknown>(options?: UsePdaSubmitOptions) {
   return {
     status: effectiveStatus,
     idempotencyKey: effectiveKey,
-    result,
-    error,
-    queryMessage,
+    result: effectiveResult,
+    error: effectiveError,
+    queryMessage: effectiveQueryMessage,
     notFoundConfirmed: effectiveNotFound,
-    confirmedFromQuery,
+    confirmedFromQuery: effectiveConfirmedFromQuery,
     isLocked,
     submit,
     queryResult,
