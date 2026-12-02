@@ -237,7 +237,8 @@ describe('P1 多列选品号弹窗与明细表批量加行', () => {
       code: 'lines',
       title: '明细',
       kind: 'edit',
-      minRows: 0,
+      allowAdd: true,
+      allowDelete: true,
       fields: [
         {
           code: 'material_id',

@@ -648,6 +648,13 @@ describe('P0-B 运行时数据回显、page 级联过滤清空与 ref/param 实�
         },
       ],
       actions: [],
+      prints: [],
+      rules: [],
+      menu: {
+        parentId: '0',
+        sort: 1,
+        client: 'Web',
+      },
     };
 
     const result = applyComputeRulesSafe(
