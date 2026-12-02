@@ -1155,6 +1155,63 @@ public sealed class SalesFlowTests
         defectiveBal[0].GetProperty("locked").GetDecimal().Should().Be(0m);
     }
 
+    [Fact]
+    public async Task SalesDelivery_EditQtyAfterConvert_ShouldPreserveLineIdAndTraceLinks()
+    {
+        using var app = new SalesAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedTestMasterDataAsync(app, initialStockQty: 20m);
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        // 1. 新建并审核 sal_order (qty=2)，按 sal_order_to_delivery 下推生成 sal_delivery
+        var (orderId, orderLineId) = await CreateAndAuditOrderAsync(client, token, fx, 2m);
+        var (deliveryId, deliveryLineId) = await ConvertOrderToDeliveryAsync(client, token, orderId, orderLineId, 2m);
+
+        var detailBeforeRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}", token));
+        detailBeforeRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var detailBefore = (await detailBeforeRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+
+        // 2. 编辑发货单明细数量从 2 改为 1 并保存
+        var updRes = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/lc/{SalesDocTypes.Delivery}/{deliveryId}", token, new
+        {
+            version = detailBefore.GetProperty("version").GetInt32(),
+            doc_no = detailBefore.GetProperty("doc_no").GetString(),
+            partner_id = fx.CustomerId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            auto_audit = false,
+            lines = new[]
+            {
+                new
+                {
+                    id = deliveryLineId.ToString(CultureInfo.InvariantCulture),
+                    material_id = fx.MaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 1m,
+                    unit_price = 0m,
+                    amount = 0m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture),
+                    source_page = SalesDocTypes.Order,
+                    source_id = orderId.ToString(CultureInfo.InvariantCulture),
+                    source_line_id = orderLineId.ToString(CultureInfo.InvariantCulture)
+                }
+            }
+        }));
+        updRes.StatusCode.Should().Be(HttpStatusCode.OK, await updRes.Content.ReadAsStringAsync());
+        var updatedDelivery = (await updRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        ReadLong(updatedDelivery.GetProperty("lines")[0].GetProperty("id")).Should().Be(deliveryLineId, "编辑明细不应重建行主键 ID");
+
+        // 3. 验证 sal_order 上下游追溯仍完整保留 sal_delivery 且数量更新为 1
+        var traceRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{SalesDocTypes.Order}/{orderId}/trace", token));
+        traceRes.StatusCode.Should().Be(HttpStatusCode.OK, await traceRes.Content.ReadAsStringAsync());
+        var traceData = (await traceRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        traceData.GetProperty("nodes").EnumerateArray().Should().Contain(n =>
+            n.GetProperty("pageCode").GetString() == SalesDocTypes.Delivery
+            && ReadLong(n.GetProperty("recordId")) == deliveryId
+            && n.GetProperty("qty").GetDecimal() == 1m);
+    }
+
     private static async Task<string> CreateReturnAuditUserAsync(
         SalesAppFactory app,
         long tenantId,

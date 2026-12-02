@@ -861,7 +861,17 @@ internal sealed class LowCodeRuntimeValidator(
     internal static Dictionary<string, List<Dictionary<string, object?>>> BuildDetailDicts(ValidatedSavePayload payload)
         => payload.DetailRows.ToDictionary(
             kv => kv.Key,
-            kv => kv.Value.Select(r => r.Values).ToList(),
+            kv => kv.Value.Select(r =>
+            {
+                var dict = new Dictionary<string, object?>(r.Values, StringComparer.Ordinal);
+                if (r.Id is > 0)
+                {
+                    dict["id"] = r.Id.Value;
+                }
+
+                dict["sort"] = r.Sort;
+                return dict;
+            }).ToList(),
             StringComparer.Ordinal);
 
     private IReadOnlyDictionary<string, object?> BuildDefaultUserContext(long tenantId)
