@@ -16,12 +16,15 @@ export default function StocktakeWorkPage() {
 
   const submitState = usePdaSubmit({ actionLabel: '盘点录入提交' });
 
-  const loadPlans = useCallback(async () => {
+  const loadPlans = useCallback(async (): Promise<PdaTodoDocDto[]> => {
     try {
       const list = await pdaApi.getTodos('stk_plan');
-      setPlans(Array.isArray(list) ? list : []);
+      const items = Array.isArray(list) ? list : [];
+      setPlans(items);
+      return items;
     } catch {
       setPlans([]);
+      return [];
     }
   }, []);
 
@@ -117,8 +120,9 @@ export default function StocktakeWorkPage() {
     }
 
     void submitState.submit(async (key) => {
+      const submittedPlanId = selectedPlan.id;
       const res = await pdaApi.submitStocktakeCount(
-        selectedPlan.id,
+        submittedPlanId,
         {
           ...(selectedPlan.version !== undefined ? { expectedVersion: selectedPlan.version } : {}),
           lines: items,
@@ -126,7 +130,12 @@ export default function StocktakeWorkPage() {
         },
         key,
       );
-      void loadPlans();
+      const nextPlans = await loadPlans();
+      if (!nextPlans.some((p) => p.id === submittedPlanId)) {
+        setSelectedPlan(null);
+        setCounts({});
+        setActiveLineId(null);
+      }
       return res;
     }, `盘点提交 (${selectedPlan.docNo})`);
   };

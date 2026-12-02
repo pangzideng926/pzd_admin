@@ -1547,8 +1547,15 @@ public sealed partial class PdaAppService(
             ? $"\"doc_status\" IN ({DocStatuses.Draft}, {DocStatuses.Confirmed}, {DocStatuses.Audited})"
             : $"\"doc_status\" = {DocStatuses.Audited}";
 
+        var isStocktakePlan = string.Equals(def.Code, StocktakeDocTypes.Plan, StringComparison.OrdinalIgnoreCase);
+        var hasDiffDocCol = isStocktakePlan && db.DbMaintenance.GetColumnInfosByTableName(headerTable, false)
+            .Any(c => string.Equals(c.DbColumnName, "diff_doc_id", StringComparison.OrdinalIgnoreCase));
+        var extraFilter = isStocktakePlan
+            ? " AND \"progress\" = 0" + (hasDiffDocCol ? " AND \"diff_doc_id\" IS NULL" : string.Empty)
+            : " AND \"progress\" != @completed";
+
         var hdrDt = await db.Ado.GetDataTableAsync(
-            $"SELECT * FROM \"{headerTable}\" WHERE \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 AND {statusFilter} AND \"progress\" != @completed ORDER BY \"id\" DESC LIMIT 100",
+            $"SELECT * FROM \"{headerTable}\" WHERE \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 AND {statusFilter}{extraFilter} ORDER BY \"id\" DESC LIMIT 100",
             new[]
             {
                 new SugarParameter("@tenantId", tenantId),

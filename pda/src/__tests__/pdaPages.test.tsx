@@ -274,16 +274,18 @@ describe('PDA pages integration flows', () => {
       meLoaded: true,
     });
 
-    vi.spyOn(pdaApi, 'getTodos').mockResolvedValue([
-      {
-        id: '700',
-        docNo: 'STK-20261201-0001',
-        docType: 'stk_plan',
-        docStatus: 2,
-        progress: 0,
-        linesCount: 1,
-      },
-    ]);
+    vi.spyOn(pdaApi, 'getTodos')
+      .mockResolvedValueOnce([
+        {
+          id: '700',
+          docNo: 'STK-20261201-0001',
+          docType: 'stk_plan',
+          docStatus: 2,
+          progress: 0,
+          linesCount: 1,
+        },
+      ])
+      .mockResolvedValue([]);
     vi.spyOn(pdaApi, 'getDocument').mockResolvedValue({
       id: '700',
       docNo: 'STK-20261201-0001',
@@ -346,6 +348,11 @@ describe('PDA pages integration flows', () => {
       submit: true,
     });
     expect(countSpy.mock.calls[0][2]).toBeTruthy();
+
+    await waitFor(() => {
+      expect(screen.getByText('暂无待盘点计划单')).toBeInTheDocument();
+    });
+    expect(screen.queryByLabelText('行 1 初盘数')).not.toBeInTheDocument();
   });
 
   it('ScanResolvePage renders container and all expandedBarcodes', async () => {

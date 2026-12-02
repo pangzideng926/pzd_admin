@@ -1397,6 +1397,13 @@ public sealed class PdaFlowTests
             .GetProperty("data").GetProperty("data").GetProperty("document");
         planAfterCount.GetProperty("extraFields").GetProperty("diff_doc_id").ValueKind.Should().NotBe(JsonValueKind.Null);
 
+        // 盘点实盘提交并生成差异单后，即使 progress=Partial(1) 也不应再出现在 stk_plan 待盘点列表中 (#67)
+        var stkTodosAfterRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/pda/documents/stk_plan/todos", token));
+        stkTodosAfterRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var stkTodoAfterItems = JsonSerializer.Deserialize<JsonElement>(await stkTodosAfterRes.Content.ReadAsStringAsync(), JsonOptions)
+            .GetProperty("data").GetProperty("items");
+        stkTodoAfterItems.EnumerateArray().Should().NotContain(x => ReadLong(x.GetProperty("id")) == planId);
+
         // 7. 现存量 & 基础资料 Lookup 查询
         var balRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/pda/inventory/balances?materialId={fx.ItemMaterialId}", token));
         var balRaw = await balRes.Content.ReadAsStringAsync();
