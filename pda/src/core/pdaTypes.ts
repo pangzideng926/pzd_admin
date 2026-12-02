@@ -154,6 +154,18 @@ export interface ScanMaterialDto {
   status: number;
 }
 
+export interface ScanWarehouseDto {
+  id: string;
+  code: string;
+  name: string;
+  type: string;
+  locationRequired: boolean;
+  status: number;
+  defaultLocationId?: string | null;
+  defaultLocationCode?: string | null;
+  defaultLocationName?: string | null;
+}
+
 export interface ScanLocationDto {
   id: string;
   code: string;
@@ -185,6 +197,7 @@ export interface PdaScanRequest {
   expectedMaterialId?: string;
   sourceDocType?: string;
   sourceDocId?: string;
+  warehouseId?: string;
   targetDocType?: string;
   currentDocId?: string;
   alreadyScannedContainers?: string[];
@@ -196,13 +209,24 @@ export interface PdaScanCheckResultDto {
   valid: boolean;
   errorCode?: string | null;
   reason?: string | null;
+  guidance?: string | null;
   matched: boolean;
   rawValue: string;
-  kind: 'unit' | 'lot' | 'container' | 'material' | 'location' | 'document' | 'unknown' | string;
+  kind:
+    | 'unit'
+    | 'lot'
+    | 'container'
+    | 'material'
+    | 'warehouse'
+    | 'location'
+    | 'document'
+    | 'unknown'
+    | string;
   barcode?: BcBarcodeDto | null;
   container?: BcContainerDto | null;
   expandedBarcodes: BcBarcodeDto[];
   material?: ScanMaterialDto | null;
+  warehouse?: ScanWarehouseDto | null;
   location?: ScanLocationDto | null;
   document?: ScanDocumentDto | null;
 }
@@ -217,6 +241,7 @@ export interface PdaDocLineDto {
   materialCode?: string | null;
   materialName?: string | null;
   materialSpec?: string | null;
+  controlType?: string | null;
   uomId?: string | null;
   uomCode?: string | null;
   uomName?: string | null;
@@ -425,7 +450,28 @@ export interface LookupWarehouseDto {
   id: string;
   code: string;
   name: string;
+  type?: string;
+  locationRequired?: boolean;
   status?: number;
+}
+
+export interface BarcodeGenerateResultDto {
+  barcodes: BcBarcodeDto[];
+  duplicated?: boolean;
+}
+
+export interface BarcodeOperationResultDto {
+  barcode: BcBarcodeDto;
+  affectedBarcodes?: BcBarcodeDto[];
+  printRequest?: {
+    id: string;
+    requestId: string;
+    templateCode: string;
+    terminal: string;
+    copies: number;
+    isReprint: boolean;
+  } | null;
+  duplicated?: boolean;
 }
 
 export interface LookupLocationDto {

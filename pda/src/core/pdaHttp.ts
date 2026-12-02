@@ -4,6 +4,8 @@ import type { LoginRequest, MeResponse, TokenPair } from '@shared/api/types';
 import { usePdaAuthStore } from './pdaAuthStore';
 import type {
   BarcodeDetailDto,
+  BarcodeGenerateResultDto,
+  BarcodeOperationResultDto,
   ContainerDetailDto,
   InvBalanceDto,
   LookupLocationDto,
@@ -103,6 +105,7 @@ function normalizeDocumentLine(
     materialCode: wire.materialCode ?? line.materialCode,
     materialName: wire.materialName ?? line.materialName,
     materialSpec: wire.materialSpec ?? line.materialSpec,
+    controlType: wire.controlType ?? line.controlType,
     uomCode: wire.uomCode ?? line.uomCode,
     uomName: wire.uomName ?? line.uomName,
     warehouseCode: wire.warehouseCode ?? line.warehouseCode,
@@ -263,8 +266,8 @@ export const pdaApi = {
       remark?: string;
     },
     idempotencyKey: string,
-  ): Promise<PdaCommandResponseDto<unknown>> {
-    return pdaHttpClient.post<PdaCommandResponseDto<unknown>>(
+  ): Promise<PdaCommandResponseDto<BarcodeGenerateResultDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<BarcodeGenerateResultDto>>(
       '/pda/barcodes/generate',
       data,
       { headers: requireIdempotencyHeaders(idempotencyKey) },
@@ -273,14 +276,37 @@ export const pdaApi = {
 
   reprintBarcode(
     code: string,
-    data: { copies?: number; templateCode?: string; remark?: string },
+    data: {
+      copies?: number;
+      templateCode?: string;
+      terminal?: string;
+      remark?: string;
+    },
     idempotencyKey: string,
-  ): Promise<PdaCommandResponseDto<unknown>> {
-    return pdaHttpClient.post<PdaCommandResponseDto<unknown>>(
+  ): Promise<PdaCommandResponseDto<BarcodeOperationResultDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<BarcodeOperationResultDto>>(
       `/pda/barcodes/${encodeURIComponent(code)}/reprint`,
-      data,
+      { terminal: 'Pda', ...data },
       { headers: requireIdempotencyHeaders(idempotencyKey) },
     );
+  },
+
+  submitPrintRequest(data: {
+    requestId: string;
+    templateCode: string;
+    bizType: string;
+    bizIds: string[];
+    copies?: number;
+    terminal?: string;
+    printer?: string;
+    isReprint?: boolean;
+    records?: Array<Record<string, unknown>>;
+  }): Promise<unknown> {
+    return pdaHttpClient.post('/print/requests', {
+      terminal: 'Pda',
+      copies: 1,
+      ...data,
+    });
   },
 
   splitBarcode(

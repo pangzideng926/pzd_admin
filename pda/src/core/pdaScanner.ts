@@ -1,17 +1,32 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { playScanFeedback, resolveScanErrorGuidance } from './pdaFeedback';
 
-export type ScanSource = 'hid' | 'broadcast' | 'manual';
+export type ScanSource = 'hid' | 'broadcast' | 'manual' | 'camera';
 
 export interface ScanFeedback {
   type: 'success' | 'error' | 'info';
   message: string;
   detail?: string;
+  guidance?: string;
+  errorCode?: string;
+  rawValue?: string;
+  timestamp?: number;
+}
+
+export interface ErrorFeedbackOptions {
+  detail?: string;
+  guidance?: string;
+  errorCode?: string;
+  rawValue?: string;
+  showOverlay?: boolean;
 }
 
 export interface UsePdaScannerOptions {
   onScan: (value: string, source: ScanSource) => void | Promise<void>;
   debounceMs?: number;
   enabled?: boolean;
+  autoFocus?: boolean;
+  refocusKey?: string | number | boolean;
 }
 
 declare global {
@@ -50,15 +65,23 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 /**
  * 统一 PDA 扫码 Hook：
- * 1) HID 键盘楔快速连扫（Enter 提交 + 去抖）；
- * 2) Android DataWedge Broadcast / Capacitor Bridge（window `'pda-scan'` 事件 & `window.__pdaTriggerScan`）；
- * 3) 触屏手动输入 + 扫描按钮。
+ * 1) 作业页挂载与交互后自动聚焦扫码框，保持扫码枪随时录入；
+ * 2) HID 键盘楔快速连扫（Enter 提交 + 去抖）；
+ * 3) Android DataWedge Broadcast / Capacitor Bridge & 摄像头备用扫码；
+ * 4) 成功/失败差异化声光震动与全屏错误引导。
  */
 export function usePdaScanner(options: UsePdaScannerOptions) {
-  const { onScan, debounceMs = 150, enabled = true } = options;
+  const {
+    onScan,
+    debounceMs = 150,
+    enabled = true,
+    autoFocus = true,
+    refocusKey,
+  } = options;
   const [inputValue, setInputValue] = useState('');
   const [scanning, setScanning] = useState(false);
   const [feedback, setFeedback] = useState<ScanFeedback | null>(null);
+  const [errorOverlay, setErrorOverlay] = useState<ScanFeedback | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const onScanRef = useRef(onScan);
@@ -68,6 +91,33 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
 
   const lastScanRef = useRef<{ value: string; time: number }>({ value: '', time: 0 });
   const hidBufferRef = useRef<{ chars: string; lastKeyAt: number }>({ chars: '', lastKeyAt: 0 });
+
+  const focusInput = useCallback(() => {
+    if (!enabled || !autoFocus) {
+      return;
+    }
+    const focusNow = () => {
+      const el = inputRef.current;
+      if (el && !el.disabled) {
+        try {
+          el.focus({ preventScroll: true });
+        } catch {
+          el.focus();
+        }
+      }
+    };
+    focusNow();
+    if (typeof window !== 'undefined') {
+      window.setTimeout(focusNow, 0);
+    }
+  }, [autoFocus, enabled]);
+
+  useEffect(() => {
+    if (!enabled || !autoFocus) {
+      return;
+    }
+    focusInput();
+  }, [enabled, autoFocus, refocusKey, focusInput]);
 
   const triggerScan = useCallback(
     async (rawValue: string, source: ScanSource = 'manual') => {
@@ -86,14 +136,16 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
       }
 
       lastScanRef.current = { value: normalized, time: now };
+      setErrorOverlay(null);
       setScanning(true);
       try {
         await onScanRef.current(normalized, source);
       } finally {
         setScanning(false);
+        focusInput();
       }
     },
-    [debounceMs, enabled],
+    [debounceMs, enabled, focusInput],
   );
 
   useEffect(() => {
@@ -190,16 +242,63 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
     void triggerScan(val, 'manual');
   }, [inputValue, triggerScan]);
 
+  const submitCameraScan = useCallback(
+    (val: string) => {
+      const trimmed = val.trim();
+      if (!trimmed) {
+        return;
+      }
+      void triggerScan(trimmed, 'camera');
+    },
+    [triggerScan],
+  );
+
   const setSuccessFeedback = useCallback((message: string, detail?: string) => {
-    setFeedback({ type: 'success', message, detail });
+    const payload: ScanFeedback = {
+      type: 'success',
+      message,
+      detail,
+      timestamp: Date.now(),
+    };
+    setErrorOverlay(null);
+    setFeedback(payload);
+    playScanFeedback('success');
   }, []);
 
-  const setErrorFeedback = useCallback((message: string, detail?: string) => {
-    setFeedback({ type: 'error', message, detail });
-  }, []);
+  const setErrorFeedback = useCallback(
+    (message: string, detailOrOpts?: string | ErrorFeedbackOptions) => {
+      const opts: ErrorFeedbackOptions =
+        typeof detailOrOpts === 'string'
+          ? { detail: detailOrOpts }
+          : (detailOrOpts ?? {});
+      const guidance =
+        opts.guidance?.trim() || resolveScanErrorGuidance(opts.errorCode, message);
+      const payload: ScanFeedback = {
+        type: 'error',
+        message,
+        detail: opts.detail,
+        guidance,
+        errorCode: opts.errorCode,
+        rawValue: opts.rawValue,
+        timestamp: Date.now(),
+      };
+      setFeedback(payload);
+      if (opts.showOverlay !== false) {
+        setErrorOverlay(payload);
+      }
+      playScanFeedback('error');
+    },
+    [],
+  );
+
+  const dismissErrorOverlay = useCallback(() => {
+    setErrorOverlay(null);
+    focusInput();
+  }, [focusInput]);
 
   const clearFeedback = useCallback(() => {
     setFeedback(null);
+    setErrorOverlay(null);
   }, []);
 
   return {
@@ -208,12 +307,16 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
     setInputValue,
     scanning,
     feedback,
+    errorOverlay,
     setFeedback,
     setSuccessFeedback,
     setErrorFeedback,
+    dismissErrorOverlay,
     clearFeedback,
+    focusInput,
     handleInputKeyDown,
     submitManual,
+    submitCameraScan,
     triggerScan,
   };
 }

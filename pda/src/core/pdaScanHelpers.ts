@@ -8,6 +8,8 @@ import type {
 
 export interface ScannedEntry {
   key: string;
+  entryMode?: 'barcode' | 'manual';
+  controlType?: string | null;
   barcodeId?: string | null;
   barcodeCode: string;
   containerId?: string | null;
@@ -38,6 +40,7 @@ function barcodeToEntry(
 ): ScannedEntry {
   return {
     key: `${bc.code}::${containerCode ?? ''}`,
+    entryMode: 'barcode',
     barcodeId: bc.id,
     barcodeCode: bc.code,
     containerId: containerId ?? bc.containerId ?? null,
@@ -54,9 +57,64 @@ function barcodeToEntry(
   };
 }
 
+export function upsertManualEntry(
+  current: ScannedEntry[],
+  input: {
+    materialId: string;
+    materialCode?: string | null;
+    materialName?: string | null;
+    controlType?: string | null;
+    lotNo?: string | null;
+    qty: number;
+    warehouseId?: string | null;
+    locationId?: string | null;
+    sourceLineId?: string | null;
+    mode?: 'add' | 'replace';
+  },
+): ScannedEntry[] {
+  const cleanQty = Number(input.qty);
+  if (!Number.isFinite(cleanQty) || cleanQty <= 0) {
+    return current;
+  }
+  const cleanLot = input.lotNo?.trim() || null;
+  const key = `manual::${input.materialId}::${cleanLot ?? ''}::${input.sourceLineId ?? ''}`;
+  const existingIdx = current.findIndex((item) => item.key === key);
+  if (existingIdx >= 0) {
+    const next = [...current];
+    const prev = next[existingIdx];
+    next[existingIdx] = {
+      ...prev,
+      qty: input.mode === 'replace' ? cleanQty : prev.qty + cleanQty,
+      warehouseId: input.warehouseId ?? prev.warehouseId,
+      locationId: input.locationId ?? prev.locationId,
+    };
+    return next;
+  }
+
+  return [
+    ...current,
+    {
+      key,
+      entryMode: 'manual',
+      controlType: input.controlType ?? 'item',
+      barcodeCode: '',
+      materialId: input.materialId,
+      materialCode: input.materialCode ?? null,
+      materialName: input.materialName ?? null,
+      lotNo: cleanLot,
+      qty: cleanQty,
+      warehouseId: input.warehouseId ?? null,
+      locationId: input.locationId ?? null,
+      lineId: input.sourceLineId ?? null,
+      sourceLineId: input.sourceLineId ?? null,
+    },
+  ];
+}
+
 /**
  * 将 `/api/v1/pda/scan` 返回结果安全合入已扫列表；
  * 任一校验失败（valid=false、重复容器、重复条码、物料不在来源行）均直接返回错误，绝不加入列表。
+ * 支持扫入无条码物料编码（`kind === 'material'`）自动生成/累加手工数量行。
  */
 export function mergeScanResultIntoEntries(
   current: ScannedEntry[],
@@ -69,6 +127,38 @@ export function mergeScanResultIntoEntries(
       error: scanRes.reason || '扫码校验未通过，请核对条码或物料',
       addedCount: 0,
       entries: current,
+    };
+  }
+
+  if (scanRes.kind === 'material' && scanRes.material) {
+    const mat = scanRes.material;
+    const matchedLine = expectedLines?.find((l) => l.materialId === mat.id);
+    if (expectedLines && expectedLines.length > 0 && !matchedLine) {
+      return {
+        ok: false,
+        error: `扫到的物料是 ${mat.code}（${mat.name}），与订单物料不符`,
+        addedCount: 0,
+        entries: current,
+      };
+    }
+
+    const nextEntries = upsertManualEntry(current, {
+      materialId: mat.id,
+      materialCode: mat.code,
+      materialName: mat.name,
+      controlType: mat.controlType,
+      lotNo: matchedLine?.lotNo ?? null,
+      qty: 1,
+      warehouseId: matchedLine?.warehouseId ?? null,
+      locationId: matchedLine?.locationId ?? null,
+      sourceLineId: matchedLine?.id ?? null,
+      mode: 'add',
+    });
+
+    return {
+      ok: true,
+      addedCount: 1,
+      entries: nextEntries,
     };
   }
 
@@ -103,7 +193,7 @@ export function mergeScanResultIntoEntries(
           entries: current,
         };
       }
-      if (current.some((e) => e.barcodeCode === bc.code)) {
+      if (current.some((e) => e.barcodeCode && e.barcodeCode === bc.code)) {
         return {
           ok: false,
           error: `条码「${bc.code}」已在本单据扫描列表内`,
@@ -117,7 +207,7 @@ export function mergeScanResultIntoEntries(
     }
   } else if (scanRes.barcode) {
     const bc = scanRes.barcode;
-    if (current.some((e) => e.barcodeCode === bc.code)) {
+    if (current.some((e) => e.barcodeCode && e.barcodeCode === bc.code)) {
       return {
         ok: false,
         error: `条码「${bc.code}」已在本单据扫描列表内`,
@@ -197,22 +287,25 @@ export function buildSubmitPayloadFromEntries(
     }
   }
 
-  const barcodes: PdaDocBarcodeDto[] = entries.map((item) => ({
-    // item.lineId 是来源单据行 ID，不是本次新建目标单据行 ID；
-    // 提交条码必须按 lineSort 映射到本次 lines，否则后端会报“条码记录关联的明细行不存在”。
-    lineSort: groupSortByKey.get(`${item.materialId}::${item.lotNo ?? ''}::${item.sourceLineId ?? ''}`),
-    barcodeId: item.barcodeId ?? undefined,
-    barcodeCode: item.barcodeCode,
-    containerId: item.containerId ?? undefined,
-    containerCode: item.containerCode ?? undefined,
-    materialId: item.materialId,
-    materialCode: item.materialCode ?? undefined,
-    materialName: item.materialName ?? undefined,
-    lotNo: item.lotNo ?? undefined,
-    qty: item.qty,
-    warehouseId: opts.warehouseId ?? item.warehouseId ?? undefined,
-    locationId: opts.locationId ?? item.locationId ?? undefined,
-  }));
+  // 无码/手工行不写入 barcodes 节点，保证 item 管控物料可无码过账
+  const barcodes: PdaDocBarcodeDto[] = entries
+    .filter((item) => item.entryMode !== 'manual' && Boolean(item.barcodeCode))
+    .map((item) => ({
+      // item.lineId 是来源单据行 ID，不是本次新建目标单据行 ID；
+      // 提交条码必须按 lineSort 映射到本次 lines，否则后端会报“条码记录关联的明细行不存在”。
+      lineSort: groupSortByKey.get(`${item.materialId}::${item.lotNo ?? ''}::${item.sourceLineId ?? ''}`),
+      barcodeId: item.barcodeId ?? undefined,
+      barcodeCode: item.barcodeCode,
+      containerId: item.containerId ?? undefined,
+      containerCode: item.containerCode ?? undefined,
+      materialId: item.materialId,
+      materialCode: item.materialCode ?? undefined,
+      materialName: item.materialName ?? undefined,
+      lotNo: item.lotNo ?? undefined,
+      qty: item.qty,
+      warehouseId: opts.warehouseId ?? item.warehouseId ?? undefined,
+      locationId: opts.locationId ?? item.locationId ?? undefined,
+    }));
 
   return {
     lines: Array.from(groupMap.values()),
