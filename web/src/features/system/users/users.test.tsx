@@ -215,7 +215,7 @@ describe('UsersPage', () => {
     expect(within(sheet).getByText('新建用户')).toBeInTheDocument();
 
     await user.type(screen.getByPlaceholderText('请输入登录账号'), 'lisi');
-    await user.type(screen.getByPlaceholderText('请输入初始密码'), 'Secret123');
+    await user.type(screen.getByPlaceholderText('请输入初始密码（至少 6 位）'), 'Secret123');
     await user.type(screen.getByPlaceholderText('请输入用户姓名'), '李四');
 
     // Select a role from multi-select popover
@@ -242,7 +242,7 @@ describe('UsersPage', () => {
     await user.click(screen.getByRole('button', { name: /重置密码/ }));
     expect(await screen.findByText('重置密码 - 张三')).toBeInTheDocument();
 
-    await user.type(screen.getByPlaceholderText('请输入新密码'), 'NewPass123');
+    await user.type(screen.getByPlaceholderText('请输入新密码（至少 6 位）'), 'NewPass123');
     await user.type(screen.getByPlaceholderText('请再次输入新密码'), 'NewPass123');
     await user.click(screen.getByRole('button', { name: '确定' }));
 
