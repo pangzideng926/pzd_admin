@@ -234,6 +234,17 @@ export function getDetailComputeTargetFields(
       result.set(rule.scope.detail, set);
     }
   }
+  if (config.basic?.storage === 'system') {
+    const lines = config.details?.find((d) => d.code === 'lines');
+    const hasQty = lines?.fields.some((f) => f.code === 'qty');
+    const hasPrice = lines?.fields.some((f) => f.code === 'unit_price');
+    const hasAmount = lines?.fields.some((f) => f.code === 'amount');
+    if (lines && hasQty && hasPrice && hasAmount) {
+      const set = result.get(lines.code) ?? new Set<string>();
+      set.add('amount');
+      result.set(lines.code, set);
+    }
+  }
   return result;
 }
 
@@ -1914,6 +1925,11 @@ export function applySystemDerivedAmounts(
     const factor = 10 ** amountScale;
     let rowsChanged = false;
     const nextRows = rawRows.map((row) => {
+      const qtyEmpty = isEmptyCellValue(row.qty);
+      const priceEmpty = isEmptyCellValue(row.unit_price);
+      if (qtyEmpty && priceEmpty && isEmptyCellValue(row.amount)) {
+        return row;
+      }
       const qty = Number(row.qty ?? 0);
       const price = Number(row.unit_price ?? 0);
       const safeQty = Number.isFinite(qty) ? qty : 0;

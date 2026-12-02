@@ -671,5 +671,13 @@ describe('P0-B 运行时数据回显、page 级联过滤清空与 ref/param 实�
     expect(result.details.lines[0].amount).toBe(200);
     expect(result.details.lines[1].amount).toBe(50);
     expect(result.header.total_amount).toBe(250);
+
+    // 空白明细行在 qty/unit_price 均为空时不被写入 amount: 0，避免选单拉单误保留空白首行
+    const blankRes = applyComputeRulesSafe(
+      orderConfig,
+      { total_amount: 0 },
+      { lines: [{ qty: null, unit_price: null }] },
+    );
+    expect(blankRes.details.lines[0].amount).toBeUndefined();
   });
 });

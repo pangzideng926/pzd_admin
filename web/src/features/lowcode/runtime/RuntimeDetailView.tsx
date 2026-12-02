@@ -91,6 +91,7 @@ import {
   extractSubmitError,
   getDocStatusMeta,
   getHeaderFieldPermission,
+  getDetailComputeTargetFields,
   getRecordDocStatus,
   getStatusFieldBadgeProps,
   isBlankDetailRow,
@@ -929,9 +930,10 @@ export function RuntimeDetailView({
       const targetDetail = config.details.find(
         (d) => d.code.toLowerCase() === dCode.toLowerCase(),
       );
+      const computeTargets = getDetailComputeTargetFields(config).get(dCode);
       const existingRows = nextDetails[dCode] ?? [];
       const nonBlankExisting = targetDetail
-        ? existingRows.filter((r) => !isBlankDetailRow(r, targetDetail))
+        ? existingRows.filter((r) => !isBlankDetailRow(r, targetDetail, computeTargets))
         : existingRows;
       const pulledRows = pullResult.detailsPatch[dCode] ?? [];
       nextDetails[dCode] = [...nonBlankExisting, ...pulledRows];
