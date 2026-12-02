@@ -138,6 +138,7 @@ import {
   deserializeConditionsToRows,
   evaluateActionGate,
   extractSubmitError,
+  formatDecimalDisplay,
   formatSummaryValue,
   getDocStatusMeta,
   getHeaderFieldPermission,
@@ -253,8 +254,9 @@ function renderListCell(
   if (field.control === 'money' || field.dataType === 'decimal') {
     const num = Number(value);
     if (Number.isFinite(num)) {
-      const scale = field.scale ?? 2;
-      return <span className="tabular-nums">{num.toFixed(scale)}</span>;
+      return (
+        <span className="tabular-nums">{formatDecimalDisplay(num, field)}</span>
+      );
     }
   }
 

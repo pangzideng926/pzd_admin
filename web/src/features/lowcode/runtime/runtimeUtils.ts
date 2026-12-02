@@ -601,6 +601,39 @@ export function buildFilterConditions(
   return conditions;
 }
 
+/** 格式化小数字段列表/汇总展示文本：金额保留至少 2 位小数、高精度小数（如 4 位税率 / 6 位数量）去除多余尾零 */
+export function formatDecimalDisplay(
+  num: number,
+  field: Pick<Field, 'code' | 'control' | 'dataType' | 'scale'>,
+): string {
+  const maxScale = Math.min(
+    8,
+    Math.max(0, field.scale ?? (field.dataType === 'decimal' ? 2 : 0)),
+  );
+  const normalized = Math.abs(num) < 1e-12 ? 0 : num;
+  if (maxScale === 0) {
+    return String(Math.round(normalized));
+  }
+  const fixed = normalized.toFixed(maxScale);
+  const dotIdx = fixed.indexOf('.');
+  if (dotIdx < 0) {
+    return fixed;
+  }
+  const isMoneyLike =
+    field.control === 'money' || /(?:^|_)amount$/i.test(field.code);
+  const minFraction = isMoneyLike
+    ? Math.min(2, maxScale)
+    : maxScale > 2
+      ? 0
+      : maxScale;
+  const intPart = fixed.slice(0, dotIdx);
+  let fracPart = fixed.slice(dotIdx + 1);
+  while (fracPart.length > minFraction && fracPart.endsWith('0')) {
+    fracPart = fracPart.slice(0, -1);
+  }
+  return fracPart.length > 0 ? `${intPart}.${fracPart}` : intPart;
+}
+
 /** 计算明细列汇总值 */
 export function computeDetailSummary(
   rows: readonly RuntimeRecord[],
@@ -627,8 +660,13 @@ export function computeDetailSummary(
   }
   const total = numbers.reduce((acc, n) => acc + n, 0);
   const result = summary === 'avg' ? total / numbers.length : total;
-  const scale = field.scale ?? (field.dataType === 'decimal' ? 2 : 0);
-  return scale > 0 ? result.toFixed(scale) : String(Math.round(result * 100) / 100);
+  if (field.dataType === 'decimal' || field.control === 'money') {
+    return formatDecimalDisplay(result, field);
+  }
+  const scale = field.scale ?? 0;
+  return scale > 0
+    ? result.toFixed(scale)
+    : String(Math.round(result * 100) / 100);
 }
 
 export interface ExtractedSubmitError {
@@ -1888,7 +1926,10 @@ export function formatSummaryValue(
   if (field.list?.summary === 'count') {
     return String(Math.round(num));
   }
-  const scale = field.scale ?? (field.dataType === 'decimal' ? 2 : 0);
+  if (field.dataType === 'decimal' || field.control === 'money') {
+    return formatDecimalDisplay(num, field);
+  }
+  const scale = field.scale ?? 0;
   return scale > 0 ? num.toFixed(scale) : String(Math.round(num * 100) / 100);
 }
 

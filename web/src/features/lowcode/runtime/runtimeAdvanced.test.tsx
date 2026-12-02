@@ -16,6 +16,11 @@ import type { PrintTemplateDto } from '@/features/print/types';
 import type { PageConfig } from '@/shared/lowcode';
 import type { RuntimeMetaDto } from '../api';
 import LowCodeRuntimePage from './index';
+import {
+  computeDetailSummary,
+  formatDecimalDisplay,
+  formatSummaryValue,
+} from './runtimeUtils';
 
 const mocks = vi.hoisted(() => ({
   getMeta: vi.fn(),
@@ -1091,4 +1096,135 @@ describe('LowCodeRuntimePage Step 2 Wave 2B', () => {
     expect(within(row2Second).queryByRole('button', { name: '关单' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /业务操作/ })).not.toBeInTheDocument();
   }, 15000);
+
+  it('formats 4-scale amount as 2 decimals (50.00) and high-scale tax_rate/qty without trailing zeros (#71)', async () => {
+    const totalAmountField = {
+      code: 'total_amount',
+      label: '订单总额',
+      dataType: 'decimal' as const,
+      control: 'decimal' as const,
+      scale: 4,
+      list: { show: true, summary: 'sum' as const },
+    };
+    const taxRateField = {
+      code: 'tax_rate',
+      label: '税率(%)',
+      dataType: 'decimal' as const,
+      control: 'decimal' as const,
+      scale: 4,
+      list: { show: true },
+    };
+    const qtyField = {
+      code: 'qty',
+      label: '数量',
+      dataType: 'decimal' as const,
+      control: 'decimal' as const,
+      scale: 6,
+    };
+    const moneyField = {
+      code: 'price',
+      label: '单价',
+      dataType: 'decimal' as const,
+      control: 'money' as const,
+      scale: 2,
+    };
+
+    expect(formatDecimalDisplay(50, totalAmountField)).toBe('50.00');
+    expect(formatDecimalDisplay(0, totalAmountField)).toBe('0.00');
+    expect(formatDecimalDisplay(-0, totalAmountField)).toBe('0.00');
+    expect(formatDecimalDisplay(50.5, totalAmountField)).toBe('50.50');
+    expect(formatDecimalDisplay(50.125, totalAmountField)).toBe('50.125');
+    expect(formatDecimalDisplay(50.1234, totalAmountField)).toBe('50.1234');
+
+    expect(formatDecimalDisplay(0, taxRateField)).toBe('0');
+    expect(formatDecimalDisplay(-0, taxRateField)).toBe('0');
+    expect(formatDecimalDisplay(13, taxRateField)).toBe('13');
+    expect(formatDecimalDisplay(13.5, taxRateField)).toBe('13.5');
+    expect(formatDecimalDisplay(0.13, taxRateField)).toBe('0.13');
+
+    expect(formatDecimalDisplay(10, qtyField)).toBe('10');
+    expect(formatDecimalDisplay(10.25, qtyField)).toBe('10.25');
+    expect(formatDecimalDisplay(12, moneyField)).toBe('12.00');
+
+    expect(formatSummaryValue(50, totalAmountField)).toBe('50.00');
+    expect(
+      computeDetailSummary([{ total_amount: 50 }, { total_amount: 0 }], totalAmountField),
+    ).toBe('50.00');
+
+    const poConfig: PageConfig = {
+      basic: {
+        code: 'pur_order',
+        name: '采购订单',
+        layout: 'masterDetail',
+        audit: 'confirmAudit',
+        openMode: 'drawer',
+      },
+      header: {
+        columns: 2,
+        fields: [
+          {
+            code: 'order_no',
+            label: '采购单号',
+            dataType: 'string',
+            control: 'input',
+            list: { show: true },
+          },
+          totalAmountField,
+          taxRateField,
+        ],
+      },
+      details: [],
+      actions: [],
+      prints: [],
+      rules: [],
+      menu: { parentId: '0', sort: 10, client: 'Web' },
+    };
+    useAuthStore.setState({ permissions: ['lc:pur_order:select'] });
+    mocks.getMeta.mockResolvedValueOnce({
+      pageId: 'page-po-71',
+      code: 'pur_order',
+      name: '采购订单',
+      version: 1,
+      config: poConfig,
+      fieldPermissions: {},
+      permissions: ['lc:pur_order:select'],
+    });
+    mocks.pageWithSummary.mockResolvedValueOnce({
+      items: [
+        {
+          id: 'po-71',
+          rowVersion: 1,
+          docStatus: 0,
+          order_no: 'PO-20261202-0005',
+          total_amount: 50,
+          tax_rate: 0,
+        },
+        {
+          id: 'po-72',
+          rowVersion: 1,
+          docStatus: 0,
+          order_no: 'PO-20261202-0006',
+          total_amount: 12.345,
+          tax_rate: 13.5,
+        },
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 15,
+      summary: { total_amount: 162.345 },
+    });
+
+    renderAdvancedRuntime('/lc/pur_order');
+    const row1 = (await screen.findByText('PO-20261202-0005')).closest('tr')!;
+    expect(within(row1).getByText('50.00')).toBeInTheDocument();
+    expect(within(row1).queryByText('50.0000')).not.toBeInTheDocument();
+    expect(within(row1).getByText('0')).toBeInTheDocument();
+    expect(within(row1).queryByText('0.0000')).not.toBeInTheDocument();
+
+    const row2 = screen.getByText('PO-20261202-0006').closest('tr')!;
+    expect(within(row2).getByText('12.345')).toBeInTheDocument();
+    expect(within(row2).getByText('13.5')).toBeInTheDocument();
+    expect(screen.getByText('62.345')).toBeInTheDocument();
+    expect(screen.getByText('162.345')).toBeInTheDocument();
+  });
 });
