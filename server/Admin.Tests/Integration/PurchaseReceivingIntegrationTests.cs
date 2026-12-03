@@ -1429,10 +1429,14 @@ public sealed class PurchaseReceivingIntegrationTests
         var iqcDetail = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqcId}", token)))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
         ReadLong(iqcDetail.GetProperty("inspect_plan_id")).Should().Be(planId);
+        iqcDetail.GetProperty("inspect_plan_code").GetString().Should().Be(planCode);
+        iqcDetail.GetProperty("inspect_plan_version").GetString().Should().Be("V1.0");
+        iqcDetail.GetProperty("sampling_mode").GetString().Should().Be("aql");
         iqcDetail.GetProperty("sample_qty").GetDecimal().Should().Be(expectedSampleQty);
         iqcDetail.GetProperty("aql_ac").GetInt32().Should().Be(expectedAc);
         iqcDetail.GetProperty("aql_re").GetInt32().Should().Be(expectedRe);
         iqcDetail.GetProperty("aql_code_letter").GetString().Should().Be(expectedCodeLetter);
+        iqcDetail.GetProperty("aql_severity").GetString().Should().Be(expectedSeverity);
 
         // 4. 判定不合格（合格 45、不合格 5）并审核 -> 应自动生成 qm_nc、回写 pur_iqc.nc_id 并驱动 AQL 严宽转移状态机
         var iqcVer = iqcDetail.GetProperty("version").GetInt32();
@@ -1585,6 +1589,161 @@ public sealed class PurchaseReceivingIntegrationTests
         var recent2 = switch2Data.GetProperty("recentResults").EnumerateArray().ToList();
         recent2.Should().HaveCount(2);
         recent2[1].GetProperty("accepted").GetBoolean().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task PurchaseSeeder_ShouldUpgradeLegacyPurIqcPageSnapshot_SoGetByIdExposesPlanAndAqlFields()
+    {
+        using var app = new PurchaseAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedTestMasterDataAsync(app);
+
+        var legacyHiddenCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "inspect_plan_id",
+            "inspect_plan_code",
+            "inspect_plan_version",
+            "sampling_mode",
+            "sample_qty",
+            "aql_code_letter",
+            "aql_ac",
+            "aql_re",
+            "aql_severity",
+            "nc_id"
+        };
+
+        // 1. 将数据库中的 pur_iqc 页面配置和字段元数据回退为旧版（不含检验方案/AQL/NC字段）
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var iqcPages = await db.Queryable<LcPage>()
+                    .Where(p => p.Code == PurchaseDocTypes.Iqc && !p.IsDeleted)
+                    .ToListAsync();
+                iqcPages.Should().NotBeEmpty();
+
+                foreach (var page in iqcPages)
+                {
+                    var draftCfg = JsonSerializer.Deserialize<PageConfig>(page.DraftJson, JsonOptions)!;
+                    draftCfg.Header.Fields.RemoveAll(f => legacyHiddenCodes.Contains(f.Code));
+                    page.DraftJson = JsonSerializer.Serialize(draftCfg, JsonOptions);
+                    await db.Updateable(page).UpdateColumns(p => new { p.DraftJson }).ExecuteCommandAsync();
+
+                    var versions = await db.Queryable<LcPageVersion>()
+                        .Where(v => v.PageId == page.Id && !v.IsDeleted)
+                        .ToListAsync();
+                    foreach (var ver in versions)
+                    {
+                        var verCfg = JsonSerializer.Deserialize<PageConfig>(ver.ConfigJson, JsonOptions)!;
+                        verCfg.Header.Fields.RemoveAll(f => legacyHiddenCodes.Contains(f.Code));
+                        ver.ConfigJson = JsonSerializer.Serialize(verCfg, JsonOptions);
+                        await db.Updateable(ver).UpdateColumns(v => new { v.ConfigJson }).ExecuteCommandAsync();
+                    }
+
+                    var headerTableIds = await db.Queryable<LcTable>()
+                        .Where(t => t.PageId == page.Id && t.Role == LcTableRole.Header && !t.IsDeleted)
+                        .Select(t => t.Id)
+                        .ToListAsync();
+                    if (headerTableIds.Count > 0)
+                    {
+                        await db.Deleteable<LcColumn>()
+                            .Where(c => headerTableIds.Contains(c.TableId) && legacyHiddenCodes.Contains(c.Code))
+                            .ExecuteCommandAsync();
+                    }
+                }
+            }
+        }
+
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        // 2. 创建并审核 IQC 检验方案，随后建单暂收生成 pur_iqc
+        var planCode = $"IQC-LEG-{Guid.NewGuid():N}"[..16];
+        var createPlanRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/qms/inspect-plans", token, new
+        {
+            planCode,
+            planName = "旧库升级测试IQC方案",
+            stage = "IQC",
+            materialId = fx.StrictMaterialId,
+            partnerId = fx.SupplierId,
+            samplingMode = "aql",
+            inspectionLevel = "II",
+            defaultAql = 1.0m
+        }));
+        createPlanRes.StatusCode.Should().Be(HttpStatusCode.OK, await createPlanRes.Content.ReadAsStringAsync());
+        var planId = ReadLong((await createPlanRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("id"));
+        (await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/qms/inspect-plans/{planId}/audit", token)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var (orderId, orderData) = await CreateDocAsync(client, token, PurchaseDocTypes.Order, new
+        {
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            order_date = DateTime.UtcNow.ToString("O"),
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.StrictMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 50m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture),
+                    lot_no = "LOT-LEG-01"
+                }
+            }
+        });
+        var orderLineId = ReadLong(orderData.GetProperty("lines")[0].GetProperty("id"));
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Order, orderId);
+
+        var convRcvRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Order}/{orderId}/convert", token, new
+        {
+            transitionRule = "pur_order_to_receive",
+            selectedLines = new[] { new { sourceId = orderId, sourceLineId = orderLineId, qty = 50m } }
+        }));
+        convRcvRes.StatusCode.Should().Be(HttpStatusCode.OK, await convRcvRes.Content.ReadAsStringAsync());
+        var receiveId = ReadLong((await convRcvRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("targetId"));
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Receive, receiveId);
+
+        long iqcId;
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                iqcId = (await db.Queryable<WmsPurIqcHeader>().Where(h => h.ReceiveId == receiveId && !h.IsDeleted).FirstAsync()).Id;
+            }
+        }
+
+        // 升级前：旧版快照缺少这些字段，GET /api/v1/lc/pur_iqc/{id} 看不到
+        var beforeDetail = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqcId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        beforeDetail.TryGetProperty("inspect_plan_code", out _).Should().BeFalse();
+
+        // 3. 执行 PurchaseSeeder.SeedAsync（两次验证幂等升级）
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            await PurchaseSeeder.SeedAsync(db);
+            await PurchaseSeeder.SeedAsync(db);
+        }
+
+        // 4. 升级后：GET /api/v1/lc/pur_iqc/{id} 立即返回全部检验方案与 AQL 抽样字段
+        var afterDetail = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqcId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        ReadLong(afterDetail.GetProperty("inspect_plan_id")).Should().Be(planId);
+        afterDetail.GetProperty("inspect_plan_code").GetString().Should().Be(planCode);
+        afterDetail.GetProperty("inspect_plan_version").GetString().Should().Be("V1.0");
+        afterDetail.GetProperty("sampling_mode").GetString().Should().Be("aql");
+        afterDetail.GetProperty("sample_qty").GetDecimal().Should().BeGreaterThan(0m);
+        afterDetail.GetProperty("aql_code_letter").GetString().Should().NotBeNullOrWhiteSpace();
+        afterDetail.GetProperty("aql_ac").GetInt32().Should().BeGreaterThanOrEqualTo(0);
+        afterDetail.GetProperty("aql_re").GetInt32().Should().BeGreaterThan(0);
+        afterDetail.GetProperty("aql_severity").GetString().Should().NotBeNullOrWhiteSpace();
+        afterDetail.TryGetProperty("nc_id", out _).Should().BeTrue();
     }
 
     private static async Task<string> CreateUserWithReturnAuditWithoutNoSourceAsync(PurchaseAppFactory app, long tenantId, long orgId, long warehouseId)

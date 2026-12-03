@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Admin.Framework.Persistence;
 using Admin.Framework.Web;
 using Admin.Server.Features.Documents.SystemBinding;
@@ -639,18 +640,19 @@ public static class PurchaseSeeder
             }
             else
             {
-                var hasVersion = await db.Queryable<LcPageVersion>()
-                    .Where(v => v.TenantId == tenantId && !v.IsDeleted && v.PageId == page.Id && v.Version == Math.Max(1, page.PublishedVersion))
-                    .AnyAsync(ct);
+                var targetVersion = Math.Max(1, page.PublishedVersion);
+                var existingVersion = await db.Queryable<LcPageVersion>()
+                    .Where(v => v.TenantId == tenantId && !v.IsDeleted && v.PageId == page.Id && v.Version == targetVersion)
+                    .FirstAsync(ct);
 
-                if (!hasVersion)
+                if (existingVersion is null)
                 {
                     await db.Insertable(new LcPageVersion
                     {
                         Id = SnowFlakeSingle.Instance.NextId(),
                         TenantId = tenantId,
                         PageId = page.Id,
-                        Version = Math.Max(1, page.PublishedVersion),
+                        Version = targetVersion,
                         ConfigJson = json,
                         DdlJson = "[]",
                         PublishedBy = 0,
@@ -659,11 +661,24 @@ public static class PurchaseSeeder
                         UpdatedAt = now
                     }).ExecuteCommandAsync(ct);
                 }
+                else if (TryMergeMissingBuiltinFields(existingVersion.ConfigJson, cfg, out var mergedVersionJson))
+                {
+                    await db.Updateable<LcPageVersion>()
+                        .SetColumns(v => new LcPageVersion { ConfigJson = mergedVersionJson, UpdatedAt = now })
+                        .Where(v => v.Id == existingVersion.Id)
+                        .ExecuteCommandAsync(ct);
+                }
 
-                if (page.MenuId != menuId)
+                var draftUpdated = TryMergeMissingBuiltinFields(page.DraftJson, cfg, out var mergedDraftJson);
+                if (page.MenuId != menuId || draftUpdated)
                 {
                     await db.Updateable<LcPage>()
-                        .SetColumns(p => new LcPage { MenuId = menuId, UpdatedAt = now })
+                        .SetColumns(p => new LcPage
+                        {
+                            MenuId = menuId,
+                            DraftJson = draftUpdated ? mergedDraftJson : p.DraftJson,
+                            UpdatedAt = now
+                        })
                         .Where(p => p.Id == page.Id)
                         .ExecuteCommandAsync(ct);
                 }
@@ -677,6 +692,108 @@ public static class PurchaseSeeder
 
             await EnsureTableMetadataAsync(db, tenantId, page.Id, cfg, def, now, ct);
         }
+    }
+
+    private static readonly JsonSerializerOptions CaseInsensitiveJsonOptions = new(AdminJsonOptions.Default)
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    /// <summary>
+    /// 幂等补齐既有存量页面草稿/发布快照中缺失的系统单头或明细字段（不覆盖用户已有字段定义）。
+    /// </summary>
+    private static bool TryMergeMissingBuiltinFields(
+        string? rawJson,
+        PageConfig templateConfig,
+        out string mergedJson)
+    {
+        mergedJson = rawJson ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return false;
+        }
+
+        PageConfig? existingConfig;
+        try
+        {
+            existingConfig = JsonSerializer.Deserialize<PageConfig>(rawJson, CaseInsensitiveJsonOptions);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        if (existingConfig is null)
+        {
+            return false;
+        }
+
+        var headerChanged = AppendMissingFields(existingConfig.Header.Fields, templateConfig.Header.Fields);
+        var detailsChanged = false;
+
+        foreach (var tmplDetail in templateConfig.Details ?? [])
+        {
+            var existingDetail = existingConfig.Details?
+                .FirstOrDefault(d => string.Equals(d.Code, tmplDetail.Code, StringComparison.OrdinalIgnoreCase));
+            if (existingDetail is not null)
+            {
+                detailsChanged |= AppendMissingFields(existingDetail.Fields, tmplDetail.Fields);
+            }
+        }
+
+        if (!headerChanged && !detailsChanged)
+        {
+            return false;
+        }
+
+        var rootNode = JsonNode.Parse(rawJson) as JsonObject;
+        if (rootNode is null)
+        {
+            mergedJson = JsonSerializer.Serialize(existingConfig, AdminJsonOptions.Default);
+            return true;
+        }
+
+        if (headerChanged)
+        {
+            rootNode["header"] = JsonSerializer.SerializeToNode(existingConfig.Header, AdminJsonOptions.Default);
+        }
+
+        if (detailsChanged)
+        {
+            rootNode["details"] = JsonSerializer.SerializeToNode(existingConfig.Details, AdminJsonOptions.Default);
+        }
+
+        mergedJson = rootNode.ToJsonString(AdminJsonOptions.Default);
+        return true;
+    }
+
+    private static bool AppendMissingFields(
+        List<FieldConfig> targetFields,
+        IReadOnlyList<FieldConfig>? templateFields)
+    {
+        if (templateFields is null || templateFields.Count == 0)
+        {
+            return false;
+        }
+
+        var existingCodes = targetFields
+            .Select(f => f.Code)
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var changed = false;
+        foreach (var field in templateFields)
+        {
+            if (string.IsNullOrWhiteSpace(field.Code) || !existingCodes.Add(field.Code))
+            {
+                continue;
+            }
+
+            targetFields.Add(field);
+            changed = true;
+        }
+
+        return changed;
     }
 
     private static async Task EnsureTableMetadataAsync(
