@@ -3,27 +3,127 @@ import { PdaDraftBanner } from '@/components/PdaDraftBanner';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
+import { usePdaAuthStore } from '@/core/pdaAuthStore';
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
-import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
 import { usePdaDraft } from '@/core/usePdaDraft';
-import type { PdaDocumentDetailDto, PdaStocktakeCountItem, PdaTodoDocDto } from '@/core/pdaTypes';
+import type {
+  PdaCommandResponseDto,
+  PdaDocLineDto,
+  PdaDocumentDetailDto,
+  PdaStocktakeCountItem,
+  PdaStocktakeCountRequest,
+  PdaStocktakeCountResultDto,
+  PdaTodoDocDto,
+} from '@/core/pdaTypes';
+
+const DIFF_REASON_PRESETS = ['账实不符', '损耗/破损', '漏记单据', '库位串货'] as const;
+
+interface PendingDiffDocState {
+  id: string;
+  docNo: string;
+  diffReason: string;
+  auditedDocNo?: string | null;
+}
 
 interface StocktakeDraftState {
   selectedPlan: PdaDocumentDetailDto | null;
   isRecount: boolean;
   counts: Record<string, string>;
   activeLineId: string | null;
+  manualBlindMode?: boolean;
+  headerDiffReason?: string;
+  lineDiffReasons?: Record<string, string>;
+}
+
+function readExtraFieldString(
+  extra: Record<string, unknown> | undefined,
+  keys: readonly string[],
+): string | null {
+  if (!extra) return null;
+  for (const key of keys) {
+    const val = extra[key];
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return String(val);
+    }
+  }
+  return null;
+}
+
+function extractStocktakeDiffInfo(
+  res: PdaCommandResponseDto<PdaStocktakeCountResultDto>,
+): { diffDocId: string; diffDocNo: string } | null {
+  const dataObj = res.data as Record<string, unknown> | undefined;
+  const resultObj = res.result as Record<string, unknown> | undefined;
+  const dataDoc = (dataObj?.document ?? res.document) as PdaDocumentDetailDto | undefined;
+
+  const rawId =
+    res.diffDocId ??
+    (dataObj?.diffDocId as string | number | null | undefined) ??
+    (resultObj?.diffDocId as string | number | null | undefined) ??
+    readExtraFieldString(dataDoc?.extraFields, ['diff_doc_id', 'diffDocId']);
+
+  if (rawId === undefined || rawId === null || String(rawId).trim() === '') {
+    return null;
+  }
+
+  const diffDocId = String(rawId).trim();
+  const rawNo =
+    res.diffDocNo ??
+    (dataObj?.diffDocNo as string | null | undefined) ??
+    (resultObj?.diffDocNo as string | null | undefined) ??
+    readExtraFieldString(dataDoc?.extraFields, ['diff_doc_no', 'diffDocNo']) ??
+    res.docNo ??
+    `STK-DIFF-${diffDocId}`;
+
+  return {
+    diffDocId,
+    diffDocNo: String(rawNo).trim(),
+  };
+}
+
+function findMatchingPlanLine(
+  lines: readonly PdaDocLineDto[],
+  matId?: string | null,
+  locId?: string | null,
+  lotNo?: string | null,
+): PdaDocLineDto | undefined {
+  const candidates = lines.filter((line) => {
+    if (matId && line.materialId !== matId) return false;
+    if (locId && line.locationId && line.locationId !== locId) return false;
+    if (lotNo && line.lotNo && line.lotNo !== lotNo) return false;
+    return true;
+  });
+  if (candidates.length === 0) return undefined;
+
+  return (
+    candidates.find(
+      (line) =>
+        (!locId || line.locationId === locId) && (!lotNo || line.lotNo === lotNo),
+    ) ??
+    candidates.find((line) => !locId || line.locationId === locId) ??
+    candidates[0]
+  );
 }
 
 export default function StocktakeWorkPage() {
+  const params = usePdaAuthStore((s) => s.params);
+  const systemBlindCount = Boolean(params?.stocktakeBlindCount);
+
   const draft = usePdaDraft<StocktakeDraftState>({
     pagePath: '/work/stocktake',
     isEmpty: (d) =>
       !d.selectedPlan &&
       Object.keys(d.counts).length === 0 &&
       !d.isRecount &&
-      !d.activeLineId,
+      !d.activeLineId &&
+      !d.manualBlindMode &&
+      !d.headerDiffReason &&
+      Object.keys(d.lineDiffReasons ?? {}).length === 0,
   });
 
   const [plans, setPlans] = useState<PdaTodoDocDto[]>([]);
@@ -37,8 +137,27 @@ export default function StocktakeWorkPage() {
   const [activeLineId, setActiveLineId] = useState<string | null>(
     () => draft.initialDraft?.activeLineId ?? null,
   );
+  const [manualBlindMode, setManualBlindMode] = useState<boolean>(
+    () => draft.initialDraft?.manualBlindMode ?? false,
+  );
+  const [headerDiffReason, setHeaderDiffReason] = useState<string>(
+    () => draft.initialDraft?.headerDiffReason ?? '',
+  );
+  const [lineDiffReasons, setLineDiffReasons] = useState<Record<string, string>>(
+    () => draft.initialDraft?.lineDiffReasons ?? {},
+  );
+  const [pendingDiffDoc, setPendingDiffDoc] = useState<PendingDiffDocState | null>(null);
+  const [auditDiffReason, setAuditDiffReason] = useState<string>('');
+
+  const isBlindMode = systemBlindCount || manualBlindMode;
+  const countsRef = useRef<Record<string, string>>(counts);
+
+  useEffect(() => {
+    countsRef.current = counts;
+  }, [counts]);
 
   const submitState = usePdaSubmit({ actionLabel: '盘点录入提交' });
+  const auditSubmitState = usePdaSubmit({ actionLabel: '盘点差异单审核' });
 
   const saveDraft = draft.saveDraft;
   useEffect(() => {
@@ -47,8 +166,20 @@ export default function StocktakeWorkPage() {
       isRecount,
       counts,
       activeLineId,
+      manualBlindMode,
+      headerDiffReason,
+      lineDiffReasons,
     });
-  }, [activeLineId, counts, saveDraft, isRecount, selectedPlan]);
+  }, [
+    activeLineId,
+    counts,
+    headerDiffReason,
+    isRecount,
+    lineDiffReasons,
+    manualBlindMode,
+    saveDraft,
+    selectedPlan,
+  ]);
 
   const loadPlans = useCallback(async (): Promise<PdaTodoDocDto[]> => {
     try {
@@ -88,7 +219,11 @@ export default function StocktakeWorkPage() {
     setSelectedPlan(null);
     setIsRecount(false);
     setCounts({});
+    countsRef.current = {};
     setActiveLineId(null);
+    setManualBlindMode(false);
+    setHeaderDiffReason('');
+    setLineDiffReasons({});
     scanner.focusInput();
   };
 
@@ -97,14 +232,23 @@ export default function StocktakeWorkPage() {
       try {
         const detail = await pdaApi.getDocument('stk_plan', plan.id);
         setSelectedPlan(detail);
+        setPendingDiffDoc(null);
+        auditSubmitState.clearFeedback();
         const nextCounts: Record<string, string> = {};
+        const nextLineReasons: Record<string, string> = {};
         for (const line of detail.lines) {
           const existing = isRecount ? line.recountQty : line.firstCountQty;
           if (existing !== undefined && existing !== null) {
             nextCounts[line.id] = String(existing);
           }
+          const existingReason = readExtraFieldString(line.extraFields, ['diff_reason', 'diffReason']);
+          if (existingReason) {
+            nextLineReasons[line.id] = existingReason;
+          }
         }
         setCounts(nextCounts);
+        countsRef.current = nextCounts;
+        setLineDiffReasons(nextLineReasons);
         setActiveLineId(detail.lines[0]?.id ?? null);
         scanner.focusInput();
       } catch (err) {
@@ -113,7 +257,7 @@ export default function StocktakeWorkPage() {
         );
       }
     },
-    [isRecount, scanner],
+    [auditSubmitState, isRecount, scanner],
   );
 
   const handleScanValue = async (value: string) => {
@@ -131,6 +275,7 @@ export default function StocktakeWorkPage() {
       });
       return;
     }
+
     try {
       const res = await pdaApi.resolveScanGet(value);
       if (!res.matched) {
@@ -141,17 +286,55 @@ export default function StocktakeWorkPage() {
         });
         return;
       }
-      const matId = res.barcode?.materialId ?? res.material?.id;
-      const locId = res.location?.id ?? res.barcode?.locationId;
-      const lotNo = res.barcode?.lotNo;
 
-      const matchedLine = selectedPlan.lines.find((line) => {
-        if (matId && line.materialId !== matId) return false;
-        if (locId && line.locationId && line.locationId !== locId) return false;
-        if (lotNo && line.lotNo && line.lotNo !== lotNo) return false;
-        return true;
-      });
+      if (res.kind === 'container' && res.expandedBarcodes.length > 0) {
+        const nextCounts = { ...countsRef.current };
+        let lastMatchedLine: PdaDocLineDto | undefined;
+        let totalDelta = 0;
 
+        for (const bc of res.expandedBarcodes) {
+          const line = findMatchingPlanLine(
+            selectedPlan.lines,
+            bc.materialId,
+            bc.locationId ?? res.container?.locationId,
+            bc.lotNo,
+          );
+          if (!line) continue;
+          const delta = bc.qty > 0 ? bc.qty : 1;
+          const prevVal = Number(nextCounts[line.id] || 0);
+          const baseQty = Number.isFinite(prevVal) ? prevVal : 0;
+          const updatedQty = Number((baseQty + delta).toFixed(6));
+          nextCounts[line.id] = String(updatedQty);
+          lastMatchedLine = line;
+          totalDelta += delta;
+        }
+
+        if (!lastMatchedLine) {
+          scanner.setErrorFeedback('容器内物料未匹配到当前盘点计划行', {
+            errorCode: 'material_mismatch',
+            rawValue: value,
+          });
+          return;
+        }
+
+        countsRef.current = nextCounts;
+        setCounts(nextCounts);
+        setActiveLineId(lastMatchedLine.id);
+        const latestQty = nextCounts[lastMatchedLine.id];
+        scanner.setSuccessFeedback(
+          `已累加容器盘点 #${lastMatchedLine.sort}（+${totalDelta}）`,
+          isBlindMode
+            ? `累计实盘：${latestQty}`
+            : `累计实盘：${latestQty} · 账面数量 ${lastMatchedLine.bookQty ?? lastMatchedLine.qty}`,
+        );
+        return;
+      }
+
+      const matId = res.barcode?.materialId ?? res.material?.id ?? res.lot?.materialId;
+      const locId = res.location?.id ?? res.barcode?.locationId ?? res.lot?.locationId;
+      const lotNo = res.barcode?.lotNo ?? res.lot?.lotNo;
+
+      const matchedLine = findMatchingPlanLine(selectedPlan.lines, matId, locId, lotNo);
       if (!matchedLine) {
         scanner.setErrorFeedback('未在当前盘点计划单中找到匹配物料/库位行', {
           errorCode: 'material_mismatch',
@@ -161,9 +344,40 @@ export default function StocktakeWorkPage() {
       }
 
       setActiveLineId(matchedLine.id);
+
+      const isCountableScan =
+        Boolean(res.barcode) ||
+        res.kind === 'material' ||
+        res.kind === 'lot' ||
+        res.kind === 'unit';
+
+      if (!isCountableScan) {
+        scanner.setSuccessFeedback(
+          `已定位行 #${matchedLine.sort}：${matchedLine.materialCode || matchedLine.materialId}`,
+          isBlindMode
+            ? `库位 ${matchedLine.locationCode || matchedLine.locationId || '-'}`
+            : `账面数量 ${matchedLine.bookQty ?? matchedLine.qty}`,
+        );
+        return;
+      }
+
+      const deltaQty =
+        res.barcode && res.barcode.qty > 0
+          ? res.barcode.qty
+          : 1;
+      const prevVal = Number(countsRef.current[matchedLine.id] || 0);
+      const baseQty = Number.isFinite(prevVal) ? prevVal : 0;
+      const nextQty = Number((baseQty + deltaQty).toFixed(6));
+
+      const nextCounts = { ...countsRef.current, [matchedLine.id]: String(nextQty) };
+      countsRef.current = nextCounts;
+      setCounts(nextCounts);
+
       scanner.setSuccessFeedback(
-        `已定位行 #${matchedLine.sort}：${matchedLine.materialCode || matchedLine.materialId}`,
-        `账面数量 ${matchedLine.bookQty ?? matchedLine.qty}`,
+        `已定位行 #${matchedLine.sort}：${matchedLine.materialCode || matchedLine.materialId}（+${deltaQty}）`,
+        isBlindMode
+          ? `累计实盘：${nextQty}`
+          : `累计实盘：${nextQty} · 账面数量 ${matchedLine.bookQty ?? matchedLine.qty}`,
       );
     } catch (err) {
       scanner.setErrorFeedback(err instanceof Error ? err.message : '盘点扫码定位失败', {
@@ -183,10 +397,12 @@ export default function StocktakeWorkPage() {
       .filter((line) => counts[line.id] !== undefined && counts[line.id] !== '')
       .map((line) => {
         const val = Number(counts[line.id]);
+        const lineReason = (lineDiffReasons[line.id] ?? '').trim();
         return {
           lineId: line.id,
           firstCountQty: isRecount ? undefined : val,
           recountQty: isRecount ? val : undefined,
+          ...(lineReason ? { diffReason: lineReason } : {}),
         };
       });
 
@@ -195,28 +411,66 @@ export default function StocktakeWorkPage() {
       return;
     }
 
+    const trimmedHeaderReason = headerDiffReason.trim();
+    const requestPayload: PdaStocktakeCountRequest = {
+      ...(selectedPlan.version !== undefined ? { expectedVersion: selectedPlan.version } : {}),
+      ...(trimmedHeaderReason ? { diffReason: trimmedHeaderReason } : {}),
+      lines: items,
+      submit: true,
+    };
+
     const submittedPlanDocNo = selectedPlan.docNo;
     void submitState.submit(async (key) => {
       const submittedPlanId = selectedPlan.id;
-      const res = await pdaApi.submitStocktakeCount(
-        submittedPlanId,
-        {
-          ...(selectedPlan.version !== undefined ? { expectedVersion: selectedPlan.version } : {}),
-          lines: items,
-          submit: true,
-        },
-        key,
-      );
+      const res = await pdaApi.submitStocktakeCount(submittedPlanId, requestPayload, key);
+      const diffInfo = extractStocktakeDiffInfo(res);
+      if (diffInfo) {
+        setPendingDiffDoc({
+          id: diffInfo.diffDocId,
+          docNo: diffInfo.diffDocNo,
+          diffReason: trimmedHeaderReason,
+        });
+        setAuditDiffReason(trimmedHeaderReason);
+        auditSubmitState.clearFeedback();
+      } else {
+        setPendingDiffDoc(null);
+      }
+
       draft.clearDraft();
       const nextPlans = await loadPlans();
       if (!nextPlans.some((p) => p.id === submittedPlanId)) {
         setSelectedPlan(null);
         setCounts({});
+        countsRef.current = {};
         setActiveLineId(null);
+        setHeaderDiffReason('');
+        setLineDiffReasons({});
       }
       scanner.focusInput();
       return res;
     }, `盘点提交 (${submittedPlanDocNo})`);
+  };
+
+  const handleAuditDiff = () => {
+    if (!pendingDiffDoc) return;
+    const trimmedReason = auditDiffReason.trim();
+
+    void auditSubmitState.submit(async (key) => {
+      const res = await pdaApi.auditStocktakeDiff(
+        pendingDiffDoc.id,
+        {
+          ...(trimmedReason ? { diffReason: trimmedReason } : {}),
+        },
+        key,
+      );
+      const auditedDocNo = extractSubmitDocNo(res) ?? pendingDiffDoc.docNo;
+      setPendingDiffDoc((prev) =>
+        prev ? { ...prev, diffReason: trimmedReason, auditedDocNo } : prev,
+      );
+      scanner.setSuccessFeedback(`差异单审核成功：${auditedDocNo}`);
+      scanner.focusInput();
+      return res;
+    }, `审核差异单 (${pendingDiffDoc.docNo})`);
   };
 
   return (
@@ -226,6 +480,46 @@ export default function StocktakeWorkPage() {
         onClear={handleClearDraft}
         onDismiss={draft.dismissNotice}
       />
+
+      <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs shadow-xs">
+        <div className="flex items-center gap-2">
+          <span
+            data-testid="stocktake-blind-badge"
+            className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-bold ${
+              isBlindMode
+                ? 'bg-amber-100 text-amber-900'
+                : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            {isBlindMode ? '盲盘模式已启用' : '明盘模式'}
+          </span>
+          <span className="text-[11px] text-slate-500">
+            {systemBlindCount
+              ? '系统参数已开启盲盘，隐藏账面数'
+              : isBlindMode
+                ? '已隐藏所有账面数量'
+                : '当前显示账面数量'}
+          </span>
+        </div>
+
+        {!systemBlindCount ? (
+          <button
+            type="button"
+            aria-pressed={isBlindMode}
+            onClick={() => {
+              setManualBlindMode((prev) => !prev);
+              scanner.focusInput();
+            }}
+            className={`min-h-10 shrink-0 rounded-lg px-3 py-1.5 text-xs font-bold ${
+              isBlindMode
+                ? 'bg-amber-600 text-white'
+                : 'border border-slate-300 bg-slate-50 text-slate-700'
+            }`}
+          >
+            {isBlindMode ? '关闭盲盘模式' : '切换盲盘模式'}
+          </button>
+        ) : null}
+      </div>
 
       <PdaScanBar
         value={scanner.inputValue}
@@ -240,7 +534,7 @@ export default function StocktakeWorkPage() {
         onDismissErrorOverlay={scanner.dismissErrorOverlay}
         placeholder={
           selectedPlan
-            ? '扫条码 / 物料 / 库位快速定位盘点行'
+            ? '扫条码 / 物料 / 库位自动定位并累加实盘'
             : '扫描盘点计划单号快速打开'
         }
       />
@@ -316,6 +610,35 @@ export default function StocktakeWorkPage() {
             </button>
           </div>
 
+          <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
+            <div className="font-bold text-slate-700">整单差异原因（可选，若各行未单独填写则沿用）</div>
+            <div className="flex flex-wrap gap-1.5">
+              {DIFF_REASON_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setHeaderDiffReason(preset)}
+                  className={`min-h-10 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                    headerDiffReason === preset
+                      ? 'border-amber-600 bg-amber-100 text-amber-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              aria-label="整单差异原因"
+              value={headerDiffReason}
+              onChange={(e) => setHeaderDiffReason(e.target.value)}
+              onBlur={scanner.focusInputIfNotEditing}
+              placeholder="请输入或点击上方快捷选项填写差异原因"
+              className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-xs"
+            />
+          </div>
+
           <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
             <div className="text-xs font-bold text-slate-700">
               盘点明细（{selectedPlan.lines.length} 行）
@@ -336,9 +659,15 @@ export default function StocktakeWorkPage() {
                       <span>
                         #{line.sort} {line.materialCode || line.materialId} · {line.materialName || '物料'}
                       </span>
-                      <span className="font-mono tabular-nums text-slate-600">
-                        账面：{line.bookQty ?? line.qty}
-                      </span>
+                      {!isBlindMode ? (
+                        <span className="font-mono tabular-nums text-slate-600">
+                          账面：{line.bookQty ?? line.qty}
+                        </span>
+                      ) : (
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                          盲盘中
+                        </span>
+                      )}
                     </div>
                     <div className="mt-1 text-[11px] text-slate-500">
                       库位：{line.locationCode || line.locationId || '-'} · 批次：{line.lotNo || '无'}
@@ -351,12 +680,27 @@ export default function StocktakeWorkPage() {
                         type="number"
                         aria-label={`行 ${line.sort} ${isRecount ? '复盘数' : '初盘数'}`}
                         value={counts[line.id] ?? ''}
-                        onChange={(e) =>
-                          setCounts((prev) => ({ ...prev, [line.id]: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          const nextCounts = { ...counts, [line.id]: e.target.value };
+                          countsRef.current = nextCounts;
+                          setCounts(nextCounts);
+                        }}
                         onBlur={scanner.focusInputIfNotEditing}
                         placeholder="请输入实盘数量"
                         className="h-10 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-sm font-bold"
+                      />
+                    </div>
+                    <div className="mt-2">
+                      <input
+                        type="text"
+                        aria-label={`行 ${line.sort} 差异原因`}
+                        value={lineDiffReasons[line.id] ?? ''}
+                        onChange={(e) =>
+                          setLineDiffReasons((prev) => ({ ...prev, [line.id]: e.target.value }))
+                        }
+                        onBlur={scanner.focusInputIfNotEditing}
+                        placeholder="该行差异原因（可选）"
+                        className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
                       />
                     </div>
                   </div>
@@ -365,6 +709,78 @@ export default function StocktakeWorkPage() {
             </div>
           </div>
         </>
+      ) : null}
+
+      {pendingDiffDoc ? (
+        <div
+          data-testid="stocktake-diff-audit-card"
+          className="space-y-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-xs shadow-xs"
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-amber-950">
+              已生成盘点差异单：{pendingDiffDoc.docNo}
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                pendingDiffDoc.auditedDocNo
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-amber-200 text-amber-900'
+              }`}
+            >
+              {pendingDiffDoc.auditedDocNo ? '已审核' : '待审核'}
+            </span>
+          </div>
+
+          {!pendingDiffDoc.auditedDocNo ? (
+            <>
+              <div className="flex flex-wrap gap-1.5">
+                {DIFF_REASON_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setAuditDiffReason(preset)}
+                    className={`min-h-10 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                      auditDiffReason === preset
+                        ? 'border-amber-700 bg-amber-200 text-amber-950'
+                        : 'border-amber-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                aria-label="差异单审核原因"
+                value={auditDiffReason}
+                onChange={(e) => setAuditDiffReason(e.target.value)}
+                onBlur={scanner.focusInputIfNotEditing}
+                placeholder="补填或确认差异原因后一键审核差异单"
+                className="h-10 w-full rounded-lg border border-amber-300 bg-white px-2.5 text-xs"
+              />
+              {auditSubmitState.error ? (
+                <div role="alert" className="rounded-lg bg-red-100 px-2.5 py-1.5 font-semibold text-red-800">
+                  {auditSubmitState.error}
+                </div>
+              ) : null}
+              <button
+                type="button"
+                disabled={auditSubmitState.isLocked}
+                onClick={handleAuditDiff}
+                className="flex h-11 w-full items-center justify-center rounded-xl bg-amber-600 text-sm font-bold text-white active:bg-amber-700 disabled:bg-slate-300"
+              >
+                {auditSubmitState.status === 'submitting' ? '正在审核差异单...' : '审核差异单'}
+              </button>
+            </>
+          ) : (
+            <div
+              data-testid="stocktake-diff-audited-banner"
+              className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 font-semibold text-emerald-900"
+            >
+              差异单审核完成：{pendingDiffDoc.auditedDocNo}
+            </div>
+          )}
+        </div>
       ) : null}
 
       <PdaSubmitFooter
