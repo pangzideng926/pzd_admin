@@ -8,6 +8,7 @@ using Admin.Server.Features.Inventory.Dtos;
 using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.Inventory.Services;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.Quality.Entities;
 using Admin.Server.Features.Warehouse.OtherScrap.Entities;
 using Admin.Server.Features.Warehouse.OtherScrap.Gates;
 using SqlSugar;
@@ -536,6 +537,78 @@ public sealed class ScrapLifecycleExtension(
             case DocAction.Unaudit:
                 await HandleBeforeUnexecuteAsync(context, ct);
                 break;
+        }
+    }
+
+    public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        if (context.Action is not (DocAction.Audit or DocAction.Unaudit))
+        {
+            return;
+        }
+
+        var db = context.Db;
+        if (!db.DbMaintenance.IsAnyTable("qm_nonconforming_review", false)
+            || !db.DbMaintenance.IsAnyTable("inv_lock", false))
+        {
+            return;
+        }
+
+        var doc = context.Document;
+        var reviewIdsFromLines = doc.Lines
+            .Where(l => string.Equals(l.SourcePage, "qm_nonconforming_review", StringComparison.OrdinalIgnoreCase) && l.SourceId is > 0)
+            .Select(l => l.SourceId!.Value)
+            .Distinct()
+            .ToList();
+        var iqcLineIdsFromLines = doc.Lines
+            .Where(l => string.Equals(l.SourcePage, "pur_iqc", StringComparison.OrdinalIgnoreCase) && l.SourceLineId is > 0)
+            .Select(l => l.SourceLineId!.Value)
+            .Distinct()
+            .ToList();
+
+        var reviews = await db.Queryable<QmNonconformingReview>()
+            .Where(r => r.TenantId == context.TenantId && !r.IsDeleted && r.LockId != null && r.LockId > 0)
+            .Where(r => (r.ResultDocType == doc.DocType && r.ResultDocId == doc.Id)
+                     || (reviewIdsFromLines.Count > 0 && reviewIdsFromLines.Contains(r.Id))
+                     || (iqcLineIdsFromLines.Count > 0 && iqcLineIdsFromLines.Contains(r.IqcLineId)))
+            .ToListAsync(ct);
+
+        var lockIds = reviews.Where(r => r.LockId is > 0).Select(r => r.LockId!.Value).Distinct().ToList();
+        if (lockIds.Count == 0)
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        if (context.Action == DocAction.Audit)
+        {
+            await db.Updateable<InvLock>()
+                .SetColumns(l => new InvLock
+                {
+                    Status = InventoryLockStatuses.Released,
+                    ReleasedQty = l.Qty,
+                    ReleasedBy = context.UserId,
+                    ReleasedAt = now,
+                    UpdatedBy = context.UserId,
+                    UpdatedAt = now
+                })
+                .Where(l => lockIds.Contains(l.Id) && !l.IsDeleted)
+                .ExecuteCommandAsync(ct);
+        }
+        else if (context.Action == DocAction.Unaudit)
+        {
+            await db.Updateable<InvLock>()
+                .SetColumns(l => new InvLock
+                {
+                    Status = InventoryLockStatuses.Active,
+                    ReleasedQty = 0m,
+                    ReleasedBy = null,
+                    ReleasedAt = null,
+                    UpdatedBy = context.UserId,
+                    UpdatedAt = now
+                })
+                .Where(l => lockIds.Contains(l.Id) && !l.IsDeleted)
+                .ExecuteCommandAsync(ct);
         }
     }
 

@@ -2794,5 +2794,79 @@ public sealed class ReturnWritebackExtension(
             }
             await PurchaseExtensionHelper.RecordChainWritebackLogsAsync(db, context.TenantId, context.UserId, PurchaseDocTypes.Order, wbEntries, now, ct);
         }
+
+        if (context.Action is DocAction.Audit or DocAction.Unaudit)
+        {
+            await SyncMrbFreezeLockStatusAsync(context, now, ct);
+        }
+    }
+
+    private static async Task SyncMrbFreezeLockStatusAsync(
+        DocumentExtensionContext context,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var db = context.Db;
+        if (!db.DbMaintenance.IsAnyTable("qm_nonconforming_review", false)
+            || !db.DbMaintenance.IsAnyTable("inv_lock", false))
+        {
+            return;
+        }
+
+        var doc = context.Document;
+        var reviewIdsFromLines = doc.Lines
+            .Where(l => string.Equals(l.SourcePage, "qm_nonconforming_review", StringComparison.OrdinalIgnoreCase) && l.SourceId is > 0)
+            .Select(l => l.SourceId!.Value)
+            .Distinct()
+            .ToList();
+        var iqcLineIdsFromLines = doc.Lines
+            .Where(l => string.Equals(l.SourcePage, PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase) && l.SourceLineId is > 0)
+            .Select(l => l.SourceLineId!.Value)
+            .Distinct()
+            .ToList();
+
+        var reviews = await db.Queryable<QmNonconformingReview>()
+            .Where(r => r.TenantId == context.TenantId && !r.IsDeleted && r.LockId != null && r.LockId > 0)
+            .Where(r => (r.ResultDocType == doc.DocType && r.ResultDocId == doc.Id)
+                     || (reviewIdsFromLines.Count > 0 && reviewIdsFromLines.Contains(r.Id))
+                     || (iqcLineIdsFromLines.Count > 0 && iqcLineIdsFromLines.Contains(r.IqcLineId)))
+            .ToListAsync(ct);
+
+        var lockIds = reviews.Where(r => r.LockId is > 0).Select(r => r.LockId!.Value).Distinct().ToList();
+        if (lockIds.Count == 0)
+        {
+            return;
+        }
+
+        if (context.Action == DocAction.Audit)
+        {
+            await db.Updateable<InvLock>()
+                .SetColumns(l => new InvLock
+                {
+                    Status = InventoryLockStatuses.Released,
+                    ReleasedQty = l.Qty,
+                    ReleasedBy = context.UserId,
+                    ReleasedAt = now,
+                    UpdatedBy = context.UserId,
+                    UpdatedAt = now
+                })
+                .Where(l => lockIds.Contains(l.Id) && !l.IsDeleted)
+                .ExecuteCommandAsync(ct);
+        }
+        else if (context.Action == DocAction.Unaudit)
+        {
+            await db.Updateable<InvLock>()
+                .SetColumns(l => new InvLock
+                {
+                    Status = InventoryLockStatuses.Active,
+                    ReleasedQty = 0m,
+                    ReleasedBy = null,
+                    ReleasedAt = null,
+                    UpdatedBy = context.UserId,
+                    UpdatedAt = now
+                })
+                .Where(l => lockIds.Contains(l.Id) && !l.IsDeleted)
+                .ExecuteCommandAsync(ct);
+        }
     }
 }

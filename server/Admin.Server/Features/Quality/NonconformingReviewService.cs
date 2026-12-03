@@ -8,6 +8,7 @@ using Admin.Server.Features.Inventory.Dtos;
 using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.Inventory.Services;
 using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.Quality.ClosedLoop.Entities;
 using Admin.Server.Features.Quality.Entities;
 using Admin.Server.Features.System.Tasks;
 using Admin.Server.Features.Warehouse.OtherScrap.Entities;
@@ -202,6 +203,25 @@ public sealed class NonconformingReviewService(
                 review.Id,
                 $"已完成评审（{resultDocTypeName}：{savedDoc.Document.DocNo}）：{reason}",
                 ct);
+
+            if (db.DbMaintenance.IsAnyTable("qm_nc", false))
+            {
+                await db.Updateable<QmNonconformance>()
+                    .SetColumns(n => new QmNonconformance
+                    {
+                        Status = QmsNcStatuses.Disposed,
+                        Disposition = disposition,
+                        DispositionReason = reason,
+                        UpdatedBy = userId,
+                        UpdatedAt = now
+                    })
+                    .Where(n => n.TenantId == tenantId
+                             && !n.IsDeleted
+                             && (n.Status == QmsNcStatuses.Open || n.Status == QmsNcStatuses.UnderReview)
+                             && (n.ReviewId == review.Id
+                                 || (n.SourceDocPage == "qm_nonconforming_review" && n.SourceDocId == review.Id)))
+                    .ExecuteCommandAsync(ct);
+            }
 
             var updated = await db.Queryable<QmNonconformingReview>()
                 .Where(r => r.Id == review.Id && r.TenantId == tenantId && !r.IsDeleted)

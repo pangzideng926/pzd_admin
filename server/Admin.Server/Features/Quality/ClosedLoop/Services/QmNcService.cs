@@ -26,7 +26,8 @@ public sealed class QmNcService(
     IInventoryPostingKernel postingKernel,
     ISerialNumberGenerator serialGenerator,
     IQmCapaService capaService,
-    TimeProvider? timeProvider = null) : IQmNcService
+    TimeProvider? timeProvider = null,
+    IServiceProvider? serviceProvider = null) : IQmNcService
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
@@ -467,6 +468,34 @@ public sealed class QmNcService(
             await db.Updateable(entity)
                 .UpdateColumns(x => new { x.Status, x.Disposition, x.DispositionReason, x.UpdatedBy, x.UpdatedAt })
                 .ExecuteCommandAsync(ct);
+
+            if (entity.ReviewId is > 0
+                && disposition is QmsNcDispositions.Return or QmsNcDispositions.Concession or QmsNcDispositions.Scrap
+                && db.DbMaintenance.IsAnyTable("qm_nonconforming_review", false))
+            {
+                var reviewService = serviceProvider?.GetService(typeof(INonconformingReviewService)) as INonconformingReviewService;
+                if (reviewService is not null)
+                {
+                    var linkedReview = await db.Queryable<QmNonconformingReview>()
+                        .Where(r => r.Id == entity.ReviewId.Value && r.TenantId == tenantId && !r.IsDeleted)
+                        .FirstAsync(ct);
+                    if (linkedReview is not null
+                        && string.Equals(linkedReview.Status, NonconformingReviewStatuses.Pending, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var disposeReason = string.IsNullOrWhiteSpace(entity.DispositionReason)
+                            ? $"异常单 {entity.NcNo} 联动处置"
+                            : entity.DispositionReason;
+                        await reviewService.DisposeAsync(
+                            linkedReview.Id,
+                            new DisposeNonconformingRequest
+                            {
+                                Disposition = disposition,
+                                Reason = disposeReason
+                            },
+                            ct);
+                    }
+                }
+            }
         }, ct);
 
         return (await MapDtosAsync([entity], tenantId, ct))[0];
@@ -489,6 +518,40 @@ public sealed class QmNcService(
 
             if (entity.Status != QmsNcStatuses.Disposed || string.IsNullOrWhiteSpace(entity.Disposition))
                 throw new BizException($"异常单「{entity.NcNo}」尚未完成处置，无法关闭", 422, 422);
+
+            QmNonconformingReview? linkedReview = null;
+            if (entity.ReviewId is > 0 && db.DbMaintenance.IsAnyTable("qm_nonconforming_review", false))
+            {
+                linkedReview = await db.Queryable<QmNonconformingReview>()
+                    .Where(r => r.Id == entity.ReviewId.Value && r.TenantId == tenantId && !r.IsDeleted)
+                    .FirstAsync(ct);
+                if (linkedReview is not null
+                    && string.Equals(linkedReview.Status, NonconformingReviewStatuses.Pending, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new BizException(
+                        $"异常单「{entity.NcNo}」关联的不合格品评审单「{linkedReview.ReviewNo}」仍为待处置状态，请先完成评审单 {linkedReview.ReviewNo} 处置执行",
+                        422,
+                        422);
+                }
+            }
+
+            var lockIdToCheck = entity.FreezeLockId ?? linkedReview?.LockId;
+            if (lockIdToCheck is > 0
+                && (entity.ReviewId is > 0
+                    || entity.Disposition is QmsNcDispositions.Return or QmsNcDispositions.Concession or QmsNcDispositions.Scrap))
+            {
+                var lockRow = await db.Queryable<InvLock>()
+                    .Where(l => l.Id == lockIdToCheck.Value && l.TenantId == tenantId && !l.IsDeleted)
+                    .FirstAsync(ct);
+                if (lockRow is not null
+                    && !string.Equals(lockRow.Status, InventoryLockStatuses.Released, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new BizException(
+                        $"异常单「{entity.NcNo}」关联的库存冻结尚未解除（当前状态：{lockRow.Status}），请先完成退货/报废/让步审核以解除库存冻结",
+                        422,
+                        422);
+                }
+            }
 
             entity.Status = QmsNcStatuses.Closed;
             entity.ClosedBy = userId;
