@@ -10,14 +10,18 @@ import HomePage from '@/pages/HomePage';
 import InventoryQueryPage from '@/pages/InventoryQueryPage';
 import LoginPage from '@/pages/LoginPage';
 import MesAndonPage from '@/pages/MesAndonPage';
+import MesCompletionWorkPage from '@/pages/MesCompletionWorkPage';
+import MesMaterialWorkPage from '@/pages/MesMaterialWorkPage';
 import MesWorkstationPage from '@/pages/MesWorkstationPage';
 import MoveTransferWorkPage from '@/pages/MoveTransferWorkPage';
 import OtherScrapWorkPage from '@/pages/OtherScrapWorkPage';
 import PickingWorkPage from '@/pages/PickingWorkPage';
 import PurchaseWorkPage from '@/pages/PurchaseWorkPage';
 import PutawayReplenishWorkPage from '@/pages/PutawayReplenishWorkPage';
+import QualityNcWorkPage from '@/pages/QualityNcWorkPage';
 import SalesWorkPage from '@/pages/SalesWorkPage';
 import ScanResolvePage from '@/pages/ScanResolvePage';
+import StageInspectionWorkPage from '@/pages/StageInspectionWorkPage';
 import StocktakeWorkPage from '@/pages/StocktakeWorkPage';
 
 const queryClient = new QueryClient({
@@ -152,6 +156,38 @@ function PdaRoutes() {
         element={
           <RequirePdaAuth>
             <MesAndonPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/mes-materials"
+        element={
+          <RequirePdaAuth>
+            <MesMaterialWorkPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/mes-completion"
+        element={
+          <RequirePdaAuth>
+            <MesCompletionWorkPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/stage-inspections"
+        element={
+          <RequirePdaAuth>
+            <StageInspectionWorkPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/quality-nc"
+        element={
+          <RequirePdaAuth>
+            <QualityNcWorkPage />
           </RequirePdaAuth>
         }
       />

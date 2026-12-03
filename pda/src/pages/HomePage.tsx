@@ -1,22 +1,26 @@
 import { useEffect, useState, type ComponentType } from 'react';
 import {
+  AlertTriangle,
   ArrowLeftRight,
   BellRing,
   Boxes,
   ClipboardCheck,
+  Factory,
   Layers,
   PackageCheck,
   PackageMinus,
   PackageOpen,
+  PackagePlus,
   QrCode,
   RefreshCw,
   ScanSearch,
   Search,
+  ShieldCheck,
   Truck,
   Wrench,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { hasPermission } from '@shared/auth/permissions';
+import { hasAnyPermission, hasPermission } from '@shared/auth/permissions';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
@@ -143,6 +147,30 @@ const TILE_GROUPS: TileGroup[] = [
         path: '/scan',
         colorClass: 'bg-slate-800 text-white',
         icon: ScanSearch,
+      },
+    ],
+  },
+  {
+    groupTitle: '质量与异常处理',
+    items: [
+      {
+        key: 'stage-inspections',
+        title: '阶段检验判定',
+        subtitle: 'OQC 出货 · IPQC / FQC 检验判定',
+        path: '/work/stage-inspections',
+        permission: 'qm:stage_inspect:select',
+        todoKeys: ['qm_stage_inspection', 'stage_inspection'],
+        colorClass: 'bg-rose-600 text-white',
+        icon: ShieldCheck,
+      },
+      {
+        key: 'quality-nc',
+        title: '不合格品处置',
+        subtitle: 'MRB 三选一评审 · NC 异常处置',
+        path: '/work/quality-nc',
+        todoKeys: ['qm_nonconforming_review', 'qm_nc'],
+        colorClass: 'bg-amber-700 text-white',
+        icon: AlertTriangle,
       },
     ],
   },
@@ -320,8 +348,17 @@ export default function HomePage() {
               permissions.length === 0 || hasPermission(permissions, 'mes:report:select');
             const canAndon =
               permissions.length === 0 || hasPermission(permissions, 'mes:andon:select');
+            const canMaterials =
+              permissions.length === 0 ||
+              hasAnyPermission(permissions, [
+                'mes:material:select',
+                'mes:issue:select',
+                'mes:return:select',
+              ]);
+            const canCompletion =
+              permissions.length === 0 || hasPermission(permissions, 'mes:completion:select');
 
-            if (!canWorkstation && !canAndon) {
+            if (!canWorkstation && !canAndon && !canMaterials && !canCompletion) {
               return (
                 <div className="rounded-lg border border-indigo-100 bg-white p-3 text-xs text-slate-600">
                   当前租户已开启 MES 生产制造模块，生产工位领料、报工与完工入库作业入口已就绪。
@@ -336,7 +373,7 @@ export default function HomePage() {
                     type="button"
                     data-testid="pda-mes-workstation-btn"
                     onClick={() => navigate('/work/mes')}
-                    className="flex w-full items-center gap-3 rounded-xl border border-indigo-200 bg-white p-3 text-left shadow-xs transition active:scale-[0.98]"
+                    className="flex min-h-11 w-full items-center gap-3 rounded-xl border border-indigo-200 bg-white p-3 text-left shadow-xs transition active:scale-[0.98]"
                   >
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
                       <Wrench className="h-5 w-5" />
@@ -349,12 +386,48 @@ export default function HomePage() {
                     </div>
                   </button>
                 ) : null}
+                {canMaterials ? (
+                  <button
+                    type="button"
+                    data-testid="pda-mes-materials-btn"
+                    onClick={() => navigate('/work/mes-materials')}
+                    className="flex min-h-11 w-full items-center gap-3 rounded-xl border border-blue-200 bg-white p-3 text-left shadow-xs transition active:scale-[0.98]"
+                  >
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white">
+                      <PackagePlus className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-bold text-slate-900">生产领料/退料</div>
+                      <div className="mt-0.5 text-[11px] leading-tight text-slate-500">
+                        工单 BOM 选批领料 · 车间退料质检与过账
+                      </div>
+                    </div>
+                  </button>
+                ) : null}
+                {canCompletion ? (
+                  <button
+                    type="button"
+                    data-testid="pda-mes-completion-btn"
+                    onClick={() => navigate('/work/mes-completion')}
+                    className="flex min-h-11 w-full items-center gap-3 rounded-xl border border-emerald-200 bg-white p-3 text-left shadow-xs transition active:scale-[0.98]"
+                  >
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
+                      <Factory className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-bold text-slate-900">完工入库</div>
+                      <div className="mt-0.5 text-[11px] leading-tight text-slate-500">
+                        关联 FQC 合格检验 · 自动生码 · 成品扫码入库
+                      </div>
+                    </div>
+                  </button>
+                ) : null}
                 {canAndon ? (
                   <button
                     type="button"
                     data-testid="pda-mes-andon-btn"
                     onClick={() => navigate('/work/andon')}
-                    className="flex w-full items-center gap-3 rounded-xl border border-rose-200 bg-white p-3 text-left shadow-xs transition active:scale-[0.98]"
+                    className="flex min-h-11 w-full items-center gap-3 rounded-xl border border-rose-200 bg-white p-3 text-left shadow-xs transition active:scale-[0.98]"
                   >
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-rose-600 text-white">
                       <BellRing className="h-5 w-5" />
