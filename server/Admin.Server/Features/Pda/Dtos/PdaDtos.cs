@@ -4,6 +4,7 @@ using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.System.Auth;
 using Admin.Server.Features.System.Menus;
 using Admin.Server.Features.System.Tasks;
+using Admin.Server.Features.Warehouse.Picking.Dtos;
 
 namespace Admin.Server.Features.Pda.Dtos;
 
@@ -381,4 +382,43 @@ public sealed class PdaMaterialOptionDto
     public string? StockUomName { get; init; }
     public long? DefaultWarehouseId { get; init; }
     public long? DefaultLocationId { get; init; }
+}
+
+/// <summary>PDA 拣货行确认请求。</summary>
+public sealed class PdaPickLineRequest
+{
+    public long LineId { get; set; }
+    public decimal Qty { get; set; }
+    public long? LocationId { get; set; }
+    public string? LocationCode { get; set; }
+    public long? MaterialId { get; set; }
+    public long? BarcodeId { get; set; }
+    public string? BarcodeCode { get; set; }
+    public string? ScanValue { get; set; }
+    public string? LotNo { get; set; }
+    public string? BizDedupKey { get; set; }
+}
+
+/// <summary>PDA 拣货缺货上报请求。</summary>
+public sealed class PdaPickShortageRequest
+{
+    public long LineId { get; set; }
+    public decimal ShortQty { get; set; }
+    public string Reason { get; set; } = string.Empty;
+    public bool CreateTask { get; set; } = true;
+    public long? TaskAssigneeId { get; set; }
+    public string? BizDedupKey { get; set; }
+}
+
+/// <summary>PDA 复核打包提交请求。</summary>
+public sealed class PdaPickPackRequest
+{
+    public string? PackageNo { get; set; }
+    public string? Carrier { get; set; }
+    public string? TrackingNo { get; set; }
+    public decimal? WeightKg { get; set; }
+    public int BoxCount { get; set; } = 1;
+    public List<PackedItemDto>? PackedItems { get; set; }
+    public string? Remark { get; set; }
+    public string? BizDedupKey { get; set; }
 }

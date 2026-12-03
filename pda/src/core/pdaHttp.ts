@@ -21,11 +21,16 @@ import type {
   PdaDocumentLineDetailWireDto,
   PdaDocumentSubmitRequest,
   PdaMeResponse,
+  PdaPickLineRequest,
+  PdaPickPackRequest,
+  PdaPickShortageRequest,
   PdaRequestStatusDto,
   PdaScanCheckResultDto,
   PdaScanRequest,
   PdaStocktakeCountRequest,
   PdaTodoDocDto,
+  PickListDetailDto,
+  PickListSummaryDto,
 } from './pdaTypes';
 
 let navigateToLogin: (() => void) | null = null;
@@ -416,6 +421,60 @@ export const pdaApi = {
     return pdaHttpClient.get<LookupMaterialDto[]>('/pda/lookup/materials', {
       params: keyword ? { keyword } : undefined,
     });
+  },
+
+  async getPickingTodos(params?: {
+    mode?: 'pick' | 'pack' | 'all';
+    warehouseId?: string;
+    keyword?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<PickListSummaryDto[]> {
+    const res = await pdaHttpClient.get<PagedResponse<PickListSummaryDto> | PickListSummaryDto[]>(
+      '/pda/picking/todos',
+      { params },
+    );
+    return Array.isArray(res) ? res : (res.items ?? []);
+  },
+
+  getPickingDetail(id: string): Promise<PickListDetailDto> {
+    return pdaHttpClient.get<PickListDetailDto>(`/pda/picking/${encodeURIComponent(id)}`);
+  },
+
+  pickLine(
+    id: string,
+    data: PdaPickLineRequest,
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<PickListDetailDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<PickListDetailDto>>(
+      `/pda/picking/${encodeURIComponent(id)}/pick-line`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  reportPickShortage(
+    id: string,
+    data: PdaPickShortageRequest,
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<PickListDetailDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<PickListDetailDto>>(
+      `/pda/picking/${encodeURIComponent(id)}/shortage`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  packPickList(
+    id: string,
+    data: PdaPickPackRequest,
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<PickListDetailDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<PickListDetailDto>>(
+      `/pda/picking/${encodeURIComponent(id)}/pack`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
   },
 };
 

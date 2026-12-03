@@ -512,3 +512,151 @@ export interface PagedResponse<T> {
   page?: number;
   pageSize?: number;
 }
+
+export interface PickedBarcodeItemDto {
+  barcodeId?: string | null;
+  barcodeCode: string;
+  qty: number;
+  scannedAt: string;
+}
+
+export interface PickListLineDto {
+  id: string;
+  pickListId: string;
+  pickSeq: number;
+  sourcePage?: string | null;
+  sourceId?: string | null;
+  sourceLineId?: string | null;
+  sourceNo?: string | null;
+  materialId: string;
+  materialCode: string;
+  materialName: string;
+  materialSpec?: string | null;
+  controlType: string;
+  uomId?: string | null;
+  uomName?: string | null;
+  warehouseId: string;
+  warehouseName: string;
+  locationId: string;
+  locationCode: string;
+  locationName: string;
+  lotNo: string;
+  expireDate?: string | null;
+  planQty: number;
+  pickedQty: number;
+  shortQty: number;
+  remainingQty: number;
+  reservationId?: string | null;
+  reservationOwnedByPick: boolean;
+  status: string;
+  pickedBarcodes: PickedBarcodeItemDto[];
+}
+
+export interface PickShortageDto {
+  id: string;
+  pickListId: string;
+  pickNo?: string | null;
+  pickListLineId: string;
+  materialId: string;
+  materialCode: string;
+  materialName: string;
+  warehouseId: string;
+  warehouseName: string;
+  locationId: string;
+  locationCode: string;
+  shortQty: number;
+  reason: string;
+  status: string;
+  taskId?: string | null;
+  reportedBy: string;
+  reportedByName?: string | null;
+  reportedAt: string;
+}
+
+export interface PackedItemDto {
+  pickListLineId: string;
+  materialId: string;
+  materialCode?: string | null;
+  materialName?: string | null;
+  qty: number;
+}
+
+export interface PackRecordDto {
+  id: string;
+  pickListId: string;
+  packageNo: string;
+  carrier?: string | null;
+  trackingNo?: string | null;
+  weightKg?: number | null;
+  boxCount: number;
+  packedItems: PackedItemDto[];
+  packedBy: string;
+  packedByName?: string | null;
+  packedAt: string;
+  remark?: string | null;
+}
+
+export interface PickListSummaryDto {
+  id: string;
+  pickNo: string;
+  waveId?: string | null;
+  waveNo?: string | null;
+  warehouseId: string;
+  warehouseCode: string;
+  warehouseName: string;
+  sourcePage?: string | null;
+  sourceId?: string | null;
+  sourceNo?: string | null;
+  status: string;
+  assigneeUserId?: string | null;
+  assigneeUserName?: string | null;
+  totalPlanQty: number;
+  totalPickedQty: number;
+  totalShortQty: number;
+  lineCount: number;
+  releasedAt?: string | null;
+  pickedAt?: string | null;
+  packedAt?: string | null;
+  cancelledAt?: string | null;
+  remark?: string | null;
+  createdAt: string;
+}
+
+export interface PickListDetailDto extends PickListSummaryDto {
+  lines: PickListLineDto[];
+  shortages: PickShortageDto[];
+  packRecords: PackRecordDto[];
+}
+
+export interface PdaPickLineRequest {
+  lineId: string;
+  qty: number;
+  locationId?: string;
+  locationCode?: string;
+  materialId?: string;
+  barcodeId?: string;
+  barcodeCode?: string;
+  scanValue?: string;
+  lotNo?: string;
+  bizDedupKey?: string;
+}
+
+export interface PdaPickShortageRequest {
+  lineId: string;
+  shortQty: number;
+  reason: string;
+  createTask?: boolean;
+  taskAssigneeId?: string;
+  bizDedupKey?: string;
+}
+
+export interface PdaPickPackRequest {
+  packageNo?: string;
+  carrier?: string;
+  trackingNo?: string;
+  weightKg?: number;
+  boxCount: number;
+  packedItems?: PackedItemDto[];
+  remark?: string;
+  bizDedupKey?: string;
+}

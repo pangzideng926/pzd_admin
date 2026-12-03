@@ -10,6 +10,7 @@ import InventoryQueryPage from '@/pages/InventoryQueryPage';
 import LoginPage from '@/pages/LoginPage';
 import MoveTransferWorkPage from '@/pages/MoveTransferWorkPage';
 import OtherScrapWorkPage from '@/pages/OtherScrapWorkPage';
+import PickingWorkPage from '@/pages/PickingWorkPage';
 import PurchaseWorkPage from '@/pages/PurchaseWorkPage';
 import SalesWorkPage from '@/pages/SalesWorkPage';
 import ScanResolvePage from '@/pages/ScanResolvePage';
@@ -65,6 +66,14 @@ function PdaRoutes() {
         element={
           <RequirePdaAuth>
             <PurchaseWorkPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/picking"
+        element={
+          <RequirePdaAuth>
+            <PickingWorkPage />
           </RequirePdaAuth>
         }
       />

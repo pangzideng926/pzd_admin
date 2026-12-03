@@ -27,6 +27,9 @@ using Admin.Server.Features.System.Tasks;
 using Admin.Server.Features.System.Tenants;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Features.Warehouse.Picking.Dtos;
+using Admin.Server.Features.Warehouse.Picking.Entities;
+using Admin.Server.Features.Warehouse.Picking.Services;
 using Admin.Server.Features.Warehouse.Stocktake.Entities;
 using Microsoft.AspNetCore.Http;
 using SqlSugar;
@@ -54,7 +57,8 @@ public sealed partial class PdaAppService(
     PdaIdempotencyService idempotencyService,
     PdaBizDedupService bizDedupService,
     ITransitionExecutionService? transitionExecutionService = null,
-    IDataScopeContext? dataScopeContext = null)
+    IDataScopeContext? dataScopeContext = null,
+    IPickingService? pickingService = null)
 {
     public const int MaxManualUnitGenerateQty = 500;
 
@@ -1137,6 +1141,190 @@ public sealed partial class PdaAppService(
         }).ToList();
     }
 
+    public async Task<PagedResult<PickListSummaryDto>> GetPickingTodosAsync(
+        string? mode = null,
+        long? warehouseId = null,
+        string? keyword = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        await EnsurePermissionAsync(PickingPermissions.PickSelect, ct);
+        var svc = RequirePickingService();
+
+        var normalizedMode = mode?.Trim().ToLowerInvariant();
+        if (normalizedMode == "pack")
+        {
+            return await svc.GetPageAsync(new PickListPageQuery
+            {
+                WarehouseId = warehouseId,
+                Status = PickListStatuses.Picked,
+                Keyword = keyword,
+                Page = page,
+                PageSize = pageSize
+            }, ct);
+        }
+
+        var all = await svc.GetPageAsync(new PickListPageQuery
+        {
+            WarehouseId = warehouseId,
+            Keyword = keyword,
+            Page = 1,
+            PageSize = 200
+        }, ct);
+
+        var allowedStatuses = normalizedMode == "pick"
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) { PickListStatuses.Released, PickListStatuses.Picking }
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase) { PickListStatuses.Released, PickListStatuses.Picking, PickListStatuses.Picked };
+
+        var filtered = all.Items
+            .Where(x => allowedStatuses.Contains(x.Status))
+            .ToList();
+
+        page = page < 1 ? 1 : page;
+        pageSize = pageSize < 1 ? 20 : pageSize > 100 ? 100 : pageSize;
+
+        return new PagedResult<PickListSummaryDto>
+        {
+            Items = filtered.Skip((page - 1) * pageSize).Take(pageSize).ToList(),
+            Total = filtered.Count,
+            Page = page,
+            PageSize = pageSize
+        };
+    }
+
+    public async Task<PickListDetailDto> GetPickingDetailAsync(long id, CancellationToken ct = default)
+    {
+        await EnsurePermissionAsync(PickingPermissions.PickSelect, ct);
+        return await RequirePickingService().GetByIdAsync(id, ct);
+    }
+
+    public async Task<PdaCommandResponseDto<PickListDetailDto>> PickLineAsync(
+        long id,
+        PdaPickLineRequest request,
+        string idempotencyKey,
+        HttpResponse? response = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await EnsurePermissionAsync(PickingPermissions.PickUpdate, ct);
+        var svc = RequirePickingService();
+
+        return await idempotencyService.ExecuteIdempotentAsync(
+            PickingTables.PickList,
+            "pda:pick-line",
+            idempotencyKey,
+            request.BizDedupKey,
+            async () =>
+            {
+                var materialId = request.MaterialId;
+                var barcodeId = request.BarcodeId;
+                var barcodeCode = request.BarcodeCode;
+
+                if (!string.IsNullOrWhiteSpace(request.ScanValue)
+                    && barcodeId is not > 0
+                    && string.IsNullOrWhiteSpace(barcodeCode)
+                    && materialId is not > 0)
+                {
+                    var resolved = await scanResolver.ResolveAsync(request.ScanValue.Trim(), ct);
+                    if (!resolved.Matched)
+                    {
+                        throw new BizException("未识别的物料或条码编码", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                    }
+
+                    if (string.Equals(resolved.Kind, ScanResolveKinds.Material, StringComparison.OrdinalIgnoreCase)
+                        && resolved.Material is not null)
+                    {
+                        materialId = resolved.Material.Id;
+                    }
+                    else if (resolved.Barcode is not null)
+                    {
+                        barcodeId = resolved.Barcode.Id;
+                        barcodeCode = resolved.Barcode.Code;
+                    }
+                    else
+                    {
+                        throw new BizException("请扫描物料或条码标签确认拣货", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                    }
+                }
+
+                return await svc.PickLineAsync(id, new PickLineRequest
+                {
+                    LineId = request.LineId,
+                    Qty = request.Qty,
+                    LocationId = request.LocationId,
+                    LocationCode = request.LocationCode,
+                    MaterialId = materialId,
+                    BarcodeId = barcodeId,
+                    BarcodeCode = barcodeCode,
+                    LotNo = request.LotNo
+                }, ct);
+            },
+            response,
+            ct);
+    }
+
+    public async Task<PdaCommandResponseDto<PickListDetailDto>> ReportPickShortageAsync(
+        long id,
+        PdaPickShortageRequest request,
+        string idempotencyKey,
+        HttpResponse? response = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await EnsurePermissionAsync(PickingPermissions.PickUpdate, ct);
+        var svc = RequirePickingService();
+
+        return await idempotencyService.ExecuteIdempotentAsync(
+            PickingTables.PickList,
+            "pda:pick-shortage",
+            idempotencyKey,
+            request.BizDedupKey,
+            () => svc.ReportShortageAsync(id, new ReportShortageRequest
+            {
+                LineId = request.LineId,
+                ShortQty = request.ShortQty,
+                Reason = request.Reason,
+                CreateTask = request.CreateTask,
+                TaskAssigneeId = request.TaskAssigneeId
+            }, ct),
+            response,
+            ct);
+    }
+
+    public async Task<PdaCommandResponseDto<PickListDetailDto>> PackPickListAsync(
+        long id,
+        PdaPickPackRequest request,
+        string idempotencyKey,
+        HttpResponse? response = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await EnsurePermissionAsync(PickingPermissions.PickUpdate, ct);
+        var svc = RequirePickingService();
+
+        return await idempotencyService.ExecuteIdempotentAsync(
+            PickingTables.PickList,
+            "pda:pick-pack",
+            idempotencyKey,
+            request.BizDedupKey,
+            () => svc.PackAsync(id, new PackPickListRequest
+            {
+                PackageNo = request.PackageNo,
+                Carrier = request.Carrier,
+                TrackingNo = request.TrackingNo,
+                WeightKg = request.WeightKg,
+                BoxCount = request.BoxCount,
+                PackedItems = request.PackedItems,
+                Remark = request.Remark
+            }, ct),
+            response,
+            ct);
+    }
+
+    private IPickingService RequirePickingService()
+        => pickingService ?? throw new BizException("拣货服务未注册", StatusCodes.Status503ServiceUnavailable, StatusCodes.Status503ServiceUnavailable);
+
     // ==================== 内部辅助逻辑 ====================
 
     private async Task<List<MenuTreeNodeDto>> LoadMobileMenusAsync(
@@ -1250,6 +1438,7 @@ public sealed partial class PdaAppService(
                 Title = "发货退货",
                 Items =
                 [
+                    Item("wms_pick", "拣货打包", "wms_pick_list", "/work/picking", PickingPermissions.PickSelect),
                     Item("sal_delivery", "销售发货", "sal_delivery", "/sales?tab=delivery", "lc:sal_delivery:create"),
                     Item("sal_return", "销售退货", "sal_return", "/sales?tab=return", "lc:sal_return:create"),
                     Item("pur_return", "采购退货", "pur_return", "/purchase?tab=return", "lc:pur_return:create"),

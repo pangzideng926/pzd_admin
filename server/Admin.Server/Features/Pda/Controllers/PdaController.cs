@@ -6,6 +6,8 @@ using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.Inventory.Dtos;
 using Admin.Server.Features.Pda.Dtos;
 using Admin.Server.Features.Pda.Services;
+using Admin.Server.Features.Warehouse.Picking.Dtos;
+using Admin.Server.Features.Warehouse.Picking.Entities;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Admin.Server.Features.Pda.Controllers;
@@ -213,4 +215,56 @@ public sealed class PdaController(
         [FromQuery] string? controlType = null,
         CancellationToken ct = default)
         => ApiResult.Ok(await pdaAppService.LookupMaterialsAsync(keyword, controlType, ct));
+
+    [HttpGet("picking/todos")]
+    [Permission(PickingPermissions.PickSelect)]
+    public async Task<ApiResult<PagedResult<PickListSummaryDto>>> GetPickingTodos(
+        [FromQuery] string? mode = null,
+        [FromQuery] long? warehouseId = null,
+        [FromQuery] string? keyword = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken ct = default)
+        => ApiResult.Ok(await pdaAppService.GetPickingTodosAsync(mode, warehouseId, keyword, page, pageSize, ct));
+
+    [HttpGet("picking/{id:long}")]
+    [Permission(PickingPermissions.PickSelect)]
+    public async Task<ApiResult<PickListDetailDto>> GetPickingDetail(long id, CancellationToken ct)
+        => ApiResult.Ok(await pdaAppService.GetPickingDetailAsync(id, ct));
+
+    [HttpPost("picking/{id:long}/pick-line")]
+    [Permission(PickingPermissions.PickUpdate)]
+    [OpLog("PDA拣货确认", "PDA拣货")]
+    public async Task<ApiResult<PdaCommandResponseDto<PickListDetailDto>>> PickLine(
+        long id,
+        [FromBody] PdaPickLineRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.PickLineAsync(id, request, key, Response, ct));
+    }
+
+    [HttpPost("picking/{id:long}/shortage")]
+    [Permission(PickingPermissions.PickUpdate)]
+    [OpLog("PDA拣货缺货上报", "PDA拣货")]
+    public async Task<ApiResult<PdaCommandResponseDto<PickListDetailDto>>> ReportPickShortage(
+        long id,
+        [FromBody] PdaPickShortageRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.ReportPickShortageAsync(id, request, key, Response, ct));
+    }
+
+    [HttpPost("picking/{id:long}/pack")]
+    [Permission(PickingPermissions.PickUpdate)]
+    [OpLog("PDA复核打包", "PDA拣货")]
+    public async Task<ApiResult<PdaCommandResponseDto<PickListDetailDto>>> PackPickList(
+        long id,
+        [FromBody] PdaPickPackRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.PackPickListAsync(id, request, key, Response, ct));
+    }
 }
