@@ -17,6 +17,7 @@ public sealed class PdaCommandResponseDto<T>
     public string CommandType { get; init; } = string.Empty;
     public DateTime ExecutedAt { get; init; }
     public T Data { get; init; } = default!;
+    public IReadOnlyList<BcBarcodeDto> GeneratedBarcodes { get; init; } = [];
 }
 
 /// <summary>
@@ -254,6 +255,9 @@ public sealed class PdaDocumentSubmitLineRequest
     public long? SourceId { get; set; }
     public long? SourceLineId { get; set; }
     public long? InTransitId { get; set; }
+    public bool AutoGenerateUnitBarcodes { get; set; }
+    public DateTime? ProduceDate { get; set; }
+    public DateTime? ExpireDate { get; set; }
     public string? Remark { get; set; }
     public Dictionary<string, object?>? ExtraFields { get; set; }
 }
@@ -294,6 +298,7 @@ public sealed class PdaDocumentSubmitRequest
     public string? Remark { get; set; }
     public bool AutoAudit { get; set; }
     public bool SubmitAndExecute { get; set; }
+    public bool AutoGenerateUnitBarcodes { get; set; }
     public string? BizDedupKey { get; set; }
     public Dictionary<string, object?>? ExtraFields { get; set; }
     public List<PdaDocumentSubmitLineRequest> Lines { get; set; } = [];

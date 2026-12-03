@@ -195,7 +195,7 @@ export default function BarcodeWorkPage() {
                 kind === 'lot' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700'
               }`}
             >
-              批号码 (lot)
+              批号码
             </button>
             <button
               type="button"
@@ -204,7 +204,7 @@ export default function BarcodeWorkPage() {
                 kind === 'unit' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700'
               }`}
             >
-              单品码 (unit)
+              单品码
             </button>
           </div>
 
@@ -247,9 +247,9 @@ export default function BarcodeWorkPage() {
                 <button
                   type="button"
                   onClick={() => setPrintSheetOpen(true)}
-                  className="inline-flex items-center gap-1 rounded bg-violet-600 px-2 py-1 text-[11px] text-white"
+                  className="inline-flex min-h-10 items-center gap-1 rounded-lg bg-violet-600 px-3 py-2 text-xs font-bold text-white"
                 >
-                  <Printer className="h-3 w-3" />
+                  <Printer className="h-3.5 w-3.5" />
                   预览并打印
                 </button>
               </div>
@@ -341,7 +341,7 @@ export default function BarcodeWorkPage() {
                       key={c}
                       type="button"
                       onClick={() => setMergeCodes((prev) => prev.filter((x) => x !== c))}
-                      className="rounded-md bg-violet-100 px-2 py-1 font-mono text-xs font-semibold text-violet-900"
+                      className="min-h-9 rounded-md bg-violet-100 px-2.5 py-1.5 font-mono text-xs font-semibold text-violet-900"
                     >
                       {c} ×
                     </button>

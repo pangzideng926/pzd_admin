@@ -200,6 +200,7 @@ export default function OtherScrapWorkPage() {
       toLocationId: mode === 'inv_scrap' && disposalMode === 'scrap_transfer_in' ? toLocationId : undefined,
       sourcePage: activeDoc?.docType,
       sourceId: activeDoc?.id,
+      allowAutoGenerateUnit: mode === 'oth_in',
     });
 
     void submitState.submit(async (key) => {
@@ -266,7 +267,7 @@ export default function OtherScrapWorkPage() {
           <button
             type="button"
             onClick={() => void loadTodos(applyDocType)}
-            className="text-orange-700"
+            className="inline-flex min-h-10 items-center rounded-lg px-3 py-2 text-orange-700 hover:bg-orange-50"
           >
             刷新
           </button>
@@ -329,7 +330,7 @@ export default function OtherScrapWorkPage() {
                     : 'bg-slate-100 text-slate-700'
                 }`}
               >
-                报废核销 (scrap_out)
+                报废核销
               </button>
               <button
                 type="button"
@@ -340,7 +341,7 @@ export default function OtherScrapWorkPage() {
                     : 'bg-slate-100 text-slate-700'
                 }`}
               >
-                转废品仓 (transfer_in)
+                转废品仓
               </button>
             </div>
 
@@ -361,11 +362,11 @@ export default function OtherScrapWorkPage() {
               onChange={(e) => setScrapType(e.target.value)}
               className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium"
             >
-              <option value="quality_defect">质量缺陷 (quality_defect)</option>
-              <option value="expired">过期报废 (expired)</option>
-              <option value="damaged">损坏 (damaged)</option>
-              <option value="obsolete">呆滞淘汰 (obsolete)</option>
-              <option value="other">其他原因 (other)</option>
+              <option value="quality_defect">质量缺陷</option>
+              <option value="expired">过期报废</option>
+              <option value="damaged">损坏</option>
+              <option value="obsolete">呆滞淘汰</option>
+              <option value="other">其他原因</option>
             </select>
           </>
         ) : null}

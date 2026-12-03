@@ -124,6 +124,7 @@ public sealed class PdaFlowTests
         long LotMaterialAId,
         long LotMaterialBId,
         long ItemMaterialId,
+        long UnitMaterialId,
         long ContainerTypeId);
 
     private static HttpRequestMessage Authorized(
@@ -353,7 +354,25 @@ public sealed class PdaFlowTests
                 CreatedAt = now,
                 UpdatedAt = now
             };
-            await db.Insertable(new List<MdMaterial> { matA, matB, matItem }).ExecuteCommandAsync();
+            var matUnit = new MdMaterial
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenant.Id,
+                OrgId = orgId,
+                Code = $"M-U-{Guid.NewGuid():N}"[..16],
+                Name = "单品伺服电机",
+                Source = MaterialSources.Purchase,
+                ControlType = MaterialControlTypes.Unit,
+                StockUomId = uom.Id,
+                ShelfLifeDays = 180,
+                DefaultWarehouseId = wh1.Id,
+                DefaultLocationId = loc1A.Id,
+                InspectMode = MaterialInspectModes.Exempt,
+                Status = MasterDataStatus.Enabled,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await db.Insertable(new List<MdMaterial> { matA, matB, matItem, matUnit }).ExecuteCommandAsync();
 
             var containerType = new MdContainerType
             {
@@ -387,6 +406,7 @@ public sealed class PdaFlowTests
                 matA.Id,
                 matB.Id,
                 matItem.Id,
+                matUnit.Id,
                 containerType.Id);
         }
     }
@@ -1739,5 +1759,412 @@ public sealed class PdaFlowTests
         printReq.GetProperty("terminal").GetString().Should().Be("Pda");
         printReq.GetProperty("isReprint").GetBoolean().Should().BeTrue();
         printReq.GetProperty("copies").GetInt32().Should().Be(2);
+    }
+
+    [Fact]
+    public async Task PdaUnitMaterial_InboundWithoutBarcodeAndWithoutAutoGenerate_ShouldReturn422_AcrossReceiveReceiptAndOthIn()
+    {
+        using var app = new PdaAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedMasterDataAsync(app);
+
+        using var client = app.CreateClient();
+        var token = await LoginAppAsync(client);
+
+        // 采购订单（源单据允许无条码）
+        var poRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/pur_order/submit",
+            token,
+            new
+            {
+                partnerId = fx.SupplierId,
+                warehouseId = fx.Wh1Id,
+                submitAndExecute = true,
+                lines = new[]
+                {
+                    new { sort = 1, materialId = fx.UnitMaterialId, uomId = fx.UomId, qty = 3m, warehouseId = fx.Wh1Id, locationId = fx.Loc1AId }
+                }
+            },
+            $"po-unit-block-{Guid.NewGuid():N}"));
+        poRes.StatusCode.Should().Be(HttpStatusCode.OK, await poRes.Content.ReadAsStringAsync());
+        var poDoc = JsonSerializer.Deserialize<JsonElement>(await poRes.Content.ReadAsStringAsync(), JsonOptions)
+            .GetProperty("data").GetProperty("data").GetProperty("document");
+        var poId = ReadLong(poDoc.GetProperty("id"));
+        var poNo = poDoc.GetProperty("docNo").GetString()!;
+        var poLineId = ReadLong(poDoc.GetProperty("lines")[0].GetProperty("id"));
+
+        // 1. 采购暂收单：单品物料无条码且未启用自动生码 -> 必须拦截 422
+        var rcvRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/pur_receive/submit",
+            token,
+            new
+            {
+                partnerId = fx.SupplierId,
+                warehouseId = fx.Wh1Id,
+                sourceDocNo = poNo,
+                submitAndExecute = true,
+                lines = new[]
+                {
+                    new
+                    {
+                        sort = 1,
+                        materialId = fx.UnitMaterialId,
+                        uomId = fx.UomId,
+                        qty = 3m,
+                        warehouseId = fx.Wh1Id,
+                        locationId = fx.Loc1AId,
+                        sourcePage = PurchaseDocTypes.Order,
+                        sourceId = poId,
+                        sourceLineId = poLineId
+                    }
+                }
+            },
+            $"rcv-unit-block-{Guid.NewGuid():N}"));
+        var rcvRaw = await rcvRes.Content.ReadAsStringAsync();
+        rcvRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, rcvRaw);
+        ReadMessage(rcvRaw).Should().Contain("单品");
+
+        // 2. 采购入库单：单品物料无条码且未启用自动生码 -> 必须拦截 422
+        var rcptRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/pur_receipt/submit",
+            token,
+            new
+            {
+                partnerId = fx.SupplierId,
+                warehouseId = fx.Wh1Id,
+                sourceDocNo = poNo,
+                submitAndExecute = true,
+                lines = new[]
+                {
+                    new
+                    {
+                        sort = 1,
+                        materialId = fx.UnitMaterialId,
+                        uomId = fx.UomId,
+                        qty = 3m,
+                        warehouseId = fx.Wh1Id,
+                        locationId = fx.Loc1AId,
+                        sourcePage = PurchaseDocTypes.Order,
+                        sourceId = poId,
+                        sourceLineId = poLineId
+                    }
+                }
+            },
+            $"rcpt-unit-block-{Guid.NewGuid():N}"));
+        var rcptRaw = await rcptRes.Content.ReadAsStringAsync();
+        rcptRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, rcptRaw);
+        ReadMessage(rcptRaw).Should().Contain("单品");
+
+        // 3. 其他入库单：单品物料无条码且未启用自动生码 -> 必须拦截 422
+        var othInRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/oth_in/submit",
+            token,
+            new
+            {
+                warehouseId = fx.Wh1Id,
+                noSource = true,
+                submitAndExecute = true,
+                lines = new[]
+                {
+                    new
+                    {
+                        sort = 1,
+                        materialId = fx.UnitMaterialId,
+                        uomId = fx.UomId,
+                        qty = 2m,
+                        warehouseId = fx.Wh1Id,
+                        locationId = fx.Loc1AId
+                    }
+                }
+            },
+            $"oth-unit-block-{Guid.NewGuid():N}"));
+        var othInRaw = await othInRes.Content.ReadAsStringAsync();
+        othInRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, othInRaw);
+        ReadMessage(othInRaw).Should().Contain("单品");
+
+        // 确认库存与单品码均未产生
+        await using var scope = app.Factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+        using (db.WithoutTenantFilter())
+        {
+            var bal = await db.Queryable<InvBalance>()
+                .FirstAsync(b => b.MaterialId == fx.UnitMaterialId && b.WarehouseId == fx.Wh1Id);
+            bal.Should().BeNull();
+            var bcCount = await db.Queryable<BcBarcode>()
+                .Where(b => b.MaterialId == fx.UnitMaterialId && !b.IsDeleted)
+                .CountAsync();
+            bcCount.Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task PdaUnitMaterial_ManualQtyN_ShouldAutoGenerateNUnitBarcodes_BindAndPostInbound_WithTraceability()
+    {
+        using var app = new PdaAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedMasterDataAsync(app);
+
+        using var client = app.CreateClient();
+        var token = await LoginAppAsync(client);
+
+        // 1. 创建采购订单 (qty=5)
+        var poRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/pur_order/submit",
+            token,
+            new
+            {
+                partnerId = fx.SupplierId,
+                warehouseId = fx.Wh1Id,
+                submitAndExecute = true,
+                lines = new[]
+                {
+                    new { sort = 1, materialId = fx.UnitMaterialId, uomId = fx.UomId, qty = 5m, warehouseId = fx.Wh1Id, locationId = fx.Loc1AId }
+                }
+            },
+            $"po-unit-gen-{Guid.NewGuid():N}"));
+        poRes.StatusCode.Should().Be(HttpStatusCode.OK, await poRes.Content.ReadAsStringAsync());
+        var poDoc = JsonSerializer.Deserialize<JsonElement>(await poRes.Content.ReadAsStringAsync(), JsonOptions)
+            .GetProperty("data").GetProperty("data").GetProperty("document");
+        var poId = ReadLong(poDoc.GetProperty("id"));
+        var poNo = poDoc.GetProperty("docNo").GetString()!;
+        var poLineId = ReadLong(poDoc.GetProperty("lines")[0].GetProperty("id"));
+
+        // 2. PDA 采购入库手填 N=3 自动生成 3 个单品码并过账入库
+        var submitKey = $"pr-unit-gen-{Guid.NewGuid():N}";
+        var produceDate = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        var prPayload = new
+        {
+            partnerId = fx.SupplierId,
+            warehouseId = fx.Wh1Id,
+            sourceDocNo = poNo,
+            submitAndExecute = true,
+            lines = new[]
+            {
+                new
+                {
+                    sort = 1,
+                    materialId = fx.UnitMaterialId,
+                    uomId = fx.UomId,
+                    qty = 3m,
+                    warehouseId = fx.Wh1Id,
+                    locationId = fx.Loc1AId,
+                    lotNo = "LOT-UNIT-01",
+                    produceDate,
+                    autoGenerateUnitBarcodes = true,
+                    sourcePage = PurchaseDocTypes.Order,
+                    sourceId = poId,
+                    sourceLineId = poLineId
+                }
+            }
+        };
+
+        var prRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/pur_receipt/submit",
+            token,
+            prPayload,
+            submitKey));
+        var prRaw = await prRes.Content.ReadAsStringAsync();
+        prRes.StatusCode.Should().Be(HttpStatusCode.OK, prRaw);
+
+        var prWrapper = JsonSerializer.Deserialize<JsonElement>(prRaw, JsonOptions).GetProperty("data");
+        var generatedBarcodes = prWrapper.GetProperty("generatedBarcodes").EnumerateArray().ToList();
+        generatedBarcodes.Should().HaveCount(3);
+
+        var generatedCodes = generatedBarcodes.Select(b => b.GetProperty("code").GetString()!).ToList();
+        generatedCodes.Should().OnlyHaveUniqueItems();
+
+        foreach (var bc in generatedBarcodes)
+        {
+            bc.GetProperty("kind").GetString().Should().Be(BarcodeKinds.Unit);
+            bc.GetProperty("qty").GetDecimal().Should().Be(1m);
+            ReadLong(bc.GetProperty("materialId")).Should().Be(fx.UnitMaterialId);
+            bc.GetProperty("lotNo").GetString().Should().Be("LOT-UNIT-01");
+            bc.GetProperty("flowStatus").GetString().Should().Be(BarcodeFlowStatuses.InStock);
+            ReadLong(bc.GetProperty("warehouseId")).Should().Be(fx.Wh1Id);
+            ReadLong(bc.GetProperty("locationId")).Should().Be(fx.Loc1AId);
+            bc.GetProperty("sourcePage").GetString().Should().Be(PurchaseDocTypes.Order);
+            ReadLong(bc.GetProperty("sourceId")).Should().Be(poId);
+            ReadLong(bc.GetProperty("sourceLineId")).Should().Be(poLineId);
+            bc.GetProperty("expireDate").ValueKind.Should().NotBe(JsonValueKind.Null);
+        }
+
+        var prDoc = prWrapper.GetProperty("data").GetProperty("document");
+        var prId = ReadLong(prDoc.GetProperty("id"));
+        var prNo = prDoc.GetProperty("docNo").GetString()!;
+        var docBarcodes = prDoc.GetProperty("barcodes").EnumerateArray().ToList();
+        docBarcodes.Should().HaveCount(3);
+        docBarcodes.Select(b => b.GetProperty("barcodeCode").GetString()!).Should().BeEquivalentTo(generatedCodes);
+
+        // 3. 幂等重放应返回同一批 3 个单品码，不重复生成
+        var replayRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/pur_receipt/submit",
+            token,
+            prPayload,
+            submitKey));
+        var replayRaw = await replayRes.Content.ReadAsStringAsync();
+        replayRes.StatusCode.Should().Be(HttpStatusCode.OK, replayRaw);
+        var replayWrapper = JsonSerializer.Deserialize<JsonElement>(replayRaw, JsonOptions).GetProperty("data");
+        replayWrapper.GetProperty("duplicated").GetBoolean().Should().BeTrue();
+        replayWrapper.GetProperty("generatedBarcodes").EnumerateArray()
+            .Select(b => b.GetProperty("code").GetString()!)
+            .Should().BeEquivalentTo(generatedCodes);
+
+        // 4. 校验 bc_barcode、wms_pur_receipt_barcode、bc_barcode_log 与 inv_balance 落库及追溯完整
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            {
+                var dbBarcodes = await db.Queryable<BcBarcode>()
+                    .Where(b => b.MaterialId == fx.UnitMaterialId && !b.IsDeleted)
+                    .ToListAsync();
+                dbBarcodes.Should().HaveCount(3);
+                dbBarcodes.Select(b => b.Code).Should().BeEquivalentTo(generatedCodes);
+                foreach (var b in dbBarcodes)
+                {
+                    b.Kind.Should().Be(BarcodeKinds.Unit);
+                    b.Qty.Should().Be(1m);
+                    b.FlowStatus.Should().Be(BarcodeFlowStatuses.InStock);
+                    b.WarehouseId.Should().Be(fx.Wh1Id);
+                    b.LocationId.Should().Be(fx.Loc1AId);
+                    b.LotNo.Should().Be("LOT-UNIT-01");
+                    b.ProduceDate.Should().NotBeNull();
+                    b.ExpireDate.Should().Be(produceDate.AddDays(180));
+                    b.InDate.Should().NotBeNull();
+                    b.SourcePage.Should().Be(PurchaseDocTypes.Order);
+                    b.SourceId.Should().Be(poId);
+                    b.SourceLineId.Should().Be(poLineId);
+                }
+
+                var rcptBarcodes = await db.Queryable<WmsPurReceiptBarcode>()
+                    .Where(rb => rb.HeaderId == prId && !rb.IsDeleted)
+                    .ToListAsync();
+                rcptBarcodes.Should().HaveCount(3);
+                rcptBarcodes.Select(rb => rb.BarcodeCode).Should().BeEquivalentTo(generatedCodes);
+
+                var bcIds = dbBarcodes.Select(b => b.Id).ToList();
+                var logs = await db.Queryable<BcBarcodeLog>()
+                    .Where(l => bcIds.Contains(l.BarcodeId) && !l.IsDeleted)
+                    .ToListAsync();
+                logs.Should().Contain(l => l.Action == BarcodeActions.Putaway && l.DocPage == PurchaseDocTypes.Receipt && l.DocNo == prNo);
+
+                var bal = await db.Queryable<InvBalance>()
+                    .FirstAsync(b => b.MaterialId == fx.UnitMaterialId && b.WarehouseId == fx.Wh1Id && b.LocationId == fx.Loc1AId && b.LotNo == "LOT-UNIT-01");
+                bal.Should().NotBeNull();
+                bal.OnHand.Should().Be(3m);
+            }
+        }
+
+        // 5. 支持现场一键补打其中一张生成的单品码（默认 bc_unit_label）
+        var reprintRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/pda/barcodes/{generatedCodes[0]}/reprint",
+            token,
+            new { copies = 1, remark = "PDA入库后单品码补打" },
+            $"reprint-unit-{Guid.NewGuid():N}"));
+        var reprintRaw = await reprintRes.Content.ReadAsStringAsync();
+        reprintRes.StatusCode.Should().Be(HttpStatusCode.OK, reprintRaw);
+        var printReq = JsonSerializer.Deserialize<JsonElement>(reprintRaw, JsonOptions)
+            .GetProperty("data").GetProperty("data").GetProperty("printRequest");
+        printReq.GetProperty("templateCode").GetString().Should().Be("bc_unit_label");
+        printReq.GetProperty("terminal").GetString().Should().Be("Pda");
+
+        // 6. 无源其他入库 (oth_in) 手填 N=2 同样自动生成 2 个单品码并绑定到 oth_in 来源
+        var othRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/oth_in/submit",
+            token,
+            new
+            {
+                warehouseId = fx.Wh1Id,
+                noSource = true,
+                submitAndExecute = true,
+                lines = new[]
+                {
+                    new
+                    {
+                        sort = 1,
+                        materialId = fx.UnitMaterialId,
+                        uomId = fx.UomId,
+                        qty = 2m,
+                        warehouseId = fx.Wh1Id,
+                        locationId = fx.Loc1BId,
+                        autoGenerateUnitBarcodes = true
+                    }
+                }
+            },
+            $"oth-unit-gen-{Guid.NewGuid():N}"));
+        var othRaw = await othRes.Content.ReadAsStringAsync();
+        othRes.StatusCode.Should().Be(HttpStatusCode.OK, othRaw);
+        var othWrapper = JsonSerializer.Deserialize<JsonElement>(othRaw, JsonOptions).GetProperty("data");
+        var othGenerated = othWrapper.GetProperty("generatedBarcodes").EnumerateArray().ToList();
+        othGenerated.Should().HaveCount(2);
+        var othDocId = ReadLong(othWrapper.GetProperty("data").GetProperty("document").GetProperty("id"));
+        var othLineId = ReadLong(othWrapper.GetProperty("data").GetProperty("document").GetProperty("lines")[0].GetProperty("id"));
+        foreach (var bc in othGenerated)
+        {
+            bc.GetProperty("flowStatus").GetString().Should().Be(BarcodeFlowStatuses.InStock);
+            bc.GetProperty("sourcePage").GetString().Should().Be(OtherScrapDocTypes.OthIn);
+            ReadLong(bc.GetProperty("sourceId")).Should().Be(othDocId);
+            ReadLong(bc.GetProperty("sourceLineId")).Should().Be(othLineId);
+        }
+    }
+
+    [Fact]
+    public async Task PdaUnitMaterial_ManualQtyInvalid_DecimalZeroNegativeOrOverLimit_ShouldReturn422()
+    {
+        using var app = new PdaAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedMasterDataAsync(app);
+
+        using var client = app.CreateClient();
+        var token = await LoginAppAsync(client);
+
+        foreach (var invalidQty in new[] { 1.5m, 0m, -2m, 501m })
+        {
+            var res = await client.SendAsync(Authorized(
+                HttpMethod.Post,
+                "/api/v1/pda/documents/oth_in/submit",
+                token,
+                new
+                {
+                    warehouseId = fx.Wh1Id,
+                    noSource = true,
+                    submitAndExecute = true,
+                    lines = new[]
+                    {
+                        new
+                        {
+                            sort = 1,
+                            materialId = fx.UnitMaterialId,
+                            uomId = fx.UomId,
+                            qty = invalidQty,
+                            warehouseId = fx.Wh1Id,
+                            locationId = fx.Loc1AId,
+                            autoGenerateUnitBarcodes = true
+                        }
+                    }
+                },
+                $"oth-unit-invalid-{invalidQty}-{Guid.NewGuid():N}"));
+            var raw = await res.Content.ReadAsStringAsync();
+            res.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, $"qty={invalidQty} raw={raw}");
+        }
+
+        await using var scope = app.Factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+        using (db.WithoutTenantFilter())
+        {
+            var bcCount = await db.Queryable<BcBarcode>()
+                .Where(b => b.MaterialId == fx.UnitMaterialId && !b.IsDeleted)
+                .CountAsync();
+            bcCount.Should().Be(0);
+        }
     }
 }

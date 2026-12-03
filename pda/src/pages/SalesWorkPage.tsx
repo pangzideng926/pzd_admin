@@ -218,6 +218,7 @@ export default function SalesWorkPage() {
       locationId,
       sourcePage: activeDoc?.docType ?? undefined,
       sourceId: activeDoc?.id,
+      allowAutoGenerateUnit: mode === 'sal_return',
     });
 
     void submitState.submit(async (key) => {
@@ -278,7 +279,7 @@ export default function SalesWorkPage() {
           <button
             type="button"
             onClick={() => void loadTodos(todoDocType)}
-            className="text-indigo-700"
+            className="inline-flex min-h-10 items-center rounded-lg px-3 py-2 text-indigo-700 hover:bg-indigo-50"
           >
             刷新
           </button>

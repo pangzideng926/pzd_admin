@@ -303,7 +303,7 @@ export default function MoveTransferWorkPage() {
             <button
               type="button"
               onClick={() => void loadTransferTodos()}
-              className="text-teal-700"
+              className="inline-flex min-h-10 items-center rounded-lg px-3 py-2 text-teal-700 hover:bg-teal-50"
             >
               刷新
             </button>
@@ -361,11 +361,11 @@ export default function MoveTransferWorkPage() {
         {mode !== 'transfer_in' ? (
           <div className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px]">
             <span className="font-semibold text-slate-600">扫仓库/库位码写入：</span>
-            <div className="flex gap-1">
+            <div className="flex gap-1.5">
               <button
                 type="button"
                 onClick={() => setScanWhTarget('from')}
-                className={`rounded px-2 py-0.5 font-bold ${
+                className={`min-h-9 rounded-md px-3 py-1.5 font-bold ${
                   scanWhTarget === 'from'
                     ? 'bg-teal-600 text-white'
                     : 'bg-white text-slate-600'
@@ -376,7 +376,7 @@ export default function MoveTransferWorkPage() {
               <button
                 type="button"
                 onClick={() => setScanWhTarget('to')}
-                className={`rounded px-2 py-0.5 font-bold ${
+                className={`min-h-9 rounded-md px-3 py-1.5 font-bold ${
                   scanWhTarget === 'to'
                     ? 'bg-teal-600 text-white'
                     : 'bg-white text-slate-600'

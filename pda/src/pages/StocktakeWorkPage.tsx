@@ -177,7 +177,11 @@ export default function StocktakeWorkPage() {
       <div className="space-y-1.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
         <div className="flex items-center justify-between text-xs font-bold text-slate-700">
           <span>已审核盘点计划单（{plans.length}）</span>
-          <button type="button" onClick={() => void loadPlans()} className="text-amber-700">
+          <button
+            type="button"
+            onClick={() => void loadPlans()}
+            className="inline-flex min-h-10 items-center rounded-lg px-3 py-2 text-amber-700 hover:bg-amber-50"
+          >
             刷新
           </button>
         </div>

@@ -27,6 +27,7 @@ export interface PdaCommandResponseDto<T = unknown> {
   document?: PdaDocumentDetailDto;
   postingId?: string | null;
   warnings?: string[];
+  generatedBarcodes?: BcBarcodeDto[];
   message?: string;
 }
 
@@ -374,6 +375,9 @@ export interface PdaDocumentSubmitLineInput {
   sourceId?: string | null;
   sourceLineId?: string | null;
   inTransitId?: string | null;
+  autoGenerateUnitBarcodes?: boolean;
+  produceDate?: string | null;
+  expireDate?: string | null;
   remark?: string | null;
   extraFields?: Record<string, unknown>;
 }
@@ -389,6 +393,7 @@ export interface PdaDocumentSubmitRequest {
   toWarehouseId?: string | null;
   noSource?: boolean;
   submitAndExecute?: boolean;
+  autoGenerateUnitBarcodes?: boolean;
   remark?: string;
   extraFields?: Record<string, unknown>;
   lines: PdaDocumentSubmitLineInput[];

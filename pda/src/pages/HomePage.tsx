@@ -211,13 +211,13 @@ export default function HomePage() {
 
       <div className="flex items-center justify-between px-1">
         <span className="text-xs font-bold text-slate-600">
-          移动菜单入口（Mobile / All: {menus.length} 项）
+          移动作业入口（可用 {menus.length} 项）
         </span>
         <button
           type="button"
           onClick={() => void loadBootstrap()}
           disabled={refreshing}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+          className="inline-flex min-h-10 items-center gap-1 rounded-lg px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           刷新待办

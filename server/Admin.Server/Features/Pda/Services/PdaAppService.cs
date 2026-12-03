@@ -55,6 +55,8 @@ public sealed partial class PdaAppService(
     ITransitionExecutionService? transitionExecutionService = null,
     IDataScopeContext? dataScopeContext = null)
 {
+    public const int MaxManualUnitGenerateQty = 500;
+
     [GeneratedRegex("^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.Compiled)]
     private static partial Regex SafeSqlIdentRegex();
 
@@ -602,6 +604,8 @@ public sealed partial class PdaAppService(
             {
                 var doc = BuildAggregateFromSubmitRequest(def.Code, request);
 
+                var generatedTrackings = await PrepareAndValidateUnitBarcodesForSubmitAsync(def, doc, request, ct);
+
                 await bizDedupService.ValidateBeforeSubmitAsync(def.Code, doc, ct);
 
                 var res = await documentCommands.SaveAsync(new DocumentSaveRequest
@@ -656,7 +660,16 @@ public sealed partial class PdaAppService(
                     }
                 }
 
-                return res;
+                IReadOnlyList<BcBarcodeDto> generatedDtos = [];
+                if (generatedTrackings.Count > 0)
+                {
+                    await FinalizeGeneratedUnitBarcodeTraceabilityAsync(def, res.Document, generatedTrackings, ct);
+                    generatedDtos = await LoadGeneratedBarcodeDtosAsync(
+                        generatedTrackings.Select(t => t.BarcodeId).ToList(),
+                        ct);
+                }
+
+                return (res, (IReadOnlyList<BcBarcodeDto>?)generatedDtos);
             },
             response,
             ct);
@@ -691,6 +704,7 @@ public sealed partial class PdaAppService(
                     currentDoc = await documentCommands.GetByIdAsync(def.Code, id, ct);
                     if (currentDoc is not null)
                     {
+                        await EnsureUnitBarcodesBoundForInboundDocumentAsync(def, currentDoc, ct);
                         await bizDedupService.ValidateBeforeSubmitAsync(def.Code, currentDoc, ct);
                     }
                 }
@@ -2302,6 +2316,381 @@ public sealed partial class PdaAppService(
         => row.Table.Columns.Contains(col) && row[col] is not null and not DBNull
             ? Convert.ToDecimal(row[col], CultureInfo.InvariantCulture)
             : null;
+
+    private sealed record GeneratedUnitBarcodeTracking(
+        long BarcodeId,
+        long? BatchId,
+        int LineIndex,
+        DateTime? ExplicitExpireDate,
+        bool HasUpstreamSource);
+
+    private static bool IsInboundReceivingDocType(DocTypeDefinition def)
+        => def.Execution.Values.Any(e => e.PostingMode is DocPostingMode.StockInbound or DocPostingMode.BarcodeOnly)
+           || string.Equals(def.Code, "sal_return", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<List<GeneratedUnitBarcodeTracking>> PrepareAndValidateUnitBarcodesForSubmitAsync(
+        DocTypeDefinition def,
+        DocumentAggregate doc,
+        PdaDocumentSubmitRequest request,
+        CancellationToken ct)
+    {
+        var isInbound = IsInboundReceivingDocType(def);
+        var anyAutoGenRequested = request.AutoGenerateUnitBarcodes
+                                  || request.Lines.Any(l => l.AutoGenerateUnitBarcodes);
+
+        if (!isInbound)
+        {
+            if (anyAutoGenRequested)
+            {
+                throw new BizException(
+                    "仅收货/入库类单据支持单品物料手填数量自动生成单品码",
+                    StatusCodes.Status422UnprocessableEntity,
+                    StatusCodes.Status422UnprocessableEntity);
+            }
+            return [];
+        }
+
+        var matIds = doc.Lines.Select(l => l.MaterialId).Where(id => id > 0).Distinct().ToList();
+        if (matIds.Count == 0)
+        {
+            return [];
+        }
+
+        var matMap = (await db.Queryable<MdMaterial>()
+                .Where(m => matIds.Contains(m.Id))
+                .ToListAsync(ct))
+            .ToDictionary(m => m.Id);
+
+        var trackings = new List<GeneratedUnitBarcodeTracking>();
+
+        for (var i = 0; i < doc.Lines.Count && i < request.Lines.Count; i++)
+        {
+            var line = doc.Lines[i];
+            var reqLine = request.Lines[i];
+
+            if (!matMap.TryGetValue(line.MaterialId, out var mat))
+            {
+                continue;
+            }
+
+            if (!string.Equals(MaterialControlTypes.Normalize(mat.ControlType), MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var existingLineBarcodes = doc.Barcodes
+                .Where(b => !b.IsReversed && b.LineId == line.Id)
+                .ToList();
+            var scannedQty = existingLineBarcodes.Sum(b => b.Qty > 0m ? b.Qty : 1m);
+            var autoGen = reqLine.AutoGenerateUnitBarcodes || request.AutoGenerateUnitBarcodes;
+
+            if (existingLineBarcodes.Count == 0 && !autoGen)
+            {
+                throw new BizException(
+                    $"第 {i + 1} 行物料「{mat.Code} - {mat.Name}」为单品管控，禁止无码直接入账；请扫描单品码或使用手填数量自动生成单品码",
+                    StatusCodes.Status422UnprocessableEntity,
+                    StatusCodes.Status422UnprocessableEntity);
+            }
+
+            if (!autoGen)
+            {
+                continue;
+            }
+
+            var toGenerateQty = line.Qty - scannedQty;
+            if (existingLineBarcodes.Count > 0 && toGenerateQty == 0m)
+            {
+                continue;
+            }
+
+            if (toGenerateQty <= 0m || decimal.Truncate(toGenerateQty) != toGenerateQty)
+            {
+                throw new BizException(
+                    $"第 {i + 1} 行单品管控物料「{mat.Code}」手填生成数量必须为正整数",
+                    StatusCodes.Status422UnprocessableEntity,
+                    StatusCodes.Status422UnprocessableEntity);
+            }
+
+            if (toGenerateQty > MaxManualUnitGenerateQty)
+            {
+                throw new BizException(
+                    $"第 {i + 1} 行单品管控物料单次自动生成单品码数量不能超过 {MaxManualUnitGenerateQty} 个",
+                    StatusCodes.Status422UnprocessableEntity,
+                    StatusCodes.Status422UnprocessableEntity);
+            }
+
+            var produceDate = reqLine.ProduceDate ?? TryReadDateTime(line.ExtraFields, "produce_date", "produceDate");
+            var explicitExpireDate = reqLine.ExpireDate ?? TryReadDateTime(line.ExtraFields, "expire_date", "expireDate");
+            var hasUpstreamSource = !string.IsNullOrWhiteSpace(line.SourcePage) && line.SourceId is > 0;
+
+            var genResult = await barcodeGeneration.GenerateOrPreviewAsync(
+                new BarcodeGenerateRequest
+                {
+                    PreviewOnly = false,
+                    Kind = BarcodeKinds.Unit,
+                    MaterialId = mat.Id,
+                    LotNo = line.LotNo,
+                    TotalQty = toGenerateQty,
+                    PerPackQty = 1m,
+                    ProduceDate = produceDate,
+                    SourcePage = hasUpstreamSource ? line.SourcePage : def.Code,
+                    SourceId = hasUpstreamSource ? line.SourceId : null,
+                    SourceLineId = hasUpstreamSource ? line.SourceLineId : null,
+                    Remark = $"PDA{def.Name}手填数量自动生码"
+                },
+                ct);
+
+            foreach (var bc in genResult.Barcodes)
+            {
+                doc.Barcodes.Add(new DocumentBarcodeRecord
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    LineId = line.Id,
+                    Sort = doc.Barcodes.Count + 1,
+                    BarcodeId = bc.Id,
+                    BarcodeCode = bc.Code,
+                    MaterialId = mat.Id,
+                    LotNo = bc.LotNo ?? line.LotNo,
+                    Qty = 1m,
+                    WarehouseId = line.WarehouseId ?? doc.WarehouseId,
+                    LocationId = line.LocationId,
+                    Remark = "PDA手填单品自动生码"
+                });
+
+                trackings.Add(new GeneratedUnitBarcodeTracking(
+                    bc.Id,
+                    genResult.Batch?.Id ?? bc.GenerateBatchId,
+                    i,
+                    explicitExpireDate,
+                    hasUpstreamSource));
+            }
+        }
+
+        return trackings;
+    }
+
+    private async Task EnsureUnitBarcodesBoundForInboundDocumentAsync(
+        DocTypeDefinition def,
+        DocumentAggregate doc,
+        CancellationToken ct)
+    {
+        if (!IsInboundReceivingDocType(def) || doc.Lines.Count == 0)
+        {
+            return;
+        }
+
+        var matIds = doc.Lines.Select(l => l.MaterialId).Where(id => id > 0).Distinct().ToList();
+        if (matIds.Count == 0)
+        {
+            return;
+        }
+
+        var matMap = (await db.Queryable<MdMaterial>()
+                .Where(m => matIds.Contains(m.Id))
+                .ToListAsync(ct))
+            .ToDictionary(m => m.Id);
+
+        for (var i = 0; i < doc.Lines.Count; i++)
+        {
+            var line = doc.Lines[i];
+            if (!matMap.TryGetValue(line.MaterialId, out var mat))
+            {
+                continue;
+            }
+
+            if (!string.Equals(MaterialControlTypes.Normalize(mat.ControlType), MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var lineBarcodes = doc.GetBarcodesForLine(line.Id);
+            if (lineBarcodes.Count == 0)
+            {
+                throw new BizException(
+                    $"第 {i + 1} 行物料「{mat.Code} - {mat.Name}」为单品管控，禁止无码直接入账；请先绑定单品码",
+                    StatusCodes.Status422UnprocessableEntity,
+                    StatusCodes.Status422UnprocessableEntity);
+            }
+        }
+    }
+
+    private async Task FinalizeGeneratedUnitBarcodeTraceabilityAsync(
+        DocTypeDefinition def,
+        DocumentAggregate savedDoc,
+        List<GeneratedUnitBarcodeTracking> trackings,
+        CancellationToken ct)
+    {
+        var noSourceTrackings = trackings.Where(t => !t.HasUpstreamSource).ToList();
+        if (noSourceTrackings.Count > 0)
+        {
+            var batchIdsByLine = noSourceTrackings
+                .Where(t => t.BatchId is > 0)
+                .GroupBy(t => t.LineIndex)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.BatchId!.Value).Distinct().ToList());
+
+            foreach (var grp in noSourceTrackings.GroupBy(t => t.LineIndex))
+            {
+                var savedLineId = grp.Key >= 0 && grp.Key < savedDoc.Lines.Count
+                    ? savedDoc.Lines[grp.Key].Id
+                    : (long?)null;
+                var bcIds = grp.Select(x => x.BarcodeId).ToList();
+
+                await db.Updateable<BcBarcode>()
+                    .SetColumns(b => new BcBarcode
+                    {
+                        SourcePage = def.Code,
+                        SourceId = savedDoc.Id,
+                        SourceLineId = savedLineId
+                    })
+                    .Where(b => bcIds.Contains(b.Id))
+                    .ExecuteCommandAsync(ct);
+
+                await db.Updateable<BcBarcodeLog>()
+                    .SetColumns(l => new BcBarcodeLog
+                    {
+                        DocPage = def.Code,
+                        DocId = savedDoc.Id,
+                        DocNo = savedDoc.DocNo
+                    })
+                    .Where(l => bcIds.Contains(l.BarcodeId) && l.Action == BarcodeActions.Generate && l.DocId == null)
+                    .ExecuteCommandAsync(ct);
+
+                if (batchIdsByLine.TryGetValue(grp.Key, out var batchIds) && batchIds.Count > 0)
+                {
+                    await db.Updateable<BcGenerateBatch>()
+                        .SetColumns(gb => new BcGenerateBatch
+                        {
+                            SourcePage = def.Code,
+                            SourceId = savedDoc.Id,
+                            SourceLineId = savedLineId
+                        })
+                        .Where(gb => batchIds.Contains(gb.Id))
+                        .ExecuteCommandAsync(ct);
+                }
+            }
+        }
+
+        foreach (var grp in trackings.Where(t => t.ExplicitExpireDate.HasValue).GroupBy(t => t.ExplicitExpireDate!.Value))
+        {
+            var bcIds = grp.Select(x => x.BarcodeId).ToList();
+            var exp = grp.Key;
+            await db.Updateable<BcBarcode>()
+                .SetColumns(b => new BcBarcode { ExpireDate = exp })
+                .Where(b => bcIds.Contains(b.Id) && b.ExpireDate == null)
+                .ExecuteCommandAsync(ct);
+        }
+    }
+
+    private async Task<IReadOnlyList<BcBarcodeDto>> LoadGeneratedBarcodeDtosAsync(
+        IReadOnlyList<long> barcodeIds,
+        CancellationToken ct)
+    {
+        if (barcodeIds.Count == 0)
+        {
+            return [];
+        }
+
+        var entities = await db.Queryable<BcBarcode>()
+            .Where(b => barcodeIds.Contains(b.Id) && !b.IsDeleted)
+            .OrderBy(b => b.Id)
+            .ToListAsync(ct);
+
+        if (entities.Count == 0)
+        {
+            return [];
+        }
+
+        var matIds = entities.Where(b => b.MaterialId is > 0).Select(b => b.MaterialId!.Value).Distinct().ToHashSet();
+        var uomIds = entities.Where(b => b.UomId is > 0).Select(b => b.UomId!.Value).Distinct().ToHashSet();
+        var whIds = entities.Where(b => b.WarehouseId is > 0).Select(b => b.WarehouseId!.Value).Distinct().ToHashSet();
+        var locIds = entities.Where(b => b.LocationId is > 0).Select(b => b.LocationId!.Value).Distinct().ToHashSet();
+        var batchIds = entities.Where(b => b.GenerateBatchId is > 0).Select(b => b.GenerateBatchId!.Value).Distinct().ToList();
+
+        var (matMap, uomMap, whMap, locMap, _) = await LoadLookupMapsAsync(matIds, uomIds, whIds, locIds, [], ct);
+        var batchMap = batchIds.Count == 0
+            ? []
+            : (await db.Queryable<BcGenerateBatch>().Where(gb => batchIds.Contains(gb.Id)).ToListAsync(ct))
+                .ToDictionary(gb => gb.Id, gb => gb.BatchNo);
+
+        var orderMap = barcodeIds
+            .Select((id, idx) => (id, idx))
+            .ToDictionary(x => x.id, x => x.idx);
+
+        return entities
+            .OrderBy(b => orderMap.GetValueOrDefault(b.Id, int.MaxValue))
+            .Select(b =>
+            {
+                MdMaterial? mat = null;
+                if (b.MaterialId is > 0) matMap.TryGetValue(b.MaterialId.Value, out mat);
+                MdUom? uom = null;
+                if (b.UomId is > 0) uomMap.TryGetValue(b.UomId.Value, out uom);
+                MdWarehouse? wh = null;
+                if (b.WarehouseId is > 0) whMap.TryGetValue(b.WarehouseId.Value, out wh);
+                MdLocation? loc = null;
+                if (b.LocationId is > 0) locMap.TryGetValue(b.LocationId.Value, out loc);
+
+                return new BcBarcodeDto
+                {
+                    Id = b.Id,
+                    Code = b.Code,
+                    Kind = b.Kind,
+                    MaterialId = b.MaterialId,
+                    MaterialCode = mat?.Code,
+                    MaterialName = mat?.Name,
+                    MaterialSpec = mat?.Spec,
+                    LotNo = b.LotNo,
+                    Qty = b.Qty,
+                    UomId = b.UomId,
+                    UomCode = uom?.Code,
+                    UomName = uom?.Name,
+                    FlowStatus = b.FlowStatus,
+                    ValidStatus = b.ValidStatus,
+                    QualityStatus = b.QualityStatus,
+                    WarehouseId = b.WarehouseId,
+                    WarehouseCode = wh?.Code,
+                    WarehouseName = wh?.Name,
+                    LocationId = b.LocationId,
+                    LocationCode = loc?.Code,
+                    LocationName = loc?.Name,
+                    ContainerId = b.ContainerId,
+                    ProduceDate = b.ProduceDate,
+                    ExpireDate = b.ExpireDate,
+                    InDate = b.InDate,
+                    GenerateBatchId = b.GenerateBatchId,
+                    GenerateBatchNo = b.GenerateBatchId is > 0 && batchMap.TryGetValue(b.GenerateBatchId.Value, out var bn) ? bn : null,
+                    SourcePage = b.SourcePage,
+                    SourceId = b.SourceId,
+                    SourceLineId = b.SourceLineId,
+                    PrintCount = b.PrintCount,
+                    LastPrintedAt = b.LastPrintedAt,
+                    CreatedAt = b.CreatedAt,
+                    UpdatedAt = b.UpdatedAt
+                };
+            })
+            .ToList();
+    }
+
+    private static DateTime? TryReadDateTime(Dictionary<string, object?> dict, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            if (!dict.TryGetValue(key, out var raw) || raw is null)
+            {
+                continue;
+            }
+            if (raw is DateTime dt)
+            {
+                return dt;
+            }
+            var text = Convert.ToString(raw, CultureInfo.InvariantCulture);
+            if (!string.IsNullOrWhiteSpace(text)
+                && DateTime.TryParse(text.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+            {
+                return parsed;
+            }
+        }
+        return null;
+    }
 
     private static string? ReadString(DataRow row, string col)
         => row.Table.Columns.Contains(col) && row[col] is not null and not DBNull

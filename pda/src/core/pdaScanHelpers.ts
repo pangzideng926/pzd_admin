@@ -23,6 +23,7 @@ export interface ScannedEntry {
   locationId?: string | null;
   lineId?: string | null;
   sourceLineId?: string | null;
+  produceDate?: string | null;
 }
 
 export interface ScanMergeResult {
@@ -69,6 +70,7 @@ export function upsertManualEntry(
     warehouseId?: string | null;
     locationId?: string | null;
     sourceLineId?: string | null;
+    produceDate?: string | null;
     mode?: 'add' | 'replace';
   },
 ): ScannedEntry[] {
@@ -77,6 +79,7 @@ export function upsertManualEntry(
     return current;
   }
   const cleanLot = input.lotNo?.trim() || null;
+  const cleanProduceDate = input.produceDate?.trim() || null;
   const key = `manual::${input.materialId}::${cleanLot ?? ''}::${input.sourceLineId ?? ''}`;
   const existingIdx = current.findIndex((item) => item.key === key);
   if (existingIdx >= 0) {
@@ -84,9 +87,11 @@ export function upsertManualEntry(
     const prev = next[existingIdx];
     next[existingIdx] = {
       ...prev,
+      controlType: input.controlType ?? prev.controlType,
       qty: input.mode === 'replace' ? cleanQty : prev.qty + cleanQty,
       warehouseId: input.warehouseId ?? prev.warehouseId,
       locationId: input.locationId ?? prev.locationId,
+      produceDate: cleanProduceDate ?? prev.produceDate,
     };
     return next;
   }
@@ -107,6 +112,7 @@ export function upsertManualEntry(
       locationId: input.locationId ?? null,
       lineId: input.sourceLineId ?? null,
       sourceLineId: input.sourceLineId ?? null,
+      produceDate: cleanProduceDate,
     },
   ];
 }
@@ -260,6 +266,7 @@ export function buildSubmitPayloadFromEntries(
     toLocationId?: string | null;
     sourcePage?: string;
     sourceId?: string;
+    allowAutoGenerateUnit?: boolean;
   },
 ): { lines: PdaDocumentSubmitLineInput[]; barcodes: PdaDocBarcodeDto[] } {
   const groupMap = new Map<string, PdaDocumentSubmitLineInput>();
@@ -267,9 +274,19 @@ export function buildSubmitPayloadFromEntries(
 
   for (const item of entries) {
     const key = `${item.materialId}::${item.lotNo ?? ''}::${item.sourceLineId ?? ''}`;
+    const isManualUnit =
+      opts.allowAutoGenerateUnit === true &&
+      item.entryMode === 'manual' &&
+      item.controlType?.toLowerCase() === 'unit';
     const existing = groupMap.get(key);
     if (existing) {
       existing.qty += item.qty;
+      if (isManualUnit) {
+        existing.autoGenerateUnitBarcodes = true;
+      }
+      if (!existing.produceDate && item.produceDate) {
+        existing.produceDate = item.produceDate;
+      }
     } else {
       groupSortByKey.set(key, groupMap.size + 1);
       groupMap.set(key, {
@@ -283,6 +300,8 @@ export function buildSubmitPayloadFromEntries(
         sourcePage: opts.sourcePage,
         sourceId: opts.sourceId,
         sourceLineId: item.sourceLineId ?? undefined,
+        ...(isManualUnit ? { autoGenerateUnitBarcodes: true } : {}),
+        ...(item.produceDate ? { produceDate: item.produceDate } : {}),
       });
     }
   }

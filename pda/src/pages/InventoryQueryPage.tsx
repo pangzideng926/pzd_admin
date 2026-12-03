@@ -5,6 +5,12 @@ import { PdaShell } from '@/components/PdaShell';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
 import { formatDateTime } from '@/core/dateTime';
 import { pdaApi } from '@/core/pdaHttp';
+import {
+  formatBarcodeActionLabel,
+  formatDocTypeLabel,
+  formatFlowStatusLabel,
+  formatValidStatusLabel,
+} from '@/core/pdaLabels';
 import { usePdaScanner } from '@/core/pdaScanner';
 import type { BarcodeDetailDto, InvBalanceDto } from '@/core/pdaTypes';
 
@@ -220,7 +226,8 @@ export default function InventoryQueryPage() {
                 {barcodeDetail.barcode.code}
               </span>
               <span className="rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
-                {barcodeDetail.barcode.flowStatus} · {barcodeDetail.barcode.validStatus}
+                {formatFlowStatusLabel(barcodeDetail.barcode.flowStatus)} ·{' '}
+                {formatValidStatusLabel(barcodeDetail.barcode.validStatus)}
               </span>
             </div>
             <div className="mt-2 space-y-1 text-slate-700">
@@ -252,9 +259,9 @@ export default function InventoryQueryPage() {
                 {barcodeDetail.logs.map((log) => (
                   <div key={log.id} className="py-2">
                     <div className="flex items-center justify-between font-bold text-slate-900">
-                      <span>{log.action}</span>
+                      <span>{formatBarcodeActionLabel(log.action)}</span>
                       <span className="font-mono text-[11px] text-slate-500">
-                        {log.docNo || log.docPage || '-'}
+                        {log.docNo || formatDocTypeLabel(log.docPage)}
                       </span>
                     </div>
                     <div className="mt-0.5 text-[11px] text-slate-600">

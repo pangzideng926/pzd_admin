@@ -26,6 +26,7 @@ export interface PdaLabelPrintSheetProps {
   initialUomName?: string;
   initialLotNo?: string;
   initialQty?: number;
+  initialLabels?: PrintableLabelItem[];
   defaultGenerateKind?: 'unit' | 'lot';
   materials?: Array<{
     id: string;
@@ -146,9 +147,10 @@ export function PdaLabelPrintSheet(props: PdaLabelPrintSheetProps) {
   if (!props.open) {
     return null;
   }
+  const labelsKey = props.initialLabels?.map((l) => l.code).join(',') ?? '';
   return (
     <PdaLabelPrintSheetBody
-      key={`${props.initialTab ?? 'reprint'}:${props.initialCode ?? ''}:${props.initialMaterialId ?? ''}`}
+      key={`${props.initialTab ?? 'reprint'}:${props.initialCode ?? ''}:${props.initialMaterialId ?? ''}:${labelsKey}`}
       {...props}
     />
   );
@@ -165,6 +167,7 @@ function PdaLabelPrintSheetBody({
   initialUomName = '',
   initialLotNo = '',
   initialQty = 1,
+  initialLabels,
   defaultGenerateKind = 'lot',
   materials = [],
   onPrinted,
@@ -180,8 +183,12 @@ function PdaLabelPrintSheetBody({
   const [perPackQty, setPerPackQty] = useState(String(initialQty > 0 ? initialQty : 1));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [labels, setLabels] = useState<PrintableLabelItem[]>([]);
+  const [statusMessage, setStatusMessage] = useState<string | null>(
+    initialLabels && initialLabels.length > 0
+      ? `已加载 ${initialLabels.length} 张单品码标签，可直接调起打印`
+      : null,
+  );
+  const [labels, setLabels] = useState<PrintableLabelItem[]>(() => initialLabels ?? []);
 
   const selectedMaterial = useMemo(
     () => materials.find((m) => m.id === materialId) ?? null,
@@ -409,9 +416,9 @@ function PdaLabelPrintSheetBody({
             type="button"
             aria-label="关闭打标弹窗"
             onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+            className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
@@ -432,7 +439,7 @@ function PdaLabelPrintSheetBody({
                   setError(null);
                   setStatusMessage(null);
                 }}
-                className={`h-9 rounded-lg font-bold ${
+                className={`h-10 rounded-lg font-bold ${
                   tab === k ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700'
                 }`}
               >
@@ -506,20 +513,20 @@ function PdaLabelPrintSheetBody({
                 <button
                   type="button"
                   onClick={() => setGenKind('lot')}
-                  className={`h-9 rounded-lg font-bold ${
+                  className={`h-10 rounded-lg font-bold ${
                     genKind === 'lot' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700'
                   }`}
                 >
-                  批号码 (lot)
+                  批号码
                 </button>
                 <button
                   type="button"
                   onClick={() => setGenKind('unit')}
-                  className={`h-9 rounded-lg font-bold ${
+                  className={`h-10 rounded-lg font-bold ${
                     genKind === 'unit' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700'
                   }`}
                 >
-                  单品码 (unit)
+                  单品码
                 </button>
               </div>
 
@@ -647,9 +654,9 @@ function PdaLabelPrintSheetBody({
                 <button
                   type="button"
                   onClick={triggerSystemPrint}
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white"
+                  className="inline-flex min-h-10 items-center gap-1 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-bold text-white"
                 >
-                  <RefreshCw className="h-3 w-3" />
+                  <RefreshCw className="h-3.5 w-3.5" />
                   再次调起打印
                 </button>
               </div>

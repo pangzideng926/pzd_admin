@@ -3,6 +3,7 @@ import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { pdaApi } from '@/core/pdaHttp';
+import { formatContainerStatusLabel } from '@/core/pdaLabels';
 import { usePdaScanner } from '@/core/pdaScanner';
 import { usePdaSubmit } from '@/core/pdaSubmitGuard';
 import type { ContainerDetailDto } from '@/core/pdaTypes';
@@ -198,21 +199,22 @@ export default function ContainerWorkPage() {
         ) : null}
 
         {tab !== 'pack' ? (
-          <label className="flex items-center gap-2 font-semibold text-slate-700">
+          <label className="flex min-h-10 items-center gap-2 font-semibold text-slate-700">
             <input
               type="checkbox"
               checked={allFlag}
               onChange={(e) => setAllFlag(e.target.checked)}
-              className="h-4 w-4"
+              className="h-5 w-5"
             />
-            {tab === 'unpack' ? '整箱全部拆出 (unpackAll)' : '整箱全部转移 (transferAll)'}
+            {tab === 'unpack' ? '整箱全部拆出' : '整箱全部转移'}
           </label>
         ) : null}
 
         {containerDetail ? (
           <div className="rounded-lg bg-slate-50 p-2 text-[11px] text-slate-700">
             <div className="font-bold">
-              容器：{containerDetail.container.code}（{containerDetail.container.status}）
+              容器：{containerDetail.container.code}（
+              {formatContainerStatusLabel(containerDetail.container.status)}）
             </div>
             <div>
               直接内容物：{containerDetail.items.length} · 展开总条码：{containerDetail.expandedBarcodes.length}
@@ -227,7 +229,7 @@ export default function ContainerWorkPage() {
                 key={c}
                 type="button"
                 onClick={() => setTargetCodes((prev) => prev.filter((x) => x !== c))}
-                className="rounded-md bg-cyan-100 px-2 py-1 font-mono text-xs font-semibold text-cyan-900"
+                className="min-h-9 rounded-md bg-cyan-100 px-2.5 py-1.5 font-mono text-xs font-semibold text-cyan-900"
               >
                 {c} ×
               </button>

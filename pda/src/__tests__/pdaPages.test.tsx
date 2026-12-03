@@ -973,4 +973,201 @@ describe('PDA pages integration flows', () => {
     expect(await screen.findByTestId('pda-label-print-area')).toBeInTheDocument();
     expect(window.print).toHaveBeenCalled();
   });
+
+  it('PurchaseWorkPage manual unit qty N hints auto-generation, displays generated unit barcodes, supports one-click reprint, and avoids raw internal codes', async () => {
+    usePdaAuthStore.setState({
+      accessToken: 't',
+      user: {
+        id: '1',
+        tenantId: '1',
+        account: 'admin',
+        name: '管理员',
+        status: 1,
+        isSuperAdmin: true,
+        isTenantAdmin: true,
+      },
+      permissions: ['*'],
+      tenantCode: 'default',
+      meLoaded: true,
+    });
+
+    vi.spyOn(pdaApi, 'lookupWarehouses').mockResolvedValue([
+      { id: '1', code: 'WH01', name: '主仓', locationRequired: true },
+    ]);
+    vi.spyOn(pdaApi, 'lookupLocations').mockResolvedValue([
+      { id: '11', code: 'A-01', name: 'A区01', warehouseId: '1', isDefault: true },
+    ]);
+    vi.spyOn(pdaApi, 'getTodos').mockResolvedValue([
+      {
+        id: '288',
+        docNo: 'PO-20261203-0001',
+        docType: 'pur_order',
+        docStatus: 2,
+        progress: 0,
+        warehouseId: '1',
+        remainingQty: 5,
+      },
+    ]);
+    vi.spyOn(pdaApi, 'getDocument').mockResolvedValue({
+      id: '288',
+      docNo: 'PO-20261203-0001',
+      docType: 'pur_order',
+      docStatus: 2,
+      progress: 0,
+      warehouseId: '1',
+      lines: [
+        {
+          id: '2881',
+          headerId: '288',
+          sort: 1,
+          version: 1,
+          progress: 0,
+          materialId: '401',
+          materialCode: 'MAT-UNIT-401',
+          materialName: '单品伺服电机',
+          controlType: 'unit',
+          uomName: '台',
+          qty: 5,
+          executedQty: 0,
+          remainingQty: 5,
+        },
+      ],
+      barcodes: [],
+    });
+
+    const submitDocSpy = vi.spyOn(pdaApi, 'submitDocument').mockResolvedValue({
+      duplicated: false,
+      generatedBarcodes: [
+        {
+          id: '9001',
+          code: 'U-20261203-0001',
+          kind: 'unit',
+          materialId: '401',
+          materialCode: 'MAT-UNIT-401',
+          materialName: '单品伺服电机',
+          lotNo: 'LOT-U-1',
+          qty: 1,
+          uomName: '台',
+          flowStatus: 'in_stock',
+          validStatus: 'normal',
+          qualityStatus: 'qualified',
+          warehouseName: '主仓',
+          locationCode: 'A-01',
+          printCount: 0,
+          isHeld: false,
+        },
+        {
+          id: '9002',
+          code: 'U-20261203-0002',
+          kind: 'unit',
+          materialId: '401',
+          materialCode: 'MAT-UNIT-401',
+          materialName: '单品伺服电机',
+          lotNo: 'LOT-U-1',
+          qty: 1,
+          uomName: '台',
+          flowStatus: 'in_stock',
+          validStatus: 'normal',
+          qualityStatus: 'qualified',
+          warehouseName: '主仓',
+          locationCode: 'A-01',
+          printCount: 0,
+          isHeld: false,
+        },
+        {
+          id: '9003',
+          code: 'U-20261203-0003',
+          kind: 'unit',
+          materialId: '401',
+          materialCode: 'MAT-UNIT-401',
+          materialName: '单品伺服电机',
+          lotNo: 'LOT-U-1',
+          qty: 1,
+          uomName: '台',
+          flowStatus: 'in_stock',
+          validStatus: 'normal',
+          qualityStatus: 'qualified',
+          warehouseName: '主仓',
+          locationCode: 'A-01',
+          printCount: 0,
+          isHeld: false,
+        },
+      ],
+    });
+    const printReqSpy = vi.spyOn(pdaApi, 'submitPrintRequest').mockResolvedValue({});
+    window.print = vi.fn();
+
+    render(
+      <MemoryRouter initialEntries={['/work/purchase']}>
+        <PurchaseWorkPage />
+      </MemoryRouter>,
+    );
+
+    // Source doc type buttons should render Chinese labels instead of raw codes
+    expect(screen.queryByRole('button', { name: 'pur_receive' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '采购暂收单' })).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText('PO-20261203-0001')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('PO-20261203-0001'));
+    await waitFor(() => {
+      expect(screen.getByText(/当前单据：PO-20261203-0001/)).toBeInTheDocument();
+    });
+
+    // Open manual qty editor on unit line
+    const manualBtn = screen.getByRole('button', { name: '无码手填数量' });
+    expect(manualBtn.className).toContain('min-h-10');
+    fireEvent.click(manualBtn);
+
+    const qtyInput = await screen.findByLabelText('无码手填数量');
+    // Decimal qty rejected in UI
+    fireEvent.change(qtyInput, { target: { value: '1.5' } });
+    fireEvent.click(screen.getByRole('button', { name: /加入/ }));
+    expect(screen.getByTestId('pda-scan-feedback')).toHaveTextContent('正整数');
+
+    // Valid integer N=3 -> clear hint
+    fireEvent.change(qtyInput, { target: { value: '3' } });
+    expect(screen.getByTestId('pda-manual-qty-panel')).toHaveTextContent(
+      '将自动生成 3 个单品码并入库',
+    );
+    fireEvent.change(screen.getByLabelText('无码手填批次'), { target: { value: 'LOT-U-1' } });
+    fireEvent.click(screen.getByRole('button', { name: /加入/ }));
+
+    fireEvent.click(screen.getByRole('button', { name: '一次性提交作业' }));
+    await waitFor(() => {
+      expect(submitDocSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(submitDocSpy.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        lines: [
+          expect.objectContaining({
+            materialId: '401',
+            qty: 3,
+            lotNo: 'LOT-U-1',
+            autoGenerateUnitBarcodes: true,
+          }),
+        ],
+        barcodes: [],
+      }),
+    );
+
+    // Displays generated unit barcodes & supports one-click batch print
+    const genCard = await screen.findByTestId('pda-generated-unit-barcodes');
+    expect(genCard).toHaveTextContent('U-20261203-0001');
+    expect(genCard).toHaveTextContent('U-20261203-0002');
+    expect(genCard).toHaveTextContent('U-20261203-0003');
+
+    fireEvent.click(screen.getByRole('button', { name: '一键全部补打标签' }));
+    await waitFor(() => {
+      expect(printReqSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          templateCode: 'bc_unit_label',
+          terminal: 'Pda',
+          bizIds: ['U-20261203-0001', 'U-20261203-0002', 'U-20261203-0003'],
+        }),
+      );
+    });
+    expect(await screen.findByTestId('pda-label-print-area')).toBeInTheDocument();
+  });
 });

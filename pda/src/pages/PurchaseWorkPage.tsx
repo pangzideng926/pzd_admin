@@ -1,5 +1,6 @@
 import { Edit3, Printer, QrCode } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { PdaGeneratedUnitBarcodesCard } from '@/components/PdaGeneratedUnitBarcodesCard';
 import { PdaLabelPrintSheet, type PrintableLabelItem } from '@/components/PdaLabelPrintSheet';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaScannedItemsList } from '@/components/PdaScannedItemsList';
@@ -7,6 +8,7 @@ import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
 import { pdaApi } from '@/core/pdaHttp';
+import { formatControlTypeLabel, formatDocTypeLabel } from '@/core/pdaLabels';
 import {
   buildSubmitPayloadFromEntries,
   getScannedContainers,
@@ -16,9 +18,16 @@ import {
 } from '@/core/pdaScanHelpers';
 import { usePdaScanner } from '@/core/pdaScanner';
 import { usePdaSubmit } from '@/core/pdaSubmitGuard';
-import type { PdaDocLineDto, PdaDocumentDetailDto, PdaTodoDocDto } from '@/core/pdaTypes';
+import type {
+  BcBarcodeDto,
+  PdaDocLineDto,
+  PdaDocumentDetailDto,
+  PdaTodoDocDto,
+} from '@/core/pdaTypes';
 
 type PurchaseMode = 'pur_receive' | 'pur_receipt' | 'pur_temp_receipt' | 'pur_iqc';
+
+const MAX_MANUAL_UNIT_QTY = 500;
 
 const MODE_OPTIONS: Array<{
   mode: PurchaseMode;
@@ -30,19 +39,6 @@ const MODE_OPTIONS: Array<{
   { mode: 'pur_temp_receipt', label: '暂收入库', todoDocTypes: ['pur_receive'] },
   { mode: 'pur_iqc', label: '来料检验', todoDocTypes: ['pur_iqc'] },
 ];
-
-function formatControlLabel(controlType?: string | null): string {
-  switch (controlType?.toLowerCase()) {
-    case 'unit':
-      return '单品码';
-    case 'lot':
-      return '批号码';
-    case 'item':
-      return '品号无码';
-    default:
-      return '普通';
-  }
-}
 
 export default function PurchaseWorkPage() {
   const [mode, setMode] = useState<PurchaseMode>('pur_receipt');
@@ -57,6 +53,14 @@ export default function PurchaseWorkPage() {
   const [manualLine, setManualLine] = useState<PdaDocLineDto | null>(null);
   const [manualQty, setManualQty] = useState<string>('');
   const [manualLotNo, setManualLotNo] = useState<string>('');
+  const [manualProduceDate, setManualProduceDate] = useState<string>('');
+
+  // 单品手填自动生成的单品码清单（入库完成后供展示与一键补打）
+  const [generatedUnitResult, setGeneratedUnitResult] = useState<{
+    docNo?: string | null;
+    barcodes: BcBarcodeDto[];
+  } | null>(null);
+  const [batchPrinting, setBatchPrinting] = useState(false);
 
   // 收货口现场补打/打标弹窗
   const [printSheetOpen, setPrintSheetOpen] = useState(false);
@@ -71,6 +75,7 @@ export default function PurchaseWorkPage() {
     lotNo?: string;
     qty?: number;
     genKind?: 'unit' | 'lot';
+    initialLabels?: PrintableLabelItem[];
   }>({ tab: 'reprint' });
 
   // IQC fields
@@ -132,6 +137,7 @@ export default function PurchaseWorkPage() {
     setSelectedDoc(null);
     setScannedEntries([]);
     setManualLine(null);
+    setGeneratedUnitResult(null);
   };
 
   const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
@@ -310,15 +316,29 @@ export default function PurchaseWorkPage() {
   const openManualQtyEditor = (line: PdaDocLineDto) => {
     const remaining = line.remainingQty ?? Math.max(0, line.qty - line.executedQty);
     setManualLine(line);
-    setManualQty(String(remaining > 0 ? remaining : 1));
+    const defaultQty = remaining > 0 ? remaining : 1;
+    setManualQty(
+      line.controlType?.toLowerCase() === 'unit'
+        ? String(Math.max(1, Math.floor(defaultQty)))
+        : String(defaultQty),
+    );
     setManualLotNo(line.lotNo ?? '');
+    setManualProduceDate('');
   };
 
   const confirmManualLineAdd = () => {
     if (!manualLine) return;
+    const isUnitCtrl = manualLine.controlType?.toLowerCase() === 'unit';
     const qtyNum = Number(manualQty);
     if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
       scanner.setErrorFeedback('手工收货数量必须大于 0', { showOverlay: false });
+      return;
+    }
+    if (isUnitCtrl && (!Number.isInteger(qtyNum) || qtyNum > MAX_MANUAL_UNIT_QTY)) {
+      scanner.setErrorFeedback(
+        `单品管理物料手填数量必须为 1 至 ${MAX_MANUAL_UNIT_QTY} 的正整数`,
+        { showOverlay: false },
+      );
       return;
     }
     const next = upsertManualEntry(scannedEntries, {
@@ -331,11 +351,14 @@ export default function PurchaseWorkPage() {
       warehouseId,
       locationId,
       sourceLineId: manualLine.id,
+      produceDate: manualProduceDate.trim() || null,
       mode: 'add',
     });
     setScannedEntries(next);
     scanner.setSuccessFeedback(
-      `已加入无码收货：${manualLine.materialCode || manualLine.materialName} ×${qtyNum}`,
+      isUnitCtrl
+        ? `已加入单品手填明细：${manualLine.materialCode || manualLine.materialName} ×${qtyNum}（提交时将自动生成 ${qtyNum} 个单品码并入库）`
+        : `已加入无码收货：${manualLine.materialCode || manualLine.materialName} ×${qtyNum}`,
     );
     setManualLine(null);
     scanner.focusInput();
@@ -414,8 +437,10 @@ export default function PurchaseWorkPage() {
       locationId,
       sourcePage: activeDoc.docType || sourceDocType,
       sourceId: activeDoc.id,
+      allowAutoGenerateUnit: true,
     });
 
+    setGeneratedUnitResult(null);
     void submitState.submit(async (key) => {
       const res = await pdaApi.submitDocument(
         mode,
@@ -429,11 +454,88 @@ export default function PurchaseWorkPage() {
         },
         key,
       );
+      const generated = res.generatedBarcodes ?? [];
+      if (generated.length > 0) {
+        setGeneratedUnitResult({
+          docNo: res.data?.docNo ?? activeDoc.docNo,
+          barcodes: generated,
+        });
+      }
       setScannedEntries([]);
       await refreshActiveSelection(activeDoc, sourceDocType);
       return res;
     }, `${MODE_OPTIONS.find((m) => m.mode === mode)?.label} (${activeDoc.docNo})`);
   };
+
+  const handleReprintAllGenerated = async () => {
+    if (!generatedUnitResult || generatedUnitResult.barcodes.length === 0) return;
+    const list = generatedUnitResult.barcodes;
+    setBatchPrinting(true);
+    try {
+      await pdaApi.submitPrintRequest({
+        requestId: `pda-unit-reprint-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        templateCode: 'bc_unit_label',
+        bizType: 'bc_barcode',
+        bizIds: list.map((b) => b.code),
+        copies: 1,
+        terminal: 'Pda',
+        isReprint: true,
+        records: list.map((b) => ({
+          code: b.code,
+          materialCode: b.materialCode ?? '',
+          materialName: b.materialName ?? '',
+          materialSpec: b.materialSpec ?? '',
+          lotNo: b.lotNo ?? '',
+          qty: b.qty,
+          uomName: b.uomName ?? '',
+        })),
+      });
+      const printable: PrintableLabelItem[] = list.map((b) => ({
+        code: b.code,
+        kind: 'unit',
+        materialCode: b.materialCode,
+        materialName: b.materialName,
+        materialSpec: b.materialSpec,
+        lotNo: b.lotNo,
+        qty: b.qty,
+        uomName: b.uomName,
+      }));
+      setPrintSheetConfig({
+        tab: 'reprint',
+        code: list[0].code,
+        materialId: list[0].materialId ?? '',
+        materialCode: list[0].materialCode ?? '',
+        materialName: list[0].materialName ?? '',
+        materialSpec: list[0].materialSpec ?? '',
+        uomName: list[0].uomName ?? '',
+        lotNo: list[0].lotNo ?? '',
+        qty: 1,
+        initialLabels: printable,
+      });
+      setPrintSheetOpen(true);
+      if (typeof window !== 'undefined' && typeof window.print === 'function') {
+        try {
+          window.print();
+        } catch {
+          // Ignore print errors in headless environments
+        }
+      }
+    } catch (err) {
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '批量补打请求失败');
+    } finally {
+      setBatchPrinting(false);
+    }
+  };
+
+  const manualUnitQtyTotal = scannedEntries
+    .filter((e) => e.entryMode === 'manual' && e.controlType?.toLowerCase() === 'unit')
+    .reduce((sum, e) => sum + e.qty, 0);
+  const manualPanelQtyNum = Number(manualQty);
+  const manualPanelIsUnit = manualLine?.controlType?.toLowerCase() === 'unit';
+  const manualPanelUnitValid =
+    Number.isInteger(manualPanelQtyNum) &&
+    manualPanelQtyNum >= 1 &&
+    manualPanelQtyNum <= MAX_MANUAL_UNIT_QTY;
 
   const activeModeMeta = MODE_OPTIONS.find((m) => m.mode === mode)!;
 
@@ -475,7 +577,7 @@ export default function PurchaseWorkPage() {
       />
 
       {activeModeMeta.todoDocTypes.length > 1 ? (
-        <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-2.5">
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2.5">
           <span className="text-xs font-semibold text-slate-600">来源单据：</span>
           {activeModeMeta.todoDocTypes.map((dt) => (
             <button
@@ -487,13 +589,13 @@ export default function PurchaseWorkPage() {
                 setManualLine(null);
                 void loadTodos(dt);
               }}
-              className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+              className={`min-h-10 rounded-lg px-3 py-2 text-xs font-bold ${
                 sourceDocType === dt
                   ? 'bg-slate-900 text-white'
                   : 'bg-slate-100 text-slate-700'
               }`}
             >
-              {dt}
+              {formatDocTypeLabel(dt)}
             </button>
           ))}
         </div>
@@ -507,7 +609,7 @@ export default function PurchaseWorkPage() {
           <button
             type="button"
             onClick={() => void loadTodos(sourceDocType)}
-            className="text-xs font-semibold text-blue-700"
+            className="inline-flex min-h-10 items-center rounded-lg px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"
           >
             刷新
           </button>
@@ -557,7 +659,7 @@ export default function PurchaseWorkPage() {
                 <button
                   type="button"
                   onClick={() => openDockPrintForLine()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:bg-blue-100"
+                  className="inline-flex min-h-10 items-center gap-1 rounded-lg bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100"
                 >
                   <Printer className="h-3.5 w-3.5" />
                   收货口打标/补打
@@ -579,7 +681,7 @@ export default function PurchaseWorkPage() {
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                         <span className="rounded bg-white px-1.5 py-0.5 font-semibold text-slate-700">
-                          {formatControlLabel(line.controlType)}
+                          {formatControlTypeLabel(line.controlType)}
                         </span>
                         {line.lotNo ? <span>批号 {line.lotNo}</span> : null}
                       </div>
@@ -590,21 +692,21 @@ export default function PurchaseWorkPage() {
                   </div>
 
                   {mode !== 'pur_iqc' ? (
-                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    <div className="flex flex-wrap gap-2 pt-0.5">
                       <button
                         type="button"
                         onClick={() => openManualQtyEditor(line)}
-                        className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-900"
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900"
                       >
-                        <Edit3 className="h-3 w-3" />
+                        <Edit3 className="h-3.5 w-3.5" />
                         无码手填数量
                       </button>
                       <button
                         type="button"
                         onClick={() => openDockPrintForLine(line)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
                       >
-                        <QrCode className="h-3 w-3" />
+                        <QrCode className="h-3.5 w-3.5" />
                         现场打标/补打
                       </button>
                     </div>
@@ -616,32 +718,45 @@ export default function PurchaseWorkPage() {
             {manualLine ? (
               <div
                 data-testid="pda-manual-qty-panel"
-                className="mt-2.5 space-y-2 rounded-xl border border-amber-300 bg-amber-50/70 p-2.5"
+                className="mt-2.5 space-y-2 rounded-xl border border-amber-300 bg-amber-50/70 p-3"
               >
-                <div className="flex items-center justify-between font-bold text-amber-950">
+                <div className="flex items-center justify-between gap-2 font-bold text-amber-950">
                   <span>
-                    无码手工收货：{manualLine.materialCode || manualLine.materialId} ·{' '}
+                    {manualPanelIsUnit ? '单品手填生码收货：' : '无码手工收货：'}
+                    {manualLine.materialCode || manualLine.materialId} ·{' '}
                     {manualLine.materialName}
                   </span>
                   <button
                     type="button"
                     onClick={() => setManualLine(null)}
-                    className="text-slate-500"
+                    className="inline-flex min-h-9 items-center rounded-md px-2.5 text-xs font-semibold text-slate-600 hover:bg-amber-100"
                   >
                     取消
                   </button>
                 </div>
+
+                {manualPanelIsUnit ? (
+                  <div className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-2 text-xs font-semibold text-blue-900">
+                    {manualPanelUnitValid
+                      ? `单品管理物料：提交后将自动生成 ${manualPanelQtyNum} 个单品码并入库（一物一码，支持现场一键补打）`
+                      : `单品管理物料：请输入正整数数量（1~${MAX_MANUAL_UNIT_QTY}），提交后将自动生成对应数量单品码并入库`}
+                  </div>
+                ) : null}
+
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                      本次实收数量
+                      本次实收数量{manualPanelIsUnit ? '（正整数）' : ''}
                     </label>
                     <input
                       type="number"
+                      min={manualPanelIsUnit ? 1 : 0.0001}
+                      step={manualPanelIsUnit ? 1 : 'any'}
+                      inputMode={manualPanelIsUnit ? 'numeric' : 'decimal'}
                       aria-label="无码手填数量"
                       value={manualQty}
                       onChange={(e) => setManualQty(e.target.value)}
-                      className="h-9 w-full rounded-lg border border-amber-300 bg-white px-2 font-mono text-sm"
+                      className="h-10 w-full rounded-lg border border-amber-300 bg-white px-2.5 font-mono text-sm"
                     />
                   </div>
                   <div>
@@ -653,17 +768,33 @@ export default function PurchaseWorkPage() {
                       aria-label="无码手填批次"
                       value={manualLotNo}
                       onChange={(e) => setManualLotNo(e.target.value)}
-                      placeholder="品号料可留空"
-                      className="h-9 w-full rounded-lg border border-amber-300 bg-white px-2 text-xs"
+                      placeholder="无批次可留空"
+                      className="h-10 w-full rounded-lg border border-amber-300 bg-white px-2.5 text-xs"
                     />
                   </div>
                 </div>
+                {manualPanelIsUnit ? (
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      生产日期（可选，用于自动计算有效期）
+                    </label>
+                    <input
+                      type="date"
+                      aria-label="无码手填生产日期"
+                      value={manualProduceDate}
+                      onChange={(e) => setManualProduceDate(e.target.value)}
+                      className="h-10 w-full rounded-lg border border-amber-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                ) : null}
                 <button
                   type="button"
                   onClick={confirmManualLineAdd}
-                  className="h-9 w-full rounded-lg bg-amber-600 font-bold text-white"
+                  className="h-11 w-full rounded-lg bg-amber-600 font-bold text-white active:bg-amber-700"
                 >
-                  加入无码收货明细
+                  {manualPanelIsUnit && manualPanelUnitValid
+                    ? `确认加入（将自动生成 ${manualPanelQtyNum} 个单品码）`
+                    : '加入无码收货明细'}
                 </button>
               </div>
             ) : null}
@@ -756,6 +887,40 @@ export default function PurchaseWorkPage() {
         </>
       ) : null}
 
+      {manualUnitQtyTotal > 0 ? (
+        <div
+          role="status"
+          className="rounded-xl border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900"
+        >
+          提示：本次单品物料手填数量合计 {manualUnitQtyTotal}，提交后将自动生成{' '}
+          {manualUnitQtyTotal} 个单品码并入库。
+        </div>
+      ) : null}
+
+      {generatedUnitResult && generatedUnitResult.barcodes.length > 0 ? (
+        <PdaGeneratedUnitBarcodesCard
+          docNo={generatedUnitResult.docNo}
+          barcodes={generatedUnitResult.barcodes}
+          printing={batchPrinting}
+          onReprintAll={() => void handleReprintAllGenerated()}
+          onReprintSingle={(bc) => {
+            setPrintSheetConfig({
+              tab: 'reprint',
+              code: bc.code,
+              materialId: bc.materialId ?? '',
+              materialCode: bc.materialCode ?? '',
+              materialName: bc.materialName ?? '',
+              materialSpec: bc.materialSpec ?? '',
+              uomName: bc.uomName ?? '',
+              lotNo: bc.lotNo ?? '',
+              qty: bc.qty,
+            });
+            setPrintSheetOpen(true);
+          }}
+          onDismiss={() => setGeneratedUnitResult(null)}
+        />
+      ) : null}
+
       <PdaSubmitFooter
         label={mode === 'pur_iqc' ? '提交来料检验结果' : '一次性提交作业'}
         status={submitState.status}
@@ -785,6 +950,7 @@ export default function PurchaseWorkPage() {
         initialUomName={printSheetConfig.uomName}
         initialLotNo={printSheetConfig.lotNo}
         initialQty={printSheetConfig.qty}
+        initialLabels={printSheetConfig.initialLabels}
         defaultGenerateKind={printSheetConfig.genKind}
         onPrinted={(items: PrintableLabelItem[]) => {
           scanner.setSuccessFeedback(`已提交打印任务（${items.length} 张标签）`);

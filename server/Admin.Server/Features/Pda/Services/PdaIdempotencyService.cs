@@ -3,6 +3,7 @@ using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
+using Admin.Server.Features.Barcode.Dtos;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.Pda.Dtos;
 using Microsoft.AspNetCore.Http;
@@ -52,12 +53,32 @@ public sealed class PdaIdempotencyService(
         return trimmed;
     }
 
-    public async Task<PdaCommandResponseDto<T>> ExecuteIdempotentAsync<T>(
+    public Task<PdaCommandResponseDto<T>> ExecuteIdempotentAsync<T>(
         string pageCode,
         string commandName,
         string idempotencyKey,
         string? bizDedupKey,
         Func<Task<T>> action,
+        HttpResponse? response = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        return ExecuteIdempotentAsync(
+            pageCode,
+            commandName,
+            idempotencyKey,
+            bizDedupKey,
+            async () => (await action(), (IReadOnlyList<BcBarcodeDto>?)null),
+            response,
+            ct);
+    }
+
+    public async Task<PdaCommandResponseDto<T>> ExecuteIdempotentAsync<T>(
+        string pageCode,
+        string commandName,
+        string idempotencyKey,
+        string? bizDedupKey,
+        Func<Task<(T Data, IReadOnlyList<BcBarcodeDto>? GeneratedBarcodes)>> action,
         HttpResponse? response = null,
         CancellationToken ct = default)
     {
@@ -84,7 +105,7 @@ public sealed class PdaIdempotencyService(
                 return lockedReplay;
             }
 
-            var data = await action();
+            var (data, generatedBarcodes) = await action();
             var now = _timeProvider.GetUtcNow().UtcDateTime;
 
             var snapshot = new PdaCommandResponseDto<T>
@@ -93,7 +114,8 @@ public sealed class PdaIdempotencyService(
                 IdempotencyKey = key,
                 CommandType = cmdType,
                 ExecutedAt = now,
-                Data = data
+                Data = data,
+                GeneratedBarcodes = generatedBarcodes ?? []
             };
 
             if (db.DbMaintenance.IsAnyTable("lc_command_request", false))
@@ -235,7 +257,8 @@ public sealed class PdaIdempotencyService(
                 IdempotencyKey = existing.IdempotencyKey,
                 CommandType = existing.CommandType,
                 ExecutedAt = existing.CreatedAt,
-                Data = stored.Data
+                Data = stored.Data,
+                GeneratedBarcodes = stored.GeneratedBarcodes ?? []
             };
         }
         catch (JsonException)

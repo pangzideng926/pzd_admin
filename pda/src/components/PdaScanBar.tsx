@@ -55,10 +55,10 @@ export function PdaScanBar({
             aria-label="切换扫码枪防弹软键盘模式"
             title={hardwareKeyMode ? '当前已抑制软键盘（仅扫码枪输入）' : '点击抑制手机软键盘弹出'}
             onClick={() => setHardwareKeyMode((prev) => !prev)}
-            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+            className={`inline-flex min-h-9 items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold ${
               hardwareKeyMode
                 ? 'bg-blue-100 text-blue-800'
-                : 'bg-slate-100 text-slate-500'
+                : 'bg-slate-100 text-slate-600'
             }`}
           >
             <Keyboard className="h-3 w-3" />

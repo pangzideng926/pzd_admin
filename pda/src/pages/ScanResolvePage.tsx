@@ -4,6 +4,18 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { pdaApi } from '@/core/pdaHttp';
+import {
+  formatContainerStatusLabel,
+  formatControlTypeLabel,
+  formatDocProgressLabel,
+  formatDocStatusLabel,
+  formatDocTypeLabel,
+  formatFlowStatusLabel,
+  formatInspectModeLabel,
+  formatQualityStatusLabel,
+  formatValidStatusLabel,
+  formatWarehouseTypeLabel,
+} from '@/core/pdaLabels';
 import { usePdaScanner } from '@/core/pdaScanner';
 import type { PdaScanCheckResultDto } from '@/core/pdaTypes';
 
@@ -130,8 +142,14 @@ export default function ScanResolvePage() {
                 </div>
                 <div>物料：{result.barcode.materialCode} · {result.barcode.materialName}</div>
                 <div>数量：<strong className="tabular-nums">{result.barcode.qty}</strong> {result.barcode.uomName || ''}</div>
-                <div>批次：{result.barcode.lotNo || '无'} · 质量：{result.barcode.qualityStatus}</div>
-                <div>状态：{result.barcode.flowStatus} / {result.barcode.validStatus}</div>
+                <div>
+                  批次：{result.barcode.lotNo || '无'} · 质量：
+                  {formatQualityStatusLabel(result.barcode.qualityStatus)}
+                </div>
+                <div>
+                  状态：{formatFlowStatusLabel(result.barcode.flowStatus)} /{' '}
+                  {formatValidStatusLabel(result.barcode.validStatus)}
+                </div>
                 <div>
                   位置：{result.barcode.warehouseName || '-'} / {result.barcode.locationCode || '-'}
                   {result.barcode.containerCode ? `（容器 ${result.barcode.containerCode}）` : ''}
@@ -142,7 +160,7 @@ export default function ScanResolvePage() {
                     onClick={() =>
                       navigate(`/query/inventory?barcode=${encodeURIComponent(result.barcode!.code)}`)
                     }
-                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white"
+                    className="min-h-10 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white"
                   >
                     查看条码履历
                   </button>
@@ -157,7 +175,8 @@ export default function ScanResolvePage() {
                   <span>容器信息（{result.container.containerTypeName || result.container.kind}）</span>
                 </div>
                 <div>
-                  状态：{result.container.status} · 容量：{result.container.totalQty}/{result.container.capacity}
+                  状态：{formatContainerStatusLabel(result.container.status)} · 容量：
+                  {result.container.totalQty}/{result.container.capacity}
                 </div>
                 <div>
                   位置：{result.container.warehouseName || '-'} / {result.container.locationCode || '-'}
@@ -196,8 +215,14 @@ export default function ScanResolvePage() {
                   <span>物料档案</span>
                 </div>
                 <div>编码：{result.material.code} · 名称：{result.material.name}</div>
-                <div>规格：{result.material.spec || '-'} · 管控：{result.material.controlType}</div>
-                <div>质检：{result.material.inspectMode} · 单位：{result.material.stockUomName || '-'}</div>
+                <div>
+                  规格：{result.material.spec || '-'} · 管控：
+                  {formatControlTypeLabel(result.material.controlType)}
+                </div>
+                <div>
+                  质检：{formatInspectModeLabel(result.material.inspectMode)} · 单位：
+                  {result.material.stockUomName || '-'}
+                </div>
               </div>
             ) : null}
 
@@ -211,7 +236,7 @@ export default function ScanResolvePage() {
                   仓库：{result.warehouse.code} · {result.warehouse.name}
                 </div>
                 <div>
-                  类型：{result.warehouse.type} · 库位管控：
+                  类型：{formatWarehouseTypeLabel(result.warehouse.type)} · 库位管控：
                   {result.warehouse.locationRequired ? '启用' : '不强制'}
                 </div>
                 {result.warehouse.defaultLocationCode ? (
@@ -242,8 +267,14 @@ export default function ScanResolvePage() {
                   <span>业务单据</span>
                 </div>
                 <div>单号：{result.document.docNo}</div>
-                <div>类型：{result.document.pageName} ({result.document.pageCode})</div>
-                <div>状态码：{result.document.docStatus ?? '-'} · 进度：{result.document.progress ?? '-'}</div>
+                <div>
+                  类型：
+                  {result.document.pageName || formatDocTypeLabel(result.document.pageCode)}
+                </div>
+                <div>
+                  状态：{formatDocStatusLabel(result.document.docStatus)} · 进度：
+                  {formatDocProgressLabel(result.document.progress)}
+                </div>
               </div>
             ) : null}
           </div>

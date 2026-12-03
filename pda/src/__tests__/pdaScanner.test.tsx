@@ -293,4 +293,32 @@ describe('pdaScanner & scan validation helpers', () => {
     expect(payload.lines[0].qty).toBe(12);
     expect(payload.barcodes).toHaveLength(0);
   });
+
+  it('sets autoGenerateUnitBarcodes only for manual unit entries when allowAutoGenerateUnit is enabled', () => {
+    const entries = upsertManualEntry([], {
+      materialId: '401',
+      materialCode: 'MAT-UNIT-401',
+      materialName: '单品电机',
+      controlType: 'unit',
+      qty: 3,
+      sourceLineId: '991',
+      produceDate: '2026-12-01',
+    });
+
+    const inboundPayload = buildSubmitPayloadFromEntries(entries, {
+      warehouseId: '1',
+      locationId: '2',
+      allowAutoGenerateUnit: true,
+    });
+    expect(inboundPayload.lines).toHaveLength(1);
+    expect(inboundPayload.lines[0].autoGenerateUnitBarcodes).toBe(true);
+    expect(inboundPayload.lines[0].produceDate).toBe('2026-12-01');
+    expect(inboundPayload.barcodes).toHaveLength(0);
+
+    const outboundPayload = buildSubmitPayloadFromEntries(entries, {
+      warehouseId: '1',
+      locationId: '2',
+    });
+    expect(outboundPayload.lines[0].autoGenerateUnitBarcodes).toBeUndefined();
+  });
 });
