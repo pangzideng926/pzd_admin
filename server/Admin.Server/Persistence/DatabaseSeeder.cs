@@ -7,8 +7,10 @@ using Admin.Server.Features.LowCode.Ddl;
 using Admin.Server.Features.LowCode.Transitions;
 using Admin.Server.Features.MasterData;
 using Admin.Server.Features.Mes;
+using Admin.Server.Features.Mes.WorkOrders;
 using Admin.Server.Features.Print;
 using Admin.Server.Features.Quality;
+using Admin.Server.Features.Quality.Engine;
 using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
 using Admin.Server.Features.System.Menus.Entities;
@@ -19,9 +21,11 @@ using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
 using Admin.Server.Features.Warehouse.Opening;
 using Admin.Server.Features.Warehouse.OtherScrap;
+using Admin.Server.Features.Warehouse.Picking;
 using Admin.Server.Features.Warehouse.Purchase;
 using Admin.Server.Features.Warehouse.Sales;
 using Admin.Server.Features.Warehouse.Stocktake;
+using Admin.Server.Features.Warehouse.Stocktake.CycleCount;
 using Admin.Server.Features.Warehouse.Transfer;
 using SqlSugar;
 
@@ -83,12 +87,16 @@ public static class DatabaseSeeder
             await InventorySeeder.SeedAsync(db, cancellationToken);
             await PurchaseSeeder.SeedAsync(db, cancellationToken);
             await SalesSeeder.SeedAsync(db, cancellationToken);
+            await PickingSeeder.SeedAsync(db, cancellationToken);
             await OtherScrapSeeder.SeedAsync(db, cancellationToken);
             await TransferSeeder.SeedAsync(db, cancellationToken);
             await StocktakeSeeder.SeedAsync(db, cancellationToken);
+            await CycleCountSeeder.SeedAsync(db, cancellationToken);
             await OpeningSeeder.SeedAsync(db, cancellationToken);
             await QualitySeeder.SeedAsync(db, cancellationToken);
+            await QmsEngineSeeder.SeedAsync(db, cancellationToken);
             await MesSeeder.SeedAsync(db, cancellationToken);
+            await MesWorkOrderSeeder.SeedAsync(db, cancellationToken);
             await PageLookupEnhancementMigrator.MigrateAsync(db, cancellationToken);
         }
     }

@@ -32,7 +32,17 @@ export const ROUTE_COMPONENTS: Record<string, LazyPageComponent> = {
   'inventory/fifo-violations': lazy(() => import('@/features/inventory/fifo-violations')),
   'inventory/checks': lazy(() => import('@/features/inventory/checks')),
   'inventory/trace': lazy(() => import('@/features/inventory/trace')),
+  'inventory/reports': lazy(() => import('@/features/inventory/reports')),
+  'warehouse/picking/pick-lists': lazy(() => import('@/features/warehouse/picking/PickListsPage')),
+  'warehouse/picking/waves': lazy(() => import('@/features/warehouse/picking/WavesPage')),
+  'warehouse/cycle-count': lazy(() => import('@/features/warehouse/cycle-count')),
+  'mes/work-centers': lazy(() => import('@/features/mes/WorkCentersPage')),
+  'mes/shifts': lazy(() => import('@/features/mes/WorkCentersPage')),
+  'mes/work-orders': lazy(() => import('@/features/mes/WorkOrdersPage')),
+  'mes/bom-explode': lazy(() => import('@/features/mes/BomExplodePage')),
   'quality/nonconforming': lazy(() => import('@/features/quality/nonconforming')),
+  'quality/plans/InspectPlansPage': lazy(() => import('@/features/quality/plans/InspectPlansPage')),
+  'quality/plans/GateLogsPage': lazy(() => import('@/features/quality/plans/GateLogsPage')),
 };
 
 export interface KnownStaticRoute {
@@ -69,7 +79,16 @@ export const KNOWN_STATIC_ROUTES: ReadonlyArray<KnownStaticRoute> = [
   { path: '/inventory/fifo-violations', componentKey: 'inventory/fifo-violations', permissionCode: 'inv:fifo:select' },
   { path: '/inventory/checks', componentKey: 'inventory/checks', permissionCode: 'inv:check:select' },
   { path: '/inventory/trace', componentKey: 'inventory/trace', permissionCode: 'inv:trace:select' },
+  { path: '/inventory/reports', componentKey: 'inventory/reports', permissionCode: 'inv:report:select' },
+  { path: '/wms/pick-lists', componentKey: 'warehouse/picking/pick-lists', permissionCode: 'wms:pick:select' },
+  { path: '/wms/waves', componentKey: 'warehouse/picking/waves', permissionCode: 'wms:wave:select' },
+  { path: '/wms/cycle-count', componentKey: 'warehouse/cycle-count', permissionCode: 'wms:cycle_count:select' },
+  { path: '/mes/work-centers', componentKey: 'mes/work-centers', permissionCode: 'mes:work_center:select' },
+  { path: '/mes/shifts', componentKey: 'mes/shifts', permissionCode: 'mes:shift:select' },
+  { path: '/mes/work-orders', componentKey: 'mes/work-orders', permissionCode: 'mes:work_order:select' },
   { path: '/quality/nonconforming', componentKey: 'quality/nonconforming', permissionCode: 'qm:review:select' },
+  { path: '/qms/inspect-plans', componentKey: 'quality/plans/InspectPlansPage', permissionCode: 'qm:plan:select' },
+  { path: '/qms/gate-logs', componentKey: 'quality/plans/GateLogsPage', permissionCode: 'qm:gate:select' },
 ];
 
 export interface DynamicRouteItem {
