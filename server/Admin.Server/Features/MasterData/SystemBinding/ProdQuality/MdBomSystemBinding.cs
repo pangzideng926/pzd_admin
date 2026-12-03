@@ -21,6 +21,8 @@ public sealed class MdBomSystemPageSource : ISystemPageSource
         new("parent_material_id", "父件物料", "string", Length: 32, Control: "lookup", Editable: true, Required: true, Unique: false, Filterable: true, Sortable: true),
         new("bom_version", "BOM版本", "string", Length: 32, Control: "input", Editable: true, Required: true, Unique: false, Filterable: true, Sortable: true),
         new("effective_date", "生效日期", "date", Control: "date", Editable: true, Required: true, Unique: false, Filterable: true, Sortable: true),
+        new("effective_to", "失效日期", "date", Control: "date", Editable: true, Required: false, Unique: false, Filterable: true, Sortable: true),
+        new("is_default", "默认版本", "bool", Control: "switch", Editable: true, Required: false, Unique: false, Filterable: true, Sortable: true),
         new("status", "状态", "int", Control: "select", Editable: true, Required: false, Unique: false, Filterable: true, Sortable: true),
         new("remark", "备注", "string", Length: 500, Control: "textarea", Editable: true, Required: false, Unique: false, Filterable: false, Sortable: false)
     ];
@@ -55,9 +57,9 @@ public sealed class MdBomSystemPageSource : ISystemPageSource
     public IReadOnlyList<SystemFieldDescriptor> HeaderFields => HeaderFieldList;
     public IReadOnlyDictionary<string, IReadOnlyList<SystemFieldDescriptor>> DetailFieldsByTable => DetailFieldMap;
     public IReadOnlyList<string> AllowedActions => ProdQualityWriterHelper.StandardMasterActions;
-    public IReadOnlyList<string> StatusFields { get; } = [];
-    public IReadOnlyList<string> FilterableFields { get; } = ["parent_material_id", "bom_version", "effective_date", "status", "created_at"];
-    public IReadOnlyList<string> SortableFields { get; } = ["parent_material_id", "bom_version", "effective_date", "status", "created_at", "updated_at"];
+    public IReadOnlyList<string> StatusFields { get; } = ["doc_status"];
+    public IReadOnlyList<string> FilterableFields { get; } = ["parent_material_id", "bom_version", "doc_status", "effective_date", "effective_to", "is_default", "status", "created_at"];
+    public IReadOnlyList<string> SortableFields { get; } = ["parent_material_id", "bom_version", "doc_status", "effective_date", "effective_to", "status", "created_at", "updated_at"];
 }
 
 /// <summary>
@@ -93,6 +95,9 @@ public sealed class MdBomSystemPageWriter(
                 .FirstAsync(ct)
                 ?? throw new BizException("BOM 不存在", 404, 404);
 
+            if (MesMasterDocStatus.IsReadOnly(existing.DocStatus))
+                throw new BizException($"BOM 版本 '{existing.BomVersion}' 已审核或已失效，禁止直接修改", 422, 422);
+
             var existingLines = await context.Db.Queryable<MdBomLine>()
                 .Where(l => l.HeaderId == existing.Id)
                 .ToListAsync(ct);
@@ -100,6 +105,15 @@ public sealed class MdBomSystemPageWriter(
             existingChildMaterialIds = existingLines.Select(l => l.ChildMaterialId).ToHashSet();
             existingUomIds = existingLines.Select(l => l.UomId).ToHashSet();
         }
+
+        var effectiveDateCheck = (ProdQualityWriterHelper.ReadDateTime(context.HeaderValues, "effective_date")
+                                  ?? existing?.EffectiveDate
+                                  ?? DateTime.UtcNow).Date;
+        var effectiveToCheck = context.HeaderValues.ContainsKey("effective_to")
+            ? ProdQualityWriterHelper.ReadDateTime(context.HeaderValues, "effective_to")?.Date
+            : existing?.EffectiveTo?.Date;
+        if (effectiveToCheck.HasValue && effectiveToCheck.Value < effectiveDateCheck)
+            throw new BizException("BOM 失效日期不能早于生效日期", 422, 422);
 
         var parentMaterial = await context.Db.Queryable<MdMaterial>()
             .Where(m => m.Id == parentMaterialId)
@@ -225,6 +239,8 @@ public sealed class MdBomSystemPageWriter(
         {
             headerId = context.RecordId > 0 ? context.RecordId : SnowFlakeSingle.Instance.NextId();
             var effectiveDate = (ProdQualityWriterHelper.ReadDateTime(context.HeaderValues, "effective_date") ?? now).Date;
+            var effectiveTo = ProdQualityWriterHelper.ReadDateTime(context.HeaderValues, "effective_to")?.Date;
+            var isDefault = ProdQualityWriterHelper.ReadBool(context.HeaderValues, "is_default", false);
             var header = new MdBom
             {
                 Id = headerId,
@@ -232,7 +248,10 @@ public sealed class MdBomSystemPageWriter(
                 OrgId = orgId,
                 ParentMaterialId = parentMaterialId,
                 BomVersion = bomVersion,
+                DocStatus = MesMasterDocStatus.Draft,
                 EffectiveDate = effectiveDate,
+                EffectiveTo = effectiveTo,
+                IsDefault = isDefault,
                 Status = ProdQualityWriterHelper.ResolveStatusOrDefault(context.HeaderValues, MasterDataStatus.Enabled),
                 Remark = remark,
                 Version = 1,
@@ -255,6 +274,10 @@ public sealed class MdBomSystemPageWriter(
             ProdQualityWriterHelper.EnsureVersionMatch(existing.Version, context.ExpectedVersion);
 
             var effectiveDate = (ProdQualityWriterHelper.ReadDateTime(context.HeaderValues, "effective_date") ?? existing.EffectiveDate).Date;
+            var effectiveTo = context.HeaderValues.ContainsKey("effective_to")
+                ? ProdQualityWriterHelper.ReadDateTime(context.HeaderValues, "effective_to")?.Date
+                : existing.EffectiveTo;
+            var isDefault = ProdQualityWriterHelper.ReadBool(context.HeaderValues, "is_default", existing.IsDefault);
             var nextStatus = ProdQualityWriterHelper.ResolveStatusOrDefault(context.HeaderValues, existing.Status);
             var prevVersion = existing.Version;
             var nextVersion = prevVersion + 1;
@@ -263,6 +286,8 @@ public sealed class MdBomSystemPageWriter(
                 .SetColumns(b => b.ParentMaterialId == parentMaterialId)
                 .SetColumns(b => b.BomVersion == bomVersion)
                 .SetColumns(b => b.EffectiveDate == effectiveDate)
+                .SetColumns(b => b.EffectiveTo == effectiveTo)
+                .SetColumns(b => b.IsDefault == isDefault)
                 .SetColumns(b => b.Status == nextStatus)
                 .SetColumns(b => b.Remark == remark)
                 .SetColumns(b => b.Version == nextVersion)
@@ -299,11 +324,18 @@ public sealed class MdBomSystemPageWriter(
         if (rows.Count != context.Ids.Count)
             throw new BizException("部分 BOM 不存在或无权删除", 404, 404);
 
+        foreach (var row in rows)
+        {
+            if (MesMasterDocStatus.IsReadOnly(row.DocStatus))
+                throw new BizException($"BOM 版本 '{row.BomVersion}' 已审核或已失效，禁止删除", 422, 422);
+        }
+
         foreach (var id in context.Ids)
         {
             await referenceGuard.EnsureCanDeleteAsync(SourceCode, id, ct);
         }
 
+        await context.Db.SoftDeleteAsync<MdBomSubstitute>(s => context.Ids.Contains(s.BomId), context.UserId);
         await context.Db.SoftDeleteAsync<MdBomLine>(l => context.Ids.Contains(l.HeaderId), context.UserId);
         await context.Db.SoftDeleteAsync<MdBom>(b => context.Ids.Contains(b.Id), context.UserId);
     }

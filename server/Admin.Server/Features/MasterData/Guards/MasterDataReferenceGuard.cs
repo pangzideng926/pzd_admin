@@ -103,6 +103,8 @@ public sealed class MasterDataReferenceGuard(
             return "该物料已建有 BOM 主表，不能删除，请改为停用";
         if (await db.Queryable<MdBomLine>().Where(b => b.ChildMaterialId == id).AnyAsync(ct))
             return "该物料已被 BOM 子件明细引用，不能删除，请改为停用";
+        if (await db.Queryable<MdBomSubstitute>().Where(s => s.SubstituteMaterialId == id).AnyAsync(ct))
+            return "该物料已被 BOM 替代料引用，不能删除，请改为停用";
         if (await db.Queryable<MdRouting>().Where(r => r.MaterialId == id).AnyAsync(ct))
             return "该物料已被工艺路线引用，不能删除，请改为停用";
         if (await db.Queryable<MdPackageSpec>().Where(p => p.MaterialId == id).AnyAsync(ct))

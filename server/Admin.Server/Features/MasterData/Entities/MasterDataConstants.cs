@@ -204,6 +204,43 @@ public static class BomIssueModes
     public static bool IsValid(string? value) => !string.IsNullOrWhiteSpace(value) && All.Contains(value.Trim());
 }
 
+/// <summary>BOM / 工艺路线审核状态（S3 B3-01/B3-02：0=草稿、1=已确认、2=已审核、3=已停用/失效）。</summary>
+public static class MesMasterDocStatus
+{
+    public const int Draft = 0;
+    public const int Confirmed = 1;
+    public const int Audited = 2;
+    public const int Disabled = 3;
+
+    public static bool IsValid(int status) => status is Draft or Confirmed or Audited or Disabled;
+
+    public static bool IsReadOnly(int docStatus) => docStatus is Audited or Disabled;
+}
+
+/// <summary>工艺路线工序检验点类型（S3 B3-02：无 / 首检 / 巡检 / 末检）。</summary>
+public static class QcCheckpointTypes
+{
+    public const string None = "none";
+    public const string First = "first";
+    public const string Patrol = "patrol";
+    public const string Final = "final";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        None,
+        First,
+        Patrol,
+        Final
+    };
+
+    public static bool IsValid(string? value) => !string.IsNullOrWhiteSpace(value) && All.Contains(value.Trim());
+
+    public static string Normalize(string? value)
+        => string.IsNullOrWhiteSpace(value)
+            ? None
+            : All.FirstOrDefault(x => string.Equals(x, value.Trim(), StringComparison.OrdinalIgnoreCase)) ?? value.Trim().ToLowerInvariant();
+}
+
 /// <summary>不良严重等级（Spec §9.7：严重 / 一般 / 轻微）。</summary>
 public static class DefectLevels
 {

@@ -1151,6 +1151,10 @@ public static class MasterDataPageSeeder
             new() { Code = "code", Label = "路线编码", DataType = "string", Length = 64, Control = "input", Required = true, Unique = true, List = new() { Show = true, QuickFilter = true, Sortable = true } },
             new() { Code = "name", Label = "路线名称", DataType = "string", Length = 120, Control = "input", Required = true, List = new() { Show = true, QuickFilter = true, Sortable = true } },
             LookupField("material_id", "适用物料", "md_material", required: false, condition: true),
+            new() { Code = "routing_version", Label = "版本号", DataType = "string", Length = 32, Control = "input", Default = new() { Type = "const", Value = JsonSerializer.SerializeToElement("V1.0", AdminJsonOptions.Default) }, List = new() { Show = true, QuickFilter = true, Sortable = true } },
+            new() { Code = "effective_from", Label = "生效日期", DataType = "date", Control = "date", List = new() { Show = true, Sortable = true } },
+            new() { Code = "effective_to", Label = "失效日期", DataType = "date", Control = "date", List = new() { Show = true, Sortable = true } },
+            BoolField("is_default", "默认路线", defaultVal: false),
             StatusField(),
             RemarkField(500)
         ];
@@ -1163,8 +1167,23 @@ public static class MasterDataPageSeeder
                 [
                     new() { Code = "seq", Label = "工序号", DataType = "int", Control = "int", Required = true },
                     LookupField("operation_id", "工序", "md_operation", required: true),
+                    new() { Code = "work_center_id", Label = "工作中心", DataType = "string", Length = 32, Control = "input" },
+                    new()
+                    {
+                        Code = "qc_checkpoint_type", Label = "检验点", DataType = "string", Length = 16, Control = "select",
+                        Default = new() { Type = "const", Value = JsonSerializer.SerializeToElement(QcCheckpointTypes.None, AdminJsonOptions.Default) },
+                        Source = OptionsSource(
+                            (QcCheckpointTypes.None, "无"),
+                            (QcCheckpointTypes.First, "首检"),
+                            (QcCheckpointTypes.Patrol, "巡检"),
+                            (QcCheckpointTypes.Final, "末检"))
+                    },
+                    new() { Code = "predecessor_step_seq", Label = "前道工序号", DataType = "int", Control = "int" },
+                    new() { Code = "successor_step_seq", Label = "后道工序号", DataType = "int", Control = "int" },
                     BoolField("is_report", "是否报工"),
                     BoolField("is_inspect", "是否质检"),
+                    new() { Code = "setup_minutes", Label = "准备工时(分)", DataType = "decimal", Precision = 12, Scale = 2, Control = "decimal", Default = new() { Type = "const", Value = JsonSerializer.SerializeToElement(0m, AdminJsonOptions.Default) } },
+                    new() { Code = "run_minutes", Label = "加工工时(分)", DataType = "decimal", Precision = 12, Scale = 2, Control = "decimal", Default = new() { Type = "const", Value = JsonSerializer.SerializeToElement(0m, AdminJsonOptions.Default) } },
                     new() { Code = "std_minutes", Label = "标准工时(分)", DataType = "decimal", Precision = 12, Scale = 2, Control = "decimal", Default = new() { Type = "const", Value = JsonSerializer.SerializeToElement(0m, AdminJsonOptions.Default) } },
                     RemarkField(255)
                 ]
@@ -1182,6 +1201,8 @@ public static class MasterDataPageSeeder
             LookupField("parent_material_id", "父件物料", "md_material", required: true, condition: true),
             new() { Code = "bom_version", Label = "BOM版本", DataType = "string", Length = 32, Control = "input", Required = true, Default = new() { Type = "const", Value = JsonSerializer.SerializeToElement("V1.0", AdminJsonOptions.Default) }, List = new() { Show = true, QuickFilter = true, Sortable = true } },
             new() { Code = "effective_date", Label = "生效日期", DataType = "date", Control = "date", Required = true, Default = new() { Type = "today" }, List = new() { Show = true, Sortable = true } },
+            new() { Code = "effective_to", Label = "失效日期", DataType = "date", Control = "date", List = new() { Show = true, Sortable = true } },
+            BoolField("is_default", "默认版本", defaultVal: false),
             StatusField(),
             RemarkField(500)
         ];

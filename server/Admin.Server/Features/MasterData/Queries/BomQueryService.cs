@@ -35,11 +35,12 @@ public sealed class BomQueryService(ISqlSugarClient db) : IBomQueryService
             throw new BizException($"BOM 存在循环引用：{label} -> {label}", 422, 422);
         }
 
-        var enabledBoms = await db.Queryable<MdBom>()
-            .Where(b => b.Status == MasterDataStatus.Enabled)
+        var activeBoms = await db.Queryable<MdBom>()
+            .Where(b => b.DocStatus != MesMasterDocStatus.Disabled
+                        && (b.Status == MasterDataStatus.Enabled || b.DocStatus == MesMasterDocStatus.Audited))
             .ToListAsync(ct);
 
-        var otherBomIds = enabledBoms
+        var otherBomIds = activeBoms
             .Where(b => b.ParentMaterialId != parentMaterialId)
             .Select(b => b.Id)
             .ToList();
@@ -57,7 +58,13 @@ public sealed class BomQueryService(ISqlSugarClient db) : IBomQueryService
                 .OrderBy(l => l.Id, OrderByType.Asc)
                 .ToListAsync(ct);
 
-            var parentByBomId = enabledBoms.ToDictionary(b => b.Id, b => b.ParentMaterialId);
+            var allSubs = await db.Queryable<MdBomSubstitute>()
+                .Where(s => otherBomIds.Contains(s.BomId) && s.Status == MasterDataStatus.Enabled)
+                .OrderBy(s => s.Priority, OrderByType.Asc)
+                .OrderBy(s => s.Id, OrderByType.Asc)
+                .ToListAsync(ct);
+
+            var parentByBomId = activeBoms.ToDictionary(b => b.Id, b => b.ParentMaterialId);
             foreach (var line in allLines)
             {
                 if (!parentByBomId.TryGetValue(line.HeaderId, out var pId) || pId == parentMaterialId)
@@ -65,16 +72,17 @@ public sealed class BomQueryService(ISqlSugarClient db) : IBomQueryService
                     continue;
                 }
 
-                if (!adjacency.TryGetValue(pId, out var list))
+                AddAdjacencyEdge(adjacency, pId, line.ChildMaterialId);
+            }
+
+            foreach (var sub in allSubs)
+            {
+                if (!parentByBomId.TryGetValue(sub.BomId, out var pId) || pId == parentMaterialId)
                 {
-                    list = [];
-                    adjacency[pId] = list;
+                    continue;
                 }
 
-                if (!list.Contains(line.ChildMaterialId))
-                {
-                    list.Add(line.ChildMaterialId);
-                }
+                AddAdjacencyEdge(adjacency, pId, sub.SubstituteMaterialId);
             }
         }
 
@@ -102,7 +110,14 @@ public sealed class BomQueryService(ISqlSugarClient db) : IBomQueryService
             .Where(l => l.HeaderId == bomId)
             .ToListAsync(ct);
 
-        await ValidateBomNoCycleAsync(bom.ParentMaterialId, lines.Select(l => l.ChildMaterialId), ct);
+        var childIds = lines.Select(l => l.ChildMaterialId).ToList();
+        var subIds = (await db.Queryable<MdBomSubstitute>()
+                .Where(s => s.BomId == bomId && s.Status == MasterDataStatus.Enabled)
+                .Select(s => s.SubstituteMaterialId)
+                .ToListAsync(ct));
+        childIds.AddRange(subIds);
+
+        await ValidateBomNoCycleAsync(bom.ParentMaterialId, childIds, ct);
     }
 
     public async Task<MdBom?> GetActiveBomByMaterialAsync(
@@ -113,8 +128,13 @@ public sealed class BomQueryService(ISqlSugarClient db) : IBomQueryService
         var targetDate = (asOfDate ?? DateTime.UtcNow).Date;
         return await db.Queryable<MdBom>()
             .Where(b => b.ParentMaterialId == parentMaterialId
-                        && b.Status == MasterDataStatus.Enabled
-                        && b.EffectiveDate <= targetDate)
+                        && b.DocStatus != MesMasterDocStatus.Disabled
+                        && (b.Status == MasterDataStatus.Enabled || b.DocStatus == MesMasterDocStatus.Audited)
+                        && b.EffectiveDate <= targetDate
+                        && (b.EffectiveTo == null || b.EffectiveTo >= targetDate))
+            .OrderBy(b => b.Status, OrderByType.Desc)
+            .OrderBy(b => b.DocStatus, OrderByType.Desc)
+            .OrderBy(b => b.IsDefault, OrderByType.Desc)
             .OrderBy(b => b.EffectiveDate, OrderByType.Desc)
             .OrderBy(b => b.Id, OrderByType.Desc)
             .FirstAsync(ct);
@@ -158,6 +178,25 @@ public sealed class BomQueryService(ISqlSugarClient db) : IBomQueryService
                 ScrapRate: l.ScrapRate,
                 IssueMode: l.IssueMode);
         }).ToList();
+    }
+
+    private static void AddAdjacencyEdge(Dictionary<long, List<long>> adjacency, long parentId, long childId)
+    {
+        if (childId <= 0)
+        {
+            return;
+        }
+
+        if (!adjacency.TryGetValue(parentId, out var list))
+        {
+            list = [];
+            adjacency[parentId] = list;
+        }
+
+        if (!list.Contains(childId))
+        {
+            list.Add(childId);
+        }
     }
 
     private static List<long>? FindCycleDfs(

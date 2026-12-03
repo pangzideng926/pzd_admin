@@ -3,6 +3,7 @@ using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.LowCode.Transitions;
 using Admin.Server.Features.MasterData.Guards;
 using Admin.Server.Features.MasterData.Queries;
+using Admin.Server.Features.MasterData.Services;
 using Admin.Server.Features.System.Params;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -30,10 +31,12 @@ public static class MasterDataServiceExtensions
         services.TryAddScoped<ILocationFreezeChecker, DefaultLocationFreezeChecker>();
         services.TryAddScoped<IMasterDataReferenceGuard, MasterDataReferenceGuard>();
 
-        // Queries
+        // Queries & Services
         services.TryAddScoped<IUomConversionService, UomConversionService>();
         services.TryAddScoped<ISceneLocationQueryService, SceneLocationQueryService>();
         services.TryAddScoped<IBomQueryService, BomQueryService>();
+        services.TryAddScoped<IBomService, BomService>();
+        services.TryAddScoped<IRoutingService, RoutingService>();
         services.TryAddScoped<IMaterialQueries, MaterialQueries>();
         services.TryAddScoped<IPartnerQueries, PartnerQueries>();
         services.TryAddScoped<IWarehouseQueries, WarehouseQueries>();
