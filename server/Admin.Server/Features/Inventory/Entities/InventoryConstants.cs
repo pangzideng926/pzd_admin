@@ -38,6 +38,10 @@ public static class InventoryChangeTypes
     public const string StocktakeGain = "stocktake_gain";
     public const string StocktakeLoss = "stocktake_loss";
     public const string OpeningInbound = "opening_inbound";
+    public const string ProductionIssueOutbound = "production_issue_outbound";
+    public const string ProductionReturnInbound = "production_return_inbound";
+    public const string ProductionBackflushOutbound = "production_backflush_outbound";
+    public const string ProductionCompletionInbound = "production_completion_inbound";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -57,7 +61,11 @@ public static class InventoryChangeTypes
         TransferIn,
         StocktakeGain,
         StocktakeLoss,
-        OpeningInbound
+        OpeningInbound,
+        ProductionIssueOutbound,
+        ProductionReturnInbound,
+        ProductionBackflushOutbound,
+        ProductionCompletionInbound
     };
 
     public static bool IsValid(string? value) => !string.IsNullOrWhiteSpace(value) && All.Contains(value.Trim());
