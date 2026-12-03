@@ -271,7 +271,17 @@ public sealed class PurchaseDocTypeProvider : IDocTypeDefinitionProvider
                 new DocFieldSpec("conclusion", "检验结论", "string", Length: 32, Control: "select", Filterable: true),
                 new DocFieldSpec("defect_category_id", "不良分类", "string", Length: 32, Control: "lookup"),
                 new DocFieldSpec("defect_id", "不良项", "string", Length: 32, Control: "lookup"),
-                new DocFieldSpec("defect_desc", "不良说明", "string", Length: 500, Control: "textarea")
+                new DocFieldSpec("defect_desc", "不良说明", "string", Length: 500, Control: "textarea"),
+                new DocFieldSpec("inspect_plan_id", "检验方案ID", "string", Length: 32, Control: "input", Editable: false),
+                new DocFieldSpec("inspect_plan_code", "检验方案编码", "string", Length: 64, Control: "input", Editable: false, Filterable: true),
+                new DocFieldSpec("inspect_plan_version", "检验方案版本", "string", Length: 32, Control: "input", Editable: false),
+                new DocFieldSpec("sampling_mode", "抽样方式", "string", Length: 16, Control: "input", Editable: false),
+                new DocFieldSpec("sample_qty", "应抽样数量", "decimal", Precision: 18, Scale: 6, Control: "decimal", Editable: false),
+                new DocFieldSpec("aql_code_letter", "样本量字码", "string", Length: 8, Control: "input", Editable: false),
+                new DocFieldSpec("aql_ac", "接收数Ac", "int", Control: "int", Editable: false),
+                new DocFieldSpec("aql_re", "拒收数Re", "int", Control: "int", Editable: false),
+                new DocFieldSpec("aql_severity", "检验严格度", "string", Length: 16, Control: "input", Editable: false),
+                new DocFieldSpec("nc_id", "质量异常单ID", "string", Length: 32, Control: "input", Editable: false)
             ],
             ExtraLineFields:
             [

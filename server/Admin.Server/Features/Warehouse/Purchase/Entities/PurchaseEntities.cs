@@ -162,6 +162,36 @@ public class WmsPurIqcHeader : WmsDocumentHeaderBase
 
     [SugarColumn(ColumnName = "defect_desc", Length = 500, IsNullable = true)]
     public string? DefectDesc { get; set; }
+
+    [SugarColumn(ColumnName = "inspect_plan_id", IsNullable = true)]
+    public long? InspectPlanId { get; set; }
+
+    [SugarColumn(ColumnName = "inspect_plan_code", Length = 64, IsNullable = true)]
+    public string? InspectPlanCode { get; set; }
+
+    [SugarColumn(ColumnName = "inspect_plan_version", Length = 32, IsNullable = true)]
+    public string? InspectPlanVersion { get; set; }
+
+    [SugarColumn(ColumnName = "sampling_mode", Length = 16, IsNullable = true)]
+    public string? SamplingMode { get; set; }
+
+    [SugarColumn(ColumnName = "sample_qty", Length = 18, DecimalDigits = 6, IsNullable = true)]
+    public decimal? SampleQty { get; set; }
+
+    [SugarColumn(ColumnName = "aql_code_letter", Length = 8, IsNullable = true)]
+    public string? AqlCodeLetter { get; set; }
+
+    [SugarColumn(ColumnName = "aql_ac", IsNullable = true)]
+    public int? AqlAc { get; set; }
+
+    [SugarColumn(ColumnName = "aql_re", IsNullable = true)]
+    public int? AqlRe { get; set; }
+
+    [SugarColumn(ColumnName = "aql_severity", Length = 16, IsNullable = true)]
+    public string? AqlSeverity { get; set; }
+
+    [SugarColumn(ColumnName = "nc_id", IsNullable = true)]
+    public long? NcId { get; set; }
 }
 
 [SugarTable(PurchaseTables.IqcLine)]
@@ -193,6 +223,36 @@ public class WmsPurIqcLine : WmsDocumentLineBase
 
     [SugarColumn(ColumnName = "defect_desc", Length = 500, IsNullable = true)]
     public string? DefectDesc { get; set; }
+
+    [SugarColumn(ColumnName = "inspect_plan_id", IsNullable = true)]
+    public long? InspectPlanId { get; set; }
+
+    [SugarColumn(ColumnName = "inspect_plan_code", Length = 64, IsNullable = true)]
+    public string? InspectPlanCode { get; set; }
+
+    [SugarColumn(ColumnName = "inspect_plan_version", Length = 32, IsNullable = true)]
+    public string? InspectPlanVersion { get; set; }
+
+    [SugarColumn(ColumnName = "sampling_mode", Length = 16, IsNullable = true)]
+    public string? SamplingMode { get; set; }
+
+    [SugarColumn(ColumnName = "sample_qty", Length = 18, DecimalDigits = 6, IsNullable = true)]
+    public decimal? SampleQty { get; set; }
+
+    [SugarColumn(ColumnName = "aql_code_letter", Length = 8, IsNullable = true)]
+    public string? AqlCodeLetter { get; set; }
+
+    [SugarColumn(ColumnName = "aql_ac", IsNullable = true)]
+    public int? AqlAc { get; set; }
+
+    [SugarColumn(ColumnName = "aql_re", IsNullable = true)]
+    public int? AqlRe { get; set; }
+
+    [SugarColumn(ColumnName = "aql_severity", Length = 16, IsNullable = true)]
+    public string? AqlSeverity { get; set; }
+
+    [SugarColumn(ColumnName = "nc_id", IsNullable = true)]
+    public long? NcId { get; set; }
 }
 
 [SugarTable(PurchaseTables.IqcBarcode)]

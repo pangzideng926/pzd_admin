@@ -79,8 +79,76 @@ public static class PurchaseSchemaMigrator
     public static void InitializeTables(ISqlSugarClient db)
     {
         ArgumentNullException.ThrowIfNull(db);
+        EnsureIqcPlanColumns(db);
         db.CodeFirst.InitTables(AllEntityTypes);
+        EnsureIqcPlanColumns(db);
         EnsureIndexes(db);
+    }
+
+    /// <summary>
+    /// 兼容存量旧库：幂等为 <c>wms_pur_iqc</c> 补齐检验方案、GB/T 2828.1 AQL 抽样及自动 NC 关联字段。
+    /// </summary>
+    public static void EnsureIqcPlanColumns(ISqlSugarClient db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (!db.DbMaintenance.IsAnyTable(PurchaseTables.IqcHeader, false))
+        {
+            return;
+        }
+
+        var existingCols = db.DbMaintenance.GetColumnInfosByTableName(PurchaseTables.IqcHeader, false)
+            .Select(c => c.DbColumnName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        void EnsureColumn(string colName, string sqliteAlterSql, DbColumnInfo nonSqliteCol)
+        {
+            if (existingCols.Contains(colName))
+            {
+                return;
+            }
+
+            if (db.CurrentConnectionConfig.DbType == DbType.Sqlite)
+            {
+                db.Ado.ExecuteCommand(sqliteAlterSql);
+            }
+            else
+            {
+                db.DbMaintenance.AddColumn(PurchaseTables.IqcHeader, nonSqliteCol);
+            }
+
+            existingCols.Add(colName);
+        }
+
+        EnsureColumn("inspect_plan_id",
+            $"ALTER TABLE \"{PurchaseTables.IqcHeader}\" ADD COLUMN \"inspect_plan_id\" INTEGER NULL",
+            new DbColumnInfo { DbColumnName = "inspect_plan_id", PropertyName = nameof(WmsPurIqcHeader.InspectPlanId), DataType = "bigint", IsNullable = true, PropertyType = typeof(long?) });
+        EnsureColumn("inspect_plan_code",
+            $"ALTER TABLE \"{PurchaseTables.IqcHeader}\" ADD COLUMN \"inspect_plan_code\" VARCHAR(64) NULL",
+            new DbColumnInfo { DbColumnName = "inspect_plan_code", PropertyName = nameof(WmsPurIqcHeader.InspectPlanCode), DataType = "varchar", Length = 64, IsNullable = true, PropertyType = typeof(string) });
+        EnsureColumn("inspect_plan_version",
+            $"ALTER TABLE \"{PurchaseTables.IqcHeader}\" ADD COLUMN \"inspect_plan_version\" VARCHAR(32) NULL",
+            new DbColumnInfo { DbColumnName = "inspect_plan_version", PropertyName = nameof(WmsPurIqcHeader.InspectPlanVersion), DataType = "varchar", Length = 32, IsNullable = true, PropertyType = typeof(string) });
+        EnsureColumn("sampling_mode",
+            $"ALTER TABLE \"{PurchaseTables.IqcHeader}\" ADD COLUMN \"sampling_mode\" VARCHAR(16) NULL",
+            new DbColumnInfo { DbColumnName = "sampling_mode", PropertyName = nameof(WmsPurIqcHeader.SamplingMode), DataType = "varchar", Length = 16, IsNullable = true, PropertyType = typeof(string) });
+        EnsureColumn("sample_qty",
+            $"ALTER TABLE \"{PurchaseTables.IqcHeader}\" ADD COLUMN \"sample_qty\" DECIMAL(18,6) NULL",
+            new DbColumnInfo { DbColumnName = "sample_qty", PropertyName = nameof(WmsPurIqcHeader.SampleQty), DataType = "decimal", Length = 18, DecimalDigits = 6, IsNullable = true, PropertyType = typeof(decimal?) });
+        EnsureColumn("aql_code_letter",
+            $"ALTER TABLE \"{PurchaseTables.IqcHeader}\" ADD COLUMN \"aql_code_letter\" VARCHAR(8) NULL",
+            new DbColumnInfo { DbColumnName = "aql_code_letter", PropertyName = nameof(WmsPurIqcHeader.AqlCodeLetter), DataType = "varchar", Length = 8, IsNullable = true, PropertyType = typeof(string) });
+        EnsureColumn("aql_ac",
+            $"ALTER TABLE \"{PurchaseTables.IqcHeader}\" ADD COLUMN \"aql_ac\" INTEGER NULL",
+            new DbColumnInfo { DbColumnName = "aql_ac", PropertyName = nameof(WmsPurIqcHeader.AqlAc), DataType = "int", IsNullable = true, PropertyType = typeof(int?) });
+        EnsureColumn("aql_re",
+            $"ALTER TABLE \"{PurchaseTables.IqcHeader}\" ADD COLUMN \"aql_re\" INTEGER NULL",
+            new DbColumnInfo { DbColumnName = "aql_re", PropertyName = nameof(WmsPurIqcHeader.AqlRe), DataType = "int", IsNullable = true, PropertyType = typeof(int?) });
+        EnsureColumn("aql_severity",
+            $"ALTER TABLE \"{PurchaseTables.IqcHeader}\" ADD COLUMN \"aql_severity\" VARCHAR(16) NULL",
+            new DbColumnInfo { DbColumnName = "aql_severity", PropertyName = nameof(WmsPurIqcHeader.AqlSeverity), DataType = "varchar", Length = 16, IsNullable = true, PropertyType = typeof(string) });
+        EnsureColumn("nc_id",
+            $"ALTER TABLE \"{PurchaseTables.IqcHeader}\" ADD COLUMN \"nc_id\" INTEGER NULL",
+            new DbColumnInfo { DbColumnName = "nc_id", PropertyName = nameof(WmsPurIqcHeader.NcId), DataType = "bigint", IsNullable = true, PropertyType = typeof(long?) });
     }
 
     public static void EnsureIndexes(ISqlSugarClient db)

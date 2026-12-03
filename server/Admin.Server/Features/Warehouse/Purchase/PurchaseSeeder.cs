@@ -997,7 +997,17 @@ public static class PurchaseSeeder
             SelectField("conclusion", "检验结论", 32, conclusionOptions, quickFilter: true),
             LookupPageField("defect_category_id", "不良分类", 32, "qm_defect_category"),
             LookupPageField("defect_id", "不良项", 32, "qm_defect"),
-            TextAreaStringField("defect_desc", "不良说明", 500)
+            TextAreaStringField("defect_desc", "不良说明", 500),
+            StringField("inspect_plan_id", "检验方案ID", 32, readOnly: true),
+            StringField("inspect_plan_code", "检验方案编码", 64, readOnly: true, quickFilter: true),
+            StringField("inspect_plan_version", "检验方案版本", 32, readOnly: true),
+            StringField("sampling_mode", "抽样方式", 16, readOnly: true),
+            NullableDecimalField("sample_qty", "应抽样数量", 18, 6, readOnly: true),
+            StringField("aql_code_letter", "样本量字码", 8, readOnly: true),
+            NullableIntField("aql_ac", "接收数Ac", readOnly: true),
+            NullableIntField("aql_re", "拒收数Re", readOnly: true),
+            StringField("aql_severity", "检验严格度", 16, readOnly: true),
+            StringField("nc_id", "质量异常单ID", 32, readOnly: true)
         ]);
 
         var lineFields = CreateCommonLineFields(
@@ -1378,6 +1388,24 @@ public static class PurchaseSeeder
             List = new FieldListConfig { Show = true, Width = 120, Summary = summary }
         };
 
+    private static FieldConfig NullableDecimalField(
+        string code,
+        string label,
+        int precision,
+        int scale,
+        bool readOnly = false)
+        => new()
+        {
+            Code = code,
+            Label = label,
+            DataType = "decimal",
+            Precision = precision,
+            Scale = scale,
+            Control = "decimal",
+            Form = readOnly ? new FieldFormConfig { Readonly = true } : null,
+            List = new FieldListConfig { Show = true, Width = 120 }
+        };
+
     private static FieldConfig IntField(string code, string label)
         => new()
         {
@@ -1386,6 +1414,17 @@ public static class PurchaseSeeder
             DataType = "int",
             Control = "int",
             Default = new FieldDefaultConfig { Type = "const", Value = JsonSerializer.SerializeToElement(0, AdminJsonOptions.Default) },
+            List = new FieldListConfig { Show = true, Width = 100 }
+        };
+
+    private static FieldConfig NullableIntField(string code, string label, bool readOnly = false)
+        => new()
+        {
+            Code = code,
+            Label = label,
+            DataType = "int",
+            Control = "int",
+            Form = readOnly ? new FieldFormConfig { Readonly = true } : null,
             List = new FieldListConfig { Show = true, Width = 100 }
         };
 

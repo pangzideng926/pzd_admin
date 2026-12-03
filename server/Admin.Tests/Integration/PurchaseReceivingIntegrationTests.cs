@@ -1284,6 +1284,309 @@ public sealed class PurchaseReceivingIntegrationTests
         passAuditRes.StatusCode.Should().Be(HttpStatusCode.OK, await passAuditRes.Content.ReadAsStringAsync());
     }
 
+    [Fact]
+    public async Task Iqc_WithUnifiedAqlPlan_ShouldComputeSampleAndItems_DriveSwitchState_AndAutoCreateNcOnFail()
+    {
+        using var app = new PurchaseAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedTestMasterDataAsync(app);
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        // 1. 创建并审核生效针对严控物料与测试供应商的 IQC GB/T 2828.1 AQL 检验方案
+        var planCode = $"IQC-PLAN-{Guid.NewGuid():N}"[..16];
+        var createPlanRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/qms/inspect-plans", token, new
+        {
+            planCode,
+            planName = "精密芯片IQC-AQL方案",
+            stage = "IQC",
+            materialId = fx.StrictMaterialId,
+            partnerId = fx.SupplierId,
+            samplingMode = "aql",
+            inspectionLevel = "II",
+            defaultAql = 1.0m,
+            items = new object[]
+            {
+                new
+                {
+                    seq = 1,
+                    inspectItemId = fx.InspectItemId,
+                    itemCode = "DIM-01",
+                    itemName = "关键厚度尺寸",
+                    inspectType = "quantitative",
+                    targetValue = "5.00",
+                    lowerLimit = 4.95m,
+                    upperLimit = 5.05m,
+                    unit = "mm",
+                    samplingMode = "aql",
+                    aql = 1.0m,
+                    defectLevel = "major",
+                    isMandatory = true
+                },
+                new
+                {
+                    seq = 2,
+                    itemCode = "VIS-01",
+                    itemName = "表面划伤检查",
+                    inspectType = "qualitative",
+                    samplingMode = "aql",
+                    aql = 1.0m,
+                    defectLevel = "minor",
+                    isMandatory = true
+                }
+            }
+        }));
+        var createPlanRaw = await createPlanRes.Content.ReadAsStringAsync();
+        createPlanRes.StatusCode.Should().Be(HttpStatusCode.OK, createPlanRaw);
+        var planId = ReadLong(JsonSerializer.Deserialize<JsonElement>(createPlanRaw, JsonOptions).GetProperty("data").GetProperty("id"));
+
+        var auditPlanRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/qms/inspect-plans/{planId}/audit", token));
+        auditPlanRes.StatusCode.Should().Be(HttpStatusCode.OK, await auditPlanRes.Content.ReadAsStringAsync());
+
+        // 计算期望的 GB/T 2828.1 抽样参数（批量 50，水平 II，AQL 1.0）
+        var calcRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/qms/sampling/calculate", token, new
+        {
+            planId,
+            lotSize = 50m,
+            stage = "IQC",
+            materialId = fx.StrictMaterialId,
+            partnerId = fx.SupplierId
+        }));
+        calcRes.StatusCode.Should().Be(HttpStatusCode.OK, await calcRes.Content.ReadAsStringAsync());
+        var expectedSampling = (await calcRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var expectedSampleQty = expectedSampling.GetProperty("sampleQty").GetDecimal();
+        var expectedCodeLetter = expectedSampling.GetProperty("codeLetter").GetString();
+        var expectedAc = expectedSampling.GetProperty("ac").GetInt32();
+        var expectedRe = expectedSampling.GetProperty("re").GetInt32();
+        var expectedSeverity = expectedSampling.GetProperty("severity").GetString();
+
+        // 2. 采购订单 -> 暂收单（50件），暂收审核自动生成 pur_iqc
+        var (orderId, orderData) = await CreateDocAsync(client, token, PurchaseDocTypes.Order, new
+        {
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            order_date = DateTime.UtcNow.ToString("O"),
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.StrictMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 50m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture),
+                    lot_no = "LOT-AQL-01"
+                }
+            }
+        });
+        var orderLineId = ReadLong(orderData.GetProperty("lines")[0].GetProperty("id"));
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Order, orderId);
+
+        var convRcvRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Order}/{orderId}/convert", token, new
+        {
+            transitionRule = "pur_order_to_receive",
+            selectedLines = new[] { new { sourceId = orderId, sourceLineId = orderLineId, qty = 50m } }
+        }));
+        convRcvRes.StatusCode.Should().Be(HttpStatusCode.OK, await convRcvRes.Content.ReadAsStringAsync());
+        var receiveId = ReadLong((await convRcvRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("targetId"));
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Receive, receiveId);
+
+        // 3. 验证自动生成的 pur_iqc 带出方案字段、GB/T 2828.1 抽样数/字码/Ac/Re/严格度 及 方案检验项目
+        long iqcId;
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var iqcHdr = await db.Queryable<WmsPurIqcHeader>().Where(h => h.ReceiveId == receiveId && !h.IsDeleted).FirstAsync();
+                iqcHdr.Should().NotBeNull();
+                iqcId = iqcHdr!.Id;
+
+                iqcHdr.InspectPlanId.Should().Be(planId);
+                iqcHdr.InspectPlanCode.Should().Be(planCode);
+                iqcHdr.InspectPlanVersion.Should().Be("V1.0");
+                iqcHdr.SamplingMode.Should().Be("aql");
+                iqcHdr.SampleQty.Should().Be(expectedSampleQty);
+                iqcHdr.AqlCodeLetter.Should().Be(expectedCodeLetter);
+                iqcHdr.AqlAc.Should().Be(expectedAc);
+                iqcHdr.AqlRe.Should().Be(expectedRe);
+                iqcHdr.AqlSeverity.Should().Be(expectedSeverity);
+
+                var iqcItems = await db.Queryable<WmsPurIqcItem>()
+                    .Where(i => i.HeaderId == iqcId && !i.IsDeleted)
+                    .OrderBy(i => i.Sort)
+                    .ToListAsync();
+                iqcItems.Should().HaveCount(2);
+                iqcItems[0].InspectItemCode.Should().Be("DIM-01");
+                iqcItems[0].SampleQty.Should().Be(expectedSampleQty);
+                iqcItems[1].InspectItemCode.Should().Be("VIS-01");
+                iqcItems[1].SampleQty.Should().Be(expectedSampleQty);
+            }
+        }
+
+        // 通过低代码接口读取 pur_iqc 确认字段暴露
+        var iqcDetail = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqcId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        ReadLong(iqcDetail.GetProperty("inspect_plan_id")).Should().Be(planId);
+        iqcDetail.GetProperty("sample_qty").GetDecimal().Should().Be(expectedSampleQty);
+        iqcDetail.GetProperty("aql_ac").GetInt32().Should().Be(expectedAc);
+        iqcDetail.GetProperty("aql_re").GetInt32().Should().Be(expectedRe);
+        iqcDetail.GetProperty("aql_code_letter").GetString().Should().Be(expectedCodeLetter);
+
+        // 4. 判定不合格（合格 45、不合格 5）并审核 -> 应自动生成 qm_nc、回写 pur_iqc.nc_id 并驱动 AQL 严宽转移状态机
+        var iqcVer = iqcDetail.GetProperty("version").GetInt32();
+        var iqcLineDetail = iqcDetail.GetProperty("lines")[0];
+        var iqcLineId = ReadLong(iqcLineDetail.GetProperty("id"));
+        var updIqcRes = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqcId}", token, new
+        {
+            version = iqcVer,
+            doc_no = iqcDetail.GetProperty("doc_no").GetString(),
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            receive_id = iqcDetail.GetProperty("receive_id").GetString(),
+            recheck_count = 0,
+            conclusion = PurchaseIqcConclusions.PartialQualified,
+            lines = new[]
+            {
+                new
+                {
+                    id = iqcLineId.ToString(CultureInfo.InvariantCulture),
+                    receive_id = iqcLineDetail.GetProperty("receive_id").GetString(),
+                    receive_line_id = iqcLineDetail.GetProperty("receive_line_id").GetString(),
+                    material_id = fx.StrictMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 50m,
+                    inspect_qty = expectedSampleQty,
+                    recheck_count = 0,
+                    qualified_qty = 45m,
+                    unqualified_qty = 5m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture),
+                    lot_no = "LOT-AQL-01",
+                    defect_desc = "AQL抽检不合格"
+                }
+            }
+        }));
+        updIqcRes.StatusCode.Should().Be(HttpStatusCode.OK, await updIqcRes.Content.ReadAsStringAsync());
+
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Iqc, iqcId);
+
+        // 校验自动生成 qm_nc 及 nc_id 回写
+        var iqcAfterAudit = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqcId}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        iqcAfterAudit.GetProperty("nc_id").ValueKind.Should().NotBe(JsonValueKind.Null);
+        var ncId = ReadLong(iqcAfterAudit.GetProperty("nc_id"));
+        ncId.Should().BeGreaterThan(0);
+
+        var ncRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/qms/nc/{ncId}", token));
+        ncRes.StatusCode.Should().Be(HttpStatusCode.OK, await ncRes.Content.ReadAsStringAsync());
+        var ncData = (await ncRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        ncData.GetProperty("sourceStage").GetString().Should().Be("IQC");
+        ncData.GetProperty("sourceDocPage").GetString().Should().Be(PurchaseDocTypes.Iqc);
+        ReadLong(ncData.GetProperty("sourceDocId")).Should().Be(iqcId);
+        ncData.GetProperty("defectQty").GetDecimal().Should().Be(5m);
+        ncData.GetProperty("reviewId").ValueKind.Should().NotBe(JsonValueKind.Null);
+        ncData.GetProperty("freezeLockId").ValueKind.Should().NotBe(JsonValueKind.Null);
+
+        // 校验 AQL 严宽转移状态机已记录本次不合格结果
+        var switchRes = await client.SendAsync(Authorized(
+            HttpMethod.Get,
+            $"/api/v1/qms/sampling/switch-state?stage=IQC&materialId={fx.StrictMaterialId}&partnerId={fx.SupplierId}",
+            token));
+        switchRes.StatusCode.Should().Be(HttpStatusCode.OK, await switchRes.Content.ReadAsStringAsync());
+        var switchData = (await switchRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var recent = switchData.GetProperty("recentResults").EnumerateArray().ToList();
+        recent.Should().ContainSingle();
+        recent[0].GetProperty("accepted").GetBoolean().Should().BeFalse();
+
+        // 5. 第二批全合格判定 -> 不生 NC，且 AQL 转移状态追加 accepted = true
+        var (order2Id, order2Data) = await CreateDocAsync(client, token, PurchaseDocTypes.Order, new
+        {
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            order_date = DateTime.UtcNow.ToString("O"),
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.StrictMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 50m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture),
+                    lot_no = "LOT-AQL-02"
+                }
+            }
+        });
+        var order2LineId = ReadLong(order2Data.GetProperty("lines")[0].GetProperty("id"));
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Order, order2Id);
+        var convRcv2Res = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Order}/{order2Id}/convert", token, new
+        {
+            transitionRule = "pur_order_to_receive",
+            selectedLines = new[] { new { sourceId = order2Id, sourceLineId = order2LineId, qty = 50m } }
+        }));
+        var receive2Id = ReadLong((await convRcv2Res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("targetId"));
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Receive, receive2Id);
+
+        long iqc2Id;
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                iqc2Id = (await db.Queryable<WmsPurIqcHeader>().Where(h => h.ReceiveId == receive2Id && !h.IsDeleted).FirstAsync()).Id;
+            }
+        }
+        var iqc2Detail = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqc2Id}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var iqc2Line = iqc2Detail.GetProperty("lines")[0];
+        var updIqc2Res = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqc2Id}", token, new
+        {
+            version = iqc2Detail.GetProperty("version").GetInt32(),
+            doc_no = iqc2Detail.GetProperty("doc_no").GetString(),
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            receive_id = iqc2Detail.GetProperty("receive_id").GetString(),
+            recheck_count = 0,
+            conclusion = PurchaseIqcConclusions.Qualified,
+            lines = new[]
+            {
+                new
+                {
+                    id = ReadLong(iqc2Line.GetProperty("id")).ToString(CultureInfo.InvariantCulture),
+                    receive_id = iqc2Line.GetProperty("receive_id").GetString(),
+                    receive_line_id = iqc2Line.GetProperty("receive_line_id").GetString(),
+                    material_id = fx.StrictMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 50m,
+                    inspect_qty = expectedSampleQty,
+                    recheck_count = 0,
+                    qualified_qty = 50m,
+                    unqualified_qty = 0m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture),
+                    lot_no = "LOT-AQL-02"
+                }
+            }
+        }));
+        updIqc2Res.StatusCode.Should().Be(HttpStatusCode.OK, await updIqc2Res.Content.ReadAsStringAsync());
+        await ConfirmAndAuditAsync(client, token, PurchaseDocTypes.Iqc, iqc2Id);
+
+        var iqc2AfterAudit = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/{PurchaseDocTypes.Iqc}/{iqc2Id}", token)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        iqc2AfterAudit.GetProperty("nc_id").ValueKind.Should().Be(JsonValueKind.Null);
+
+        var switch2Data = (await (await client.SendAsync(Authorized(
+            HttpMethod.Get,
+            $"/api/v1/qms/sampling/switch-state?stage=IQC&materialId={fx.StrictMaterialId}&partnerId={fx.SupplierId}",
+            token))).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        var recent2 = switch2Data.GetProperty("recentResults").EnumerateArray().ToList();
+        recent2.Should().HaveCount(2);
+        recent2[1].GetProperty("accepted").GetBoolean().Should().BeTrue();
+    }
+
     private static async Task<string> CreateUserWithReturnAuditWithoutNoSourceAsync(PurchaseAppFactory app, long tenantId, long orgId, long warehouseId)
     {
         await using var scope = app.Factory.Services.CreateAsyncScope();

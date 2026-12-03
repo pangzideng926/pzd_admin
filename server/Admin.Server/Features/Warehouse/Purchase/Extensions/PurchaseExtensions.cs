@@ -1,3 +1,4 @@
+using System.Globalization;
 using Admin.Framework.Persistence;
 using Admin.Framework.Web;
 using Admin.Server.Features.Barcode.Entities;
@@ -9,6 +10,12 @@ using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.Inventory.Services;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.Quality.ClosedLoop;
+using Admin.Server.Features.Quality.ClosedLoop.Entities;
+using Admin.Server.Features.Quality.ClosedLoop.Services;
+using Admin.Server.Features.Quality.Engine;
+using Admin.Server.Features.Quality.Engine.Entities;
+using Admin.Server.Features.Quality.Engine.Services;
 using Admin.Server.Features.Quality.Entities;
 using Admin.Server.Features.System.SerialRules;
 using Admin.Server.Features.System.Tasks;
@@ -310,6 +317,169 @@ internal static class PurchaseExtensionHelper
 
         return null;
     }
+
+    public static async Task<(ResolvedInspectPlanDto? Plan, SamplingCalculateResult? Sampling)> ResolveIqcPlanAndSamplingAsync(
+        IInspectPlanService? inspectPlanService,
+        ISamplingEngine? samplingEngine,
+        ISqlSugarClient db,
+        long materialId,
+        long? partnerId,
+        decimal lotQty,
+        DateTime asOfDate,
+        CancellationToken ct)
+    {
+        if (inspectPlanService is null || materialId <= 0 || !db.DbMaintenance.IsAnyTable("qm_inspect_plan", false))
+        {
+            return (null, null);
+        }
+
+        var plan = await inspectPlanService.ResolvePlanAsync(
+            QmsStages.Iqc,
+            materialId,
+            partnerId,
+            asOfDate,
+            ct);
+
+        if (plan is null || plan.IsFallback)
+        {
+            return (null, null);
+        }
+
+        SamplingCalculateResult? sampling = null;
+        if (samplingEngine is not null && lotQty > 0m)
+        {
+            sampling = await samplingEngine.CalculateSamplingAsync(new SamplingCalculateRequest
+            {
+                PlanId = plan.PlanId,
+                SamplingMode = plan.SamplingMode,
+                LotSize = lotQty,
+                InspectionLevel = plan.InspectionLevel,
+                Aql = plan.DefaultAql,
+                FixedSampleQty = plan.FixedSampleQty,
+                SamplePercent = plan.SamplePercent,
+                Stage = QmsStages.Iqc,
+                MaterialId = materialId,
+                PartnerId = partnerId
+            }, ct);
+        }
+
+        return (plan, sampling);
+    }
+
+    public static decimal? ComputePlanLineSampleQty(
+        ResolvedInspectPlanDto plan,
+        SamplingCalculateResult? sampling,
+        decimal lotQty)
+    {
+        if (sampling is not null)
+        {
+            return sampling.SampleQty;
+        }
+
+        if (lotQty <= 0m)
+        {
+            return null;
+        }
+
+        var mode = QmsSamplingModes.Normalize(plan.SamplingMode);
+        if (mode == QmsSamplingModes.Fixed && plan.FixedSampleQty is > 0m)
+        {
+            return Math.Min(lotQty, Math.Ceiling(plan.FixedSampleQty.Value));
+        }
+
+        if (mode == QmsSamplingModes.Percent && plan.SamplePercent is > 0m)
+        {
+            return Math.Min(lotQty, Math.Max(1m, Math.Ceiling(lotQty * plan.SamplePercent.Value / 100m)));
+        }
+
+        return null;
+    }
+
+    public static List<WmsPurIqcItem> BuildIqcItemsFromPlan(
+        long tenantId,
+        long orgId,
+        long userId,
+        long iqcHeaderId,
+        long iqcLineId,
+        long materialId,
+        decimal lotQty,
+        ResolvedInspectPlanDto plan,
+        SamplingCalculateResult? headerSampling,
+        DateTime now)
+    {
+        var list = new List<WmsPurIqcItem>(plan.Items.Count);
+        var defaultSampleQty = ComputePlanLineSampleQty(plan, headerSampling, lotQty) ?? lotQty;
+        var sort = 1;
+
+        foreach (var item in plan.Items)
+        {
+            var itemMode = string.IsNullOrWhiteSpace(item.SamplingMode)
+                ? (headerSampling?.SamplingMode ?? plan.SamplingMode)
+                : item.SamplingMode.Trim().ToLowerInvariant();
+
+            decimal samplingValue;
+            decimal sampleQty;
+            if (string.Equals(itemMode, QmsSamplingModes.Percent, StringComparison.OrdinalIgnoreCase))
+            {
+                var pct = item.SamplePercent ?? plan.SamplePercent ?? 0m;
+                samplingValue = pct;
+                sampleQty = pct > 0m && lotQty > 0m
+                    ? Math.Min(lotQty, Math.Max(1m, Math.Ceiling(lotQty * pct / 100m)))
+                    : defaultSampleQty;
+            }
+            else if (string.Equals(itemMode, QmsSamplingModes.Fixed, StringComparison.OrdinalIgnoreCase))
+            {
+                var fixedQty = item.FixedSampleQty ?? plan.FixedSampleQty ?? defaultSampleQty;
+                samplingValue = fixedQty;
+                sampleQty = lotQty > 0m ? Math.Min(lotQty, fixedQty) : fixedQty;
+            }
+            else
+            {
+                samplingValue = item.Aql ?? plan.DefaultAql;
+                sampleQty = defaultSampleQty;
+            }
+
+            decimal? stdValue = null;
+            if (!string.IsNullOrWhiteSpace(item.TargetValue)
+                && decimal.TryParse(item.TargetValue.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedStd))
+            {
+                stdValue = parsedStd;
+            }
+
+            var kind = string.Equals(item.InspectType, QmsInspectTypes.Quantitative, StringComparison.OrdinalIgnoreCase)
+                ? InspectItemKinds.Measure
+                : InspectItemKinds.Count;
+
+            list.Add(new WmsPurIqcItem
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenantId,
+                OrgId = orgId,
+                CreatedBy = userId,
+                CreatedAt = now,
+                UpdatedBy = userId,
+                UpdatedAt = now,
+                IsDeleted = false,
+                HeaderId = iqcHeaderId,
+                LineId = iqcLineId,
+                Sort = sort++,
+                MaterialId = materialId,
+                InspectItemId = item.InspectItemId ?? 0L,
+                InspectItemCode = item.ItemCode,
+                InspectItemName = item.ItemName,
+                Kind = kind,
+                SamplingMode = itemMode,
+                SamplingValue = samplingValue,
+                SampleQty = sampleQty,
+                StdValue = stdValue,
+                Upper = item.UpperLimit,
+                Lower = item.LowerLimit,
+                Result = PurchaseIqcItemResults.Pending
+            });
+        }
+
+        return list;
+    }
 }
 
 /// <summary>
@@ -320,6 +490,8 @@ internal static class PurchaseExtensionHelper
 /// </summary>
 public sealed class ReceiveAutoIqcExtension(
     ISerialNumberGenerator serialGenerator,
+    IInspectPlanService? inspectPlanService = null,
+    ISamplingEngine? samplingEngine = null,
     TimeProvider? timeProvider = null) : IDocumentExtension
 {
     private const string LinkedDraftIqcIdsKey = "PurReceive.LinkedDraftIqcIds";
@@ -517,6 +689,34 @@ public sealed class ReceiveAutoIqcExtension(
             return;
         }
 
+        var resolvedByLineId = new Dictionary<long, (ResolvedInspectPlanDto? Plan, SamplingCalculateResult? Sampling)>(linesNeedingIqc.Count);
+        foreach (var rcvLine in linesNeedingIqc)
+        {
+            resolvedByLineId[rcvLine.Id] = await PurchaseExtensionHelper.ResolveIqcPlanAndSamplingAsync(
+                inspectPlanService,
+                samplingEngine,
+                db,
+                rcvLine.MaterialId,
+                doc.PartnerId,
+                rcvLine.Qty,
+                now,
+                ct);
+        }
+
+        var primaryMatched = resolvedByLineId.Values.FirstOrDefault(x => x.Plan is not null);
+        decimal? totalPlanSampleQty = null;
+        foreach (var rcvLine in linesNeedingIqc)
+        {
+            if (resolvedByLineId.TryGetValue(rcvLine.Id, out var pair) && pair.Plan is not null)
+            {
+                var lineSampleQty = PurchaseExtensionHelper.ComputePlanLineSampleQty(pair.Plan, pair.Sampling, rcvLine.Qty);
+                if (lineSampleQty.HasValue)
+                {
+                    totalPlanSampleQty = (totalPlanSampleQty ?? 0m) + lineSampleQty.Value;
+                }
+            }
+        }
+
         var iqcHeaderId = SnowFlakeSingle.Instance.NextId();
         var iqcDocNo = await serialGenerator.NextAsync(
             context.TenantId,
@@ -558,6 +758,15 @@ public sealed class ReceiveAutoIqcExtension(
             InspectDate = now,
             RecheckCount = 0,
             Conclusion = PurchaseIqcConclusions.Pending,
+            InspectPlanId = primaryMatched.Plan?.PlanId,
+            InspectPlanCode = primaryMatched.Plan?.PlanCode,
+            InspectPlanVersion = primaryMatched.Plan?.Version,
+            SamplingMode = primaryMatched.Sampling?.SamplingMode ?? primaryMatched.Plan?.SamplingMode,
+            SampleQty = totalPlanSampleQty,
+            AqlCodeLetter = primaryMatched.Sampling?.CodeLetter,
+            AqlAc = primaryMatched.Sampling?.Ac,
+            AqlRe = primaryMatched.Sampling?.Re,
+            AqlSeverity = primaryMatched.Sampling?.Severity,
             Remark = $"暂收单 {doc.DocNo} 自动生成"
         };
         await db.Insertable(iqcHeader).ExecuteCommandAsync(ct);
@@ -586,6 +795,11 @@ public sealed class ReceiveAutoIqcExtension(
         var bcSort = 1;
         foreach (var rcvLine in linesNeedingIqc)
         {
+            resolvedByLineId.TryGetValue(rcvLine.Id, out var matchedPair);
+            var lineInspectQty = matchedPair.Plan is not null
+                ? (PurchaseExtensionHelper.ComputePlanLineSampleQty(matchedPair.Plan, matchedPair.Sampling, rcvLine.Qty) ?? rcvLine.Qty)
+                : rcvLine.Qty;
+
             var iqcLineId = SnowFlakeSingle.Instance.NextId();
             iqcLinesToInsert.Add(new WmsPurIqcLine
             {
@@ -612,47 +826,64 @@ public sealed class ReceiveAutoIqcExtension(
                 SourceLineId = rcvLine.Id,
                 ReceiveId = doc.Id,
                 ReceiveLineId = rcvLine.Id,
-                InspectQty = rcvLine.Qty,
+                InspectQty = lineInspectQty,
                 RecheckCount = 0,
                 Conclusion = PurchaseIqcConclusions.Pending,
                 Remark = rcvLine.Remark
             });
 
-            var matConfigs = inspectConfigs.Where(c => c.HeaderId == rcvLine.MaterialId).ToList();
-            var itemSort = 1;
-            foreach (var cfg in matConfigs)
+            if (matchedPair.Plan is { Items.Count: > 0 })
             {
-                inspectItemsById.TryGetValue(cfg.InspectItemId, out var qItem);
-                var sampleQty = string.Equals(cfg.SamplingMode, MaterialSamplingModes.Percent, StringComparison.OrdinalIgnoreCase)
-                    ? Math.Round(rcvLine.Qty * cfg.SamplingValue / 100m, 4, MidpointRounding.AwayFromZero)
-                    : Math.Min(rcvLine.Qty, cfg.SamplingValue);
-
-                iqcItemsToInsert.Add(new WmsPurIqcItem
+                iqcItemsToInsert.AddRange(PurchaseExtensionHelper.BuildIqcItemsFromPlan(
+                    context.TenantId,
+                    context.OrgId,
+                    context.UserId,
+                    iqcHeaderId,
+                    iqcLineId,
+                    rcvLine.MaterialId,
+                    rcvLine.Qty,
+                    matchedPair.Plan,
+                    matchedPair.Sampling,
+                    now));
+            }
+            else
+            {
+                var matConfigs = inspectConfigs.Where(c => c.HeaderId == rcvLine.MaterialId).ToList();
+                var itemSort = 1;
+                foreach (var cfg in matConfigs)
                 {
-                    Id = SnowFlakeSingle.Instance.NextId(),
-                    TenantId = context.TenantId,
-                    OrgId = context.OrgId,
-                    CreatedBy = context.UserId,
-                    CreatedAt = now,
-                    UpdatedBy = context.UserId,
-                    UpdatedAt = now,
-                    IsDeleted = false,
-                    HeaderId = iqcHeaderId,
-                    LineId = iqcLineId,
-                    Sort = itemSort++,
-                    MaterialId = rcvLine.MaterialId,
-                    InspectItemId = cfg.InspectItemId,
-                    InspectItemCode = qItem?.Code ?? string.Empty,
-                    InspectItemName = qItem?.Name ?? string.Empty,
-                    Kind = qItem?.Kind ?? InspectItemKinds.Count,
-                    SamplingMode = cfg.SamplingMode,
-                    SamplingValue = cfg.SamplingValue,
-                    SampleQty = sampleQty,
-                    StdValue = qItem?.StdValue,
-                    Upper = qItem?.Upper,
-                    Lower = qItem?.Lower,
-                    Result = PurchaseIqcItemResults.Pending
-                });
+                    inspectItemsById.TryGetValue(cfg.InspectItemId, out var qItem);
+                    var sampleQty = string.Equals(cfg.SamplingMode, MaterialSamplingModes.Percent, StringComparison.OrdinalIgnoreCase)
+                        ? Math.Round(rcvLine.Qty * cfg.SamplingValue / 100m, 4, MidpointRounding.AwayFromZero)
+                        : Math.Min(rcvLine.Qty, cfg.SamplingValue);
+
+                    iqcItemsToInsert.Add(new WmsPurIqcItem
+                    {
+                        Id = SnowFlakeSingle.Instance.NextId(),
+                        TenantId = context.TenantId,
+                        OrgId = context.OrgId,
+                        CreatedBy = context.UserId,
+                        CreatedAt = now,
+                        UpdatedBy = context.UserId,
+                        UpdatedAt = now,
+                        IsDeleted = false,
+                        HeaderId = iqcHeaderId,
+                        LineId = iqcLineId,
+                        Sort = itemSort++,
+                        MaterialId = rcvLine.MaterialId,
+                        InspectItemId = cfg.InspectItemId,
+                        InspectItemCode = qItem?.Code ?? string.Empty,
+                        InspectItemName = qItem?.Name ?? string.Empty,
+                        Kind = qItem?.Kind ?? InspectItemKinds.Count,
+                        SamplingMode = cfg.SamplingMode,
+                        SamplingValue = cfg.SamplingValue,
+                        SampleQty = sampleQty,
+                        StdValue = qItem?.StdValue,
+                        Upper = qItem?.Upper,
+                        Lower = qItem?.Lower,
+                        Result = PurchaseIqcItemResults.Pending
+                    });
+                }
             }
 
             foreach (var bc in doc.GetBarcodesForLine(rcvLine.Id))
@@ -831,6 +1062,9 @@ public sealed class IqcSyncReceiveExtension(
     IInventoryPostingKernel? postingKernel = null,
     ITaskService? taskService = null,
     ISerialNumberGenerator? serialGenerator = null,
+    IInspectPlanService? inspectPlanService = null,
+    ISamplingEngine? samplingEngine = null,
+    IQmNcService? ncService = null,
     TimeProvider? timeProvider = null) : IDocumentExtension
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
@@ -904,7 +1138,11 @@ public sealed class IqcSyncReceiveExtension(
 
     public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
     {
-        if (context.Action == DocAction.Audit)
+        if (context.Action == DocAction.Save)
+        {
+            await HandleAfterSaveAsync(context, ct);
+        }
+        else if (context.Action == DocAction.Audit)
         {
             await HandleAfterAuditAsync(context, ct);
         }
@@ -912,6 +1150,128 @@ public sealed class IqcSyncReceiveExtension(
         {
             await HandleAfterUnauditAsync(context, ct);
         }
+    }
+
+    private async Task HandleAfterSaveAsync(DocumentExtensionContext context, CancellationToken ct)
+    {
+        var doc = context.Document;
+        if (doc.Id <= 0 || doc.Lines.Count == 0 || inspectPlanService is null)
+        {
+            return;
+        }
+
+        if (PurchaseGateHelper.ReadLong(doc.ExtraFields, "inspect_plan_id") is > 0)
+        {
+            return;
+        }
+
+        var db = context.Db;
+        var hasExistingItems = await db.Queryable<WmsPurIqcItem>()
+            .AnyAsync(i => i.HeaderId == doc.Id && i.TenantId == context.TenantId && !i.IsDeleted, ct);
+        if (hasExistingItems)
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var resolvedPairs = new List<(DocumentLine Line, ResolvedInspectPlanDto Plan, SamplingCalculateResult? Sampling)>();
+        foreach (var line in doc.Lines)
+        {
+            var (plan, sampling) = await PurchaseExtensionHelper.ResolveIqcPlanAndSamplingAsync(
+                inspectPlanService,
+                samplingEngine,
+                db,
+                line.MaterialId,
+                doc.PartnerId,
+                line.Qty,
+                now,
+                ct);
+            if (plan is not null)
+            {
+                resolvedPairs.Add((line, plan, sampling));
+            }
+        }
+
+        if (resolvedPairs.Count == 0)
+        {
+            return;
+        }
+
+        var primary = resolvedPairs[0];
+        decimal? totalSampleQty = null;
+        var itemsToInsert = new List<WmsPurIqcItem>();
+
+        foreach (var (line, plan, sampling) in resolvedPairs)
+        {
+            var lineSampleQty = PurchaseExtensionHelper.ComputePlanLineSampleQty(plan, sampling, line.Qty);
+            if (lineSampleQty.HasValue)
+            {
+                totalSampleQty = (totalSampleQty ?? 0m) + lineSampleQty.Value;
+                await db.Updateable<WmsPurIqcLine>()
+                    .SetColumns(l => new WmsPurIqcLine
+                    {
+                        InspectQty = lineSampleQty.Value,
+                        UpdatedBy = context.UserId,
+                        UpdatedAt = now
+                    })
+                    .Where(l => l.Id == line.Id && l.TenantId == context.TenantId && !l.IsDeleted)
+                    .ExecuteCommandAsync(ct);
+                line.ExtraFields["inspect_qty"] = lineSampleQty.Value;
+            }
+
+            if (plan.Items.Count > 0)
+            {
+                itemsToInsert.AddRange(PurchaseExtensionHelper.BuildIqcItemsFromPlan(
+                    context.TenantId,
+                    context.OrgId,
+                    context.UserId,
+                    doc.Id,
+                    line.Id,
+                    line.MaterialId,
+                    line.Qty,
+                    plan,
+                    sampling,
+                    now));
+            }
+        }
+
+        if (itemsToInsert.Count > 0)
+        {
+            await db.Insertable(itemsToInsert).ExecuteCommandAsync(ct);
+        }
+
+        var samplingMode = primary.Sampling?.SamplingMode ?? primary.Plan.SamplingMode;
+        var aqlCodeLetter = primary.Sampling?.CodeLetter;
+        var aqlAc = primary.Sampling?.Ac;
+        var aqlRe = primary.Sampling?.Re;
+        var aqlSeverity = primary.Sampling?.Severity;
+        await db.Updateable<WmsPurIqcHeader>()
+            .SetColumns(h => new WmsPurIqcHeader
+            {
+                InspectPlanId = primary.Plan.PlanId,
+                InspectPlanCode = primary.Plan.PlanCode,
+                InspectPlanVersion = primary.Plan.Version,
+                SamplingMode = samplingMode,
+                SampleQty = totalSampleQty,
+                AqlCodeLetter = aqlCodeLetter,
+                AqlAc = aqlAc,
+                AqlRe = aqlRe,
+                AqlSeverity = aqlSeverity,
+                UpdatedBy = context.UserId,
+                UpdatedAt = now
+            })
+            .Where(h => h.Id == doc.Id && h.TenantId == context.TenantId && !h.IsDeleted)
+            .ExecuteCommandAsync(ct);
+
+        doc.ExtraFields["inspect_plan_id"] = primary.Plan.PlanId;
+        doc.ExtraFields["inspect_plan_code"] = primary.Plan.PlanCode;
+        doc.ExtraFields["inspect_plan_version"] = primary.Plan.Version;
+        doc.ExtraFields["sampling_mode"] = samplingMode;
+        doc.ExtraFields["sample_qty"] = totalSampleQty;
+        doc.ExtraFields["aql_code_letter"] = aqlCodeLetter;
+        doc.ExtraFields["aql_ac"] = aqlAc;
+        doc.ExtraFields["aql_re"] = aqlRe;
+        doc.ExtraFields["aql_severity"] = aqlSeverity;
     }
 
     private async Task HandleAfterAuditAsync(DocumentExtensionContext context, CancellationToken ct)
@@ -953,6 +1313,82 @@ public sealed class IqcSyncReceiveExtension(
         await SyncLinkedReceiveLinesAsync(db, context.TenantId, context.UserId, doc.Id, doc.Lines, now, ct);
         await ApplyBarcodeInspectionAsync(db, doc, context.Opinion, ct);
         await FreezeUnqualifiedAndCreateReviewsAsync(context, now, ct);
+        await RecordIqcAqlResultsAsync(context, ct);
+        if (totalUnqual > 0m)
+        {
+            await EnsureIqcNcCreatedAsync(context, now, ct);
+        }
+    }
+
+    private async Task RecordIqcAqlResultsAsync(DocumentExtensionContext context, CancellationToken ct)
+    {
+        if (samplingEngine is null || !context.Db.DbMaintenance.IsAnyTable("qm_aql_switch_state", false))
+        {
+            return;
+        }
+
+        var doc = context.Document;
+        foreach (var grp in doc.Lines.Where(l => l.MaterialId > 0).GroupBy(l => l.MaterialId))
+        {
+            var passed = grp.All(l => l.UnqualifiedQty <= 0m);
+            await samplingEngine.RecordInspectionResultAsync(new RecordInspectionResultRequest
+            {
+                Stage = QmsStages.Iqc,
+                MaterialId = grp.Key,
+                PartnerId = doc.PartnerId,
+                Accepted = passed,
+                DocNo = doc.DocNo
+            }, ct);
+        }
+    }
+
+    private async Task EnsureIqcNcCreatedAsync(
+        DocumentExtensionContext context,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var db = context.Db;
+        if (ncService is null || !db.DbMaintenance.IsAnyTable("qm_nc", false))
+        {
+            return;
+        }
+
+        var doc = context.Document;
+        var existingNc = await db.Queryable<QmNonconformance>()
+            .Where(n => n.TenantId == context.TenantId
+                     && !n.IsDeleted
+                     && n.SourceDocPage == PurchaseDocTypes.Iqc
+                     && n.SourceDocId == doc.Id)
+            .OrderBy(n => n.Id)
+            .FirstAsync(ct);
+
+        long ncId;
+        if (existingNc is not null)
+        {
+            ncId = existingNc.Id;
+        }
+        else
+        {
+            var createdNc = await ncService.CreateFromSourceAsync(new CreateNcFromSourceRequest
+            {
+                SourceStage = QmsNcSourceStages.Iqc,
+                SourceDocPage = PurchaseDocTypes.Iqc,
+                SourceDocId = doc.Id,
+                OwnerUserId = context.UserId > 0 ? context.UserId : null
+            }, ct);
+            ncId = createdNc.Id;
+        }
+
+        doc.ExtraFields["nc_id"] = ncId;
+        await db.Updateable<WmsPurIqcHeader>()
+            .SetColumns(h => new WmsPurIqcHeader
+            {
+                NcId = ncId,
+                UpdatedBy = context.UserId,
+                UpdatedAt = now
+            })
+            .Where(h => h.Id == doc.Id && h.TenantId == context.TenantId && !h.IsDeleted)
+            .ExecuteCommandAsync(ct);
     }
 
     private async Task HandleAfterUnauditAsync(DocumentExtensionContext context, CancellationToken ct)
