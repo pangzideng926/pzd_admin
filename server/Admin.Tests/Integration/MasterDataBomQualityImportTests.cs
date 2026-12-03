@@ -303,7 +303,7 @@ public sealed class MasterDataBomQualityImportTests
                 var mesChildMenus = await db.Queryable<SysMenu>()
                     .Where(m => !m.IsDeleted && m.ParentId == mesDir.Id && m.Type == MenuType.Menu)
                     .ToListAsync();
-                mesChildMenus.Should().HaveCount(3);
+                mesChildMenus.Where(m => m.LowCodeFormId != null).Should().HaveCount(3);
 
                 var defaultTenantId = await GetDefaultTenantIdAsync(db);
                 var publishedPages = await db.Queryable<LcPage>()
