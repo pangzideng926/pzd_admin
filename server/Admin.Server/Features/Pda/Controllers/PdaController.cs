@@ -86,6 +86,17 @@ public sealed class PdaController(
         return ApiResult.Ok(await pdaAppService.ExecuteDocumentActionAsync(docType, id, actionCode, request, key, Response, ct));
     }
 
+    [HttpPost("documents/pur_iqc/{id:long}/inspect")]
+    [OpLog("PDA来料检验提交", "PDA质检")]
+    public async Task<ApiResult<PdaCommandResponseDto<DocumentCommandResult>>> InspectIqc(
+        long id,
+        [FromBody] PdaIqcInspectRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.InspectIqcAsync(id, request, key, Response, ct));
+    }
+
     [HttpPost("stocktake/{planId:long}/count")]
     [OpLog("PDA盘点录入提交", "PDA作业")]
     public async Task<ApiResult<PdaCommandResponseDto<DocumentCommandResult>>> SubmitStocktakeCount(
@@ -186,6 +197,14 @@ public sealed class PdaController(
         [FromQuery] InventoryBalancePageQuery query,
         CancellationToken ct)
         => ApiResult.Ok(await pdaAppService.GetInventoryBalancesAsync(query, ct));
+
+    [HttpGet("inventory/available-lots")]
+    public async Task<ApiResult<List<PdaAvailableLotDto>>> GetAvailableLots(
+        [FromQuery] long? materialId = null,
+        [FromQuery] long? warehouseId = null,
+        [FromQuery] string? keyword = null,
+        CancellationToken ct = default)
+        => ApiResult.Ok(await pdaAppService.GetAvailableLotsAsync(materialId ?? 0, warehouseId, keyword, ct));
 
     [HttpGet("barcodes/{code}")]
     [Permission("barcode:barcode:select")]

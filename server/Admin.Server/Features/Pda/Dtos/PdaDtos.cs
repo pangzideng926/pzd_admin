@@ -17,6 +17,7 @@ public sealed class PdaCommandResponseDto<T>
     public string IdempotencyKey { get; init; } = string.Empty;
     public string CommandType { get; init; } = string.Empty;
     public DateTime ExecutedAt { get; init; }
+    public string? DocNo { get; set; }
     public T Data { get; init; } = default!;
     public IReadOnlyList<BcBarcodeDto> GeneratedBarcodes { get; init; } = [];
 }
@@ -139,8 +140,27 @@ public sealed class PdaScanCheckResultDto
     public ScanWarehouseDto? Warehouse { get; init; }
     public ScanLocationDto? Location { get; init; }
     public ScanDocumentDto? Document { get; init; }
+    public PdaAvailableLotDto? Lot { get; set; }
     public long? MatchedLineId { get; init; }
     public IReadOnlyList<string> Warnings { get; init; } = [];
+}
+
+/// <summary>PDA 在库可用批次 DTO（FEFO/FIFO 排序）。</summary>
+public sealed class PdaAvailableLotDto
+{
+    public long MaterialId { get; init; }
+    public string MaterialCode { get; init; } = string.Empty;
+    public string MaterialName { get; init; } = string.Empty;
+    public long WarehouseId { get; init; }
+    public string WarehouseCode { get; init; } = string.Empty;
+    public string WarehouseName { get; init; } = string.Empty;
+    public long LocationId { get; init; }
+    public string LocationCode { get; init; } = string.Empty;
+    public string LocationName { get; init; } = string.Empty;
+    public string LotNo { get; init; } = string.Empty;
+    public decimal OnHand { get; init; }
+    public decimal Available { get; init; }
+    public DateTime? ExpireDate { get; init; }
 }
 
 /// <summary>
@@ -213,6 +233,8 @@ public sealed class PdaDocumentLineDetailDto
     public string MaterialName { get; init; } = string.Empty;
     public string? MaterialSpec { get; init; }
     public string? ControlType { get; init; }
+    public string? InspectMode { get; set; }
+    public decimal RemainingQty { get; init; }
     public string? UomCode { get; init; }
     public string? UomName { get; init; }
     public string? WarehouseCode { get; init; }
@@ -468,4 +490,23 @@ public sealed class PdaReplenishExecuteRequest
     public List<Admin.Server.Features.Inventory.Dtos.BarcodePostingSpec>? Barcodes { get; set; }
     public string? Remark { get; set; }
     public string? BizDedupKey { get; set; }
+}
+
+/// <summary>PDA 来料检验多行提交与一键审核请求。</summary>
+public sealed class PdaIqcInspectRequest
+{
+    public int? ExpectedVersion { get; set; }
+    public string? Conclusion { get; set; }
+    public string? DefectDesc { get; set; }
+    public string? Remark { get; set; }
+    public List<PdaIqcInspectLineRequest> Lines { get; set; } = [];
+}
+
+/// <summary>PDA 来料检验单明细行检验结果请求。</summary>
+public sealed class PdaIqcInspectLineRequest
+{
+    public long LineId { get; set; }
+    public decimal QualifiedQty { get; set; }
+    public decimal UnqualifiedQty { get; set; }
+    public string? DefectDesc { get; set; }
 }

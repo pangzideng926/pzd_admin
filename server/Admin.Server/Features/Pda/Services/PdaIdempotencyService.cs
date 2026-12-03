@@ -4,6 +4,7 @@ using Admin.Framework.Persistence;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.Barcode.Dtos;
+using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.Pda.Dtos;
 using Microsoft.AspNetCore.Http;
@@ -107,6 +108,7 @@ public sealed class PdaIdempotencyService(
 
             var (data, generatedBarcodes) = await action();
             var now = _timeProvider.GetUtcNow().UtcDateTime;
+            var docNo = ResolveDocNo(data);
 
             var snapshot = new PdaCommandResponseDto<T>
             {
@@ -114,6 +116,7 @@ public sealed class PdaIdempotencyService(
                 IdempotencyKey = key,
                 CommandType = cmdType,
                 ExecutedAt = now,
+                DocNo = docNo,
                 Data = data,
                 GeneratedBarcodes = generatedBarcodes ?? []
             };
@@ -257,6 +260,7 @@ public sealed class PdaIdempotencyService(
                 IdempotencyKey = existing.IdempotencyKey,
                 CommandType = existing.CommandType,
                 ExecutedAt = existing.CreatedAt,
+                DocNo = !string.IsNullOrWhiteSpace(stored.DocNo) ? stored.DocNo : ResolveDocNo(stored.Data),
                 Data = stored.Data,
                 GeneratedBarcodes = stored.GeneratedBarcodes ?? []
             };
@@ -315,4 +319,9 @@ public sealed class PdaIdempotencyService(
             IdempotencyKey = key,
             Message = "服务端未收到该笔提交记录，确认后可重新作业"
         };
+
+    private static string? ResolveDocNo<T>(T data)
+        => data is DocumentCommandResult docCmd && !string.IsNullOrWhiteSpace(docCmd.Document?.DocNo)
+            ? docCmd.Document.DocNo
+            : null;
 }

@@ -12,6 +12,7 @@ using Admin.Server.Features.Barcode.Entities;
 using Admin.Server.Features.Barcode.Services;
 using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.Inventory.Dtos;
+using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.Inventory.Services;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.Transitions;
@@ -30,6 +31,8 @@ using Admin.Server.Features.System.Users.Entities;
 using Admin.Server.Features.Warehouse.Picking.Dtos;
 using Admin.Server.Features.Warehouse.Picking.Entities;
 using Admin.Server.Features.Warehouse.Picking.Services;
+using Admin.Server.Features.Warehouse.Purchase.Entities;
+using Admin.Server.Features.Warehouse.Purchase.Gates;
 using Admin.Server.Features.Warehouse.PutawayReplenish.Dtos;
 using Admin.Server.Features.Warehouse.PutawayReplenish.Entities;
 using Admin.Server.Features.Warehouse.PutawayReplenish.Services;
@@ -140,9 +143,19 @@ public sealed partial class PdaAppService(
             throw new BizException("扫码内容不能为空", StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest);
         }
 
+        var effectiveDocTypePre = request.GetEffectiveDocType();
         var resolved = await scanResolver.ResolveAsync(raw, request.WarehouseId, ct);
         if (!resolved.Matched)
         {
+            if (string.Equals(effectiveDocTypePre, "sal_delivery", StringComparison.OrdinalIgnoreCase))
+            {
+                var lotMatch = await TryBuildLotScanResultAsync(raw, request, ct);
+                if (lotMatch is not null)
+                {
+                    return lotMatch;
+                }
+            }
+
             return new PdaScanCheckResultDto
             {
                 Valid = false,
@@ -286,6 +299,17 @@ public sealed partial class PdaAppService(
             if (mismatchReason is not null)
             {
                 return BuildInvalidScan(resolved, "material_mismatch", mismatchReason);
+            }
+        }
+
+        // 4b. 暂收入库扫码预检：立即拦截需检/严控物料 (#108)
+        if (isItemOrBarcodeScan
+            && string.Equals(effectiveDocType, PurchaseDocTypes.TempReceipt, StringComparison.OrdinalIgnoreCase))
+        {
+            var inspectRequiredReason = await CheckTempReceiptInspectRequiredAsync(request, resolved, ct);
+            if (inspectRequiredReason is not null)
+            {
+                return BuildInvalidScan(resolved, "inspect_required", inspectRequiredReason);
             }
         }
 
@@ -527,6 +551,29 @@ public sealed partial class PdaAppService(
             : (await db.Queryable<MdPartner>().Where(p => partnerIds.Contains(p.Id)).ToListAsync(ct))
                 .ToDictionary(p => p.Id);
 
+        if (string.Equals(def.Code, PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase))
+        {
+            doc.ExtraFields.TryAdd("inspect_plan_code", null);
+            doc.ExtraFields.TryAdd("sampling_mode", null);
+            doc.ExtraFields.TryAdd("sample_qty", null);
+            doc.ExtraFields.TryAdd("aql_code_letter", null);
+            doc.ExtraFields.TryAdd("aql_ac", null);
+            doc.ExtraFields.TryAdd("aql_re", null);
+            doc.ExtraFields.TryAdd("aql_severity", null);
+            doc.ExtraFields.TryAdd("conclusion", PurchaseIqcConclusions.Pending);
+            doc.ExtraFields.TryAdd("defect_desc", null);
+        }
+
+        var detailTenantId = doc.TenantId > 0 ? doc.TenantId : ResolveTenantId();
+        var usePurchaseRealRemaining = string.Equals(def.Code, PurchaseDocTypes.Order, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(def.Code, PurchaseDocTypes.Delivery, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(def.Code, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase)
+            || (string.Equals(def.Code, PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase) && doc.DocStatus == DocStatuses.Audited);
+
+        var realRemainingMap = usePurchaseRealRemaining
+            ? await ComputePurchaseLineRemainingMapAsync(def.Code, doc.Lines.Select(l => l.Id).ToList(), detailTenantId, ct)
+            : [];
+
         var lineDetails = doc.Lines.Select(l =>
         {
             matMap.TryGetValue(l.MaterialId, out var mat);
@@ -563,6 +610,14 @@ public sealed partial class PdaAppService(
                 locMap.TryGetValue(l.ToLocationId.Value, out toLoc);
             }
 
+            if (string.Equals(def.Code, PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase))
+            {
+                l.ExtraFields.TryAdd("inspect_qty", 0m);
+                l.ExtraFields["qualified_qty"] = l.QualifiedQty;
+                l.ExtraFields["unqualified_qty"] = l.UnqualifiedQty;
+                l.ExtraFields.TryAdd("defect_desc", null);
+            }
+
             return new PdaDocumentLineDetailDto
             {
                 Line = l,
@@ -570,6 +625,10 @@ public sealed partial class PdaAppService(
                 MaterialName = mat?.Name ?? string.Empty,
                 MaterialSpec = mat?.Spec,
                 ControlType = mat?.ControlType,
+                InspectMode = mat?.InspectMode,
+                RemainingQty = realRemainingMap.TryGetValue(l.Id, out var realRem)
+                    ? realRem
+                    : Math.Max(0m, l.Qty - l.ExecutedQty),
                 UomCode = uom?.Code,
                 UomName = uom?.Name,
                 WarehouseCode = wh?.Code,
@@ -768,6 +827,208 @@ public sealed partial class PdaAppService(
             },
             response,
             ct);
+    }
+
+    public async Task<PdaCommandResponseDto<DocumentCommandResult>> InspectIqcAsync(
+        long id,
+        PdaIqcInspectRequest request,
+        string idempotencyKey,
+        HttpResponse? response = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await EnsurePermissionAsync($"lc:{PurchaseDocTypes.Iqc}:{PermissionActions.Update}", ct);
+        await EnsurePermissionAsync($"lc:{PurchaseDocTypes.Iqc}:{PermissionActions.Audit}", ct);
+
+        return await idempotencyService.ExecuteIdempotentAsync(
+            PurchaseDocTypes.Iqc,
+            "pda:iqc:inspect",
+            idempotencyKey,
+            null,
+            async () =>
+            {
+                var def = docTypeRegistry.GetRequired(PurchaseDocTypes.Iqc);
+                var doc = await documentCommands.GetByIdAsync(def.Code, id, ct)
+                    ?? throw new BizException("来料检验单不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+                EnsureDocumentWarehouseAccess(doc);
+
+                if (doc.DocStatus is DocStatuses.Audited or DocStatuses.Closed)
+                {
+                    throw new BizException($"来料检验单「{doc.DocNo}」已审核，不能重复提交检验结果", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                }
+
+                if (request.ExpectedVersion.HasValue && doc.Version != request.ExpectedVersion.Value)
+                {
+                    throw new BizException("单据已被他人修改，请刷新后重试", StatusCodes.Status409Conflict, StatusCodes.Status409Conflict);
+                }
+
+                var reqLines = request.Lines ?? [];
+                if (reqLines.Count == 0)
+                {
+                    throw new BizException("请至少提交一条来料检验明细结果", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                }
+
+                var lineMap = doc.Lines.ToDictionary(l => l.Id);
+                var seenLineIds = new HashSet<long>();
+                for (var i = 0; i < reqLines.Count; i++)
+                {
+                    var reqLine = reqLines[i];
+                    if (!seenLineIds.Add(reqLine.LineId))
+                    {
+                        throw new BizException($"检验明细行 {reqLine.LineId} 不能重复提交", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                    }
+
+                    if (!lineMap.TryGetValue(reqLine.LineId, out var target))
+                    {
+                        throw new BizException($"来料检验明细行 {reqLine.LineId} 不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+                    }
+
+                    if (reqLine.QualifiedQty < 0m || reqLine.UnqualifiedQty < 0m)
+                    {
+                        throw new BizException($"第 {i + 1} 行合格数量与不合格数量不能为负数", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                    }
+
+                    var lineInspectQty = reqLine.QualifiedQty + reqLine.UnqualifiedQty;
+                    if (lineInspectQty <= 0m)
+                    {
+                        throw new BizException($"第 {i + 1} 行合格数量与不合格数量之和必须大于 0", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                    }
+
+                    if (lineInspectQty > target.Qty)
+                    {
+                        throw new BizException($"第 {i + 1} 行合格数量与不合格数量之和不能超过待检数量 {target.Qty:0.######}", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                    }
+
+                    target.QualifiedQty = reqLine.QualifiedQty;
+                    target.UnqualifiedQty = reqLine.UnqualifiedQty;
+                    target.ExtraFields["inspect_qty"] = lineInspectQty;
+                    target.ExtraFields["conclusion"] = ResolveIqcConclusion(reqLine.QualifiedQty, reqLine.UnqualifiedQty);
+                    if (reqLine.DefectDesc is not null)
+                    {
+                        target.ExtraFields["defect_desc"] = string.IsNullOrWhiteSpace(reqLine.DefectDesc)
+                            ? null
+                            : reqLine.DefectDesc.Trim();
+                    }
+                }
+
+                var totalQual = doc.Lines.Sum(l => l.QualifiedQty);
+                var totalUnqual = doc.Lines.Sum(l => l.UnqualifiedQty);
+                var derivedConclusion = ResolveIqcConclusion(totalQual, totalUnqual);
+
+                string finalConclusion;
+                if (!string.IsNullOrWhiteSpace(request.Conclusion))
+                {
+                    finalConclusion = request.Conclusion.Trim().ToLowerInvariant();
+                    if (finalConclusion is not (PurchaseIqcConclusions.Qualified or PurchaseIqcConclusions.PartialQualified or PurchaseIqcConclusions.Unqualified))
+                    {
+                        throw new BizException("检验结论必须为 qualified、partial_qualified 或 unqualified", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                    }
+
+                    if (!string.Equals(derivedConclusion, PurchaseIqcConclusions.Pending, StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(finalConclusion, derivedConclusion, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new BizException($"表头检验结论 '{finalConclusion}' 与明细数量推导结论 '{derivedConclusion}' 不一致", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                    }
+                }
+                else
+                {
+                    finalConclusion = derivedConclusion;
+                }
+
+                doc.ExtraFields["conclusion"] = finalConclusion;
+                if (request.DefectDesc is not null)
+                {
+                    doc.ExtraFields["defect_desc"] = string.IsNullOrWhiteSpace(request.DefectDesc)
+                        ? null
+                        : request.DefectDesc.Trim();
+                }
+
+                if (!string.IsNullOrWhiteSpace(request.Remark))
+                {
+                    doc.Remark = request.Remark.Trim();
+                }
+
+                if (doc.DocStatus == DocStatuses.Confirmed && doc.CanTransition(def.States, DocAction.Unconfirm))
+                {
+                    var unconfirmRes = await documentCommands.ExecuteActionAsync(new DocumentActionRequest
+                    {
+                        DocType = def.Code,
+                        DocumentId = id,
+                        Action = DocAction.Unconfirm,
+                        ExpectedVersion = doc.Version
+                    }, ct);
+                    doc.DocStatus = unconfirmRes.Document.DocStatus;
+                    doc.Version = unconfirmRes.Document.Version;
+                }
+
+                var res = await documentCommands.SaveAsync(new DocumentSaveRequest
+                {
+                    DocType = def.Code,
+                    Document = doc,
+                    ExpectedVersion = doc.Version
+                }, ct);
+
+                if (res.Document.DocStatus == DocStatuses.Draft && res.Document.CanTransition(def.States, DocAction.Confirm))
+                {
+                    res = await documentCommands.ExecuteActionAsync(new DocumentActionRequest
+                    {
+                        DocType = def.Code,
+                        DocumentId = id,
+                        Action = DocAction.Confirm,
+                        ExpectedVersion = res.Document.Version
+                    }, ct);
+                }
+
+                if (res.Document.DocStatus == DocStatuses.Confirmed && res.Document.CanTransition(def.States, DocAction.Audit))
+                {
+                    res = await documentCommands.ExecuteActionAsync(new DocumentActionRequest
+                    {
+                        DocType = def.Code,
+                        DocumentId = id,
+                        Action = DocAction.Audit,
+                        ExpectedVersion = res.Document.Version
+                    }, ct);
+                }
+
+                return res;
+            },
+            response,
+            ct);
+    }
+
+    private void EnsureDocumentWarehouseAccess(DocumentAggregate doc)
+    {
+        if (!TryGetRestrictedWarehouses(out var allowedWhIds))
+        {
+            return;
+        }
+
+        var hasWarehouseRef = doc.WarehouseId is > 0
+            || doc.ToWarehouseId is > 0
+            || doc.Lines.Any(l => l.WarehouseId is > 0 || l.ToWarehouseId is > 0);
+        if (!hasWarehouseRef)
+        {
+            return;
+        }
+
+        var hasAccess = allowedWhIds.Count > 0 && (
+            (doc.WarehouseId is > 0 && allowedWhIds.Contains(doc.WarehouseId.Value))
+            || (doc.ToWarehouseId is > 0 && allowedWhIds.Contains(doc.ToWarehouseId.Value))
+            || doc.Lines.Any(l => (l.WarehouseId is > 0 && allowedWhIds.Contains(l.WarehouseId.Value))
+                                  || (l.ToWarehouseId is > 0 && allowedWhIds.Contains(l.ToWarehouseId.Value))));
+        if (!hasAccess)
+        {
+            throw new BizException("当前用户无权操作所选仓库的单据", StatusCodes.Status403Forbidden, StatusCodes.Status403Forbidden);
+        }
+    }
+
+    private static string ResolveIqcConclusion(decimal qualifiedQty, decimal unqualifiedQty)
+    {
+        if (qualifiedQty > 0m && unqualifiedQty <= 0m) return PurchaseIqcConclusions.Qualified;
+        if (unqualifiedQty > 0m && qualifiedQty <= 0m) return PurchaseIqcConclusions.Unqualified;
+        if (qualifiedQty > 0m && unqualifiedQty > 0m) return PurchaseIqcConclusions.PartialQualified;
+        return PurchaseIqcConclusions.Pending;
     }
 
     public async Task<PdaCommandResponseDto<DocumentCommandResult>> SubmitStocktakeCountAsync(
@@ -1034,6 +1295,92 @@ public sealed partial class PdaAppService(
         InventoryBalancePageQuery query,
         CancellationToken ct = default)
         => inventoryQuery.GetBalancesAsync(query, ct);
+
+    public async Task<List<PdaAvailableLotDto>> GetAvailableLotsAsync(
+        long materialId,
+        long? warehouseId = null,
+        string? keyword = null,
+        CancellationToken ct = default)
+    {
+        await EnsureAnyPermissionsAsync(
+            ["inv:balance:select", "lc:sal_delivery:select", "lc:sal_delivery:create", "lc:sal_delivery:update"],
+            ct);
+
+        if (materialId <= 0)
+        {
+            return [];
+        }
+
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
+        if (hasWhScope && allowedWhIds.Count == 0)
+        {
+            return [];
+        }
+
+        if (hasWhScope && warehouseId is > 0 && !allowedWhIds.Contains(warehouseId.Value))
+        {
+            return [];
+        }
+
+        var kw = keyword?.Trim();
+        var balances = await db.Queryable<InvBalance>()
+            .Where(b => b.MaterialId == materialId && b.OnHand > 0m && b.LotNo != "")
+            .WhereIF(hasWhScope, b => allowedWhIds.Contains(b.WarehouseId))
+            .WhereIF(warehouseId is > 0, b => b.WarehouseId == warehouseId!.Value)
+            .WhereIF(!string.IsNullOrEmpty(kw), b => b.LotNo.Contains(kw!))
+            .ToListAsync(ct);
+
+        var filtered = balances
+            .Where(b => !string.IsNullOrWhiteSpace(b.LotNo) && b.Available > 0m)
+            .ToList();
+
+        if (filtered.Count == 0)
+        {
+            return [];
+        }
+
+        var mat = await db.Queryable<MdMaterial>().Where(m => m.Id == materialId).FirstAsync(ct);
+        var whIds = filtered.Select(b => b.WarehouseId).Where(id => id > 0).Distinct().ToList();
+        var locIds = filtered.Select(b => b.LocationId).Where(id => id > 0).Distinct().ToList();
+
+        var whMap = whIds.Count == 0
+            ? []
+            : (await db.Queryable<MdWarehouse>().Where(w => whIds.Contains(w.Id)).ToListAsync(ct))
+                .ToDictionary(w => w.Id);
+        var locMap = locIds.Count == 0
+            ? []
+            : (await db.Queryable<MdLocation>().Where(l => locIds.Contains(l.Id)).ToListAsync(ct))
+                .ToDictionary(l => l.Id);
+
+        return filtered
+            .Select(b =>
+            {
+                whMap.TryGetValue(b.WarehouseId, out var wh);
+                locMap.TryGetValue(b.LocationId, out var loc);
+                return new PdaAvailableLotDto
+                {
+                    MaterialId = b.MaterialId,
+                    MaterialCode = mat?.Code ?? string.Empty,
+                    MaterialName = mat?.Name ?? string.Empty,
+                    WarehouseId = b.WarehouseId,
+                    WarehouseCode = wh?.Code ?? string.Empty,
+                    WarehouseName = wh?.Name ?? string.Empty,
+                    LocationId = b.LocationId,
+                    LocationCode = loc?.Code ?? string.Empty,
+                    LocationName = loc?.Name ?? string.Empty,
+                    LotNo = b.LotNo.Trim(),
+                    OnHand = b.OnHand,
+                    Available = b.Available,
+                    ExpireDate = b.ExpireDate
+                };
+            })
+            .OrderBy(x => x.ExpireDate.HasValue ? 0 : 1)
+            .ThenBy(x => x.ExpireDate)
+            .ThenBy(x => x.LotNo, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(x => x.WarehouseCode, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(x => x.LocationCode, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
 
     public Task<BarcodeDetailDto> GetBarcodeDetailAsync(string code, CancellationToken ct = default)
         => barcodeOperation.GetDetailAsync(Uri.UnescapeDataString(code), ct);
@@ -1972,9 +2319,376 @@ public sealed partial class PdaAppService(
             "warehouse_disabled" => "该仓库已停用，请改扫其他启用中的仓库编码或使用下方下拉框选择。",
             "location_disabled" => "该库位已停用，请更换其他启用库位或联系管理员。",
             "location_frozen" => "该库位当前已冻结（可能在盘点或锁定中），请更换其他未冻结库位完成作业。",
+            "inspect_required" => "该物料免检配置为需检或严控，请先生成并完成来料检验(IQC)，再依据合格数量办理采购入库。",
             "gate_rejected" => "单据业务门禁校验未通过，请根据上方提示核对单据状态、可操作余量或仓库库位后重试。",
             _ => "请核对条码、仓库库位及当前单据信息后重新扫描。"
         };
+
+    private async Task<PdaScanCheckResultDto?> TryBuildLotScanResultAsync(
+        string raw,
+        PdaScanRequest request,
+        CancellationToken ct)
+    {
+        var rawTrimmed = raw.Trim();
+        var (expectedMaterialIds, expectedLotNo) = await ResolveExpectedMaterialContextAsync(request, ct);
+        var hasWhScope = TryGetRestrictedWarehouses(out var allowedWhIds);
+        if (hasWhScope && allowedWhIds.Count == 0)
+        {
+            return null;
+        }
+
+        if (hasWhScope && request.WarehouseId is > 0 && !allowedWhIds.Contains(request.WarehouseId.Value))
+        {
+            return null;
+        }
+
+        var candidates = await db.Queryable<InvBalance>()
+            .Where(b => b.OnHand > 0m && b.LotNo != "")
+            .WhereIF(hasWhScope, b => allowedWhIds.Contains(b.WarehouseId))
+            .WhereIF(request.WarehouseId is > 0, b => b.WarehouseId == request.WarehouseId!.Value)
+            .WhereIF(expectedMaterialIds.Count > 0, b => expectedMaterialIds.Contains(b.MaterialId))
+            .ToListAsync(ct);
+
+        var matched = candidates
+            .Where(b => b.Available > 0m && string.Equals(b.LotNo?.Trim(), rawTrimmed, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(b => b.ExpireDate.HasValue ? 0 : 1)
+            .ThenBy(b => b.ExpireDate)
+            .ThenByDescending(b => b.Available)
+            .ThenBy(b => b.Id)
+            .FirstOrDefault();
+
+        if (matched is null)
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(expectedLotNo)
+            && !string.Equals(matched.LotNo.Trim(), expectedLotNo.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return new PdaScanCheckResultDto
+            {
+                Valid = false,
+                Matched = true,
+                ErrorCode = "lot_mismatch",
+                Reason = $"扫到的批号是 {matched.LotNo.Trim()}，与订单批号「{expectedLotNo.Trim()}」不符",
+                Guidance = ResolveErrorGuidance("lot_mismatch"),
+                RawValue = rawTrimmed,
+                Kind = ScanResolveKinds.Lot
+            };
+        }
+
+        var mat = await db.Queryable<MdMaterial>().Where(m => m.Id == matched.MaterialId).FirstAsync(ct);
+        var wh = matched.WarehouseId > 0
+            ? await db.Queryable<MdWarehouse>().Where(w => w.Id == matched.WarehouseId).FirstAsync(ct)
+            : null;
+        var loc = matched.LocationId > 0
+            ? await db.Queryable<MdLocation>().Where(l => l.Id == matched.LocationId).FirstAsync(ct)
+            : null;
+        MdUom? stockUom = mat is { StockUomId: > 0 }
+            ? await db.Queryable<MdUom>().Where(u => u.Id == mat.StockUomId).FirstAsync(ct)
+            : null;
+
+        long? matchedLineId = request.LineId is > 0 ? request.LineId : null;
+        var effDocId = request.GetEffectiveDocumentId();
+        if (matchedLineId is null && effDocId is > 0)
+        {
+            var doc = await documentCommands.GetByIdAsync("sal_delivery", effDocId.Value, ct);
+            matchedLineId = doc?.Lines.FirstOrDefault(l => l.MaterialId == matched.MaterialId)?.Id;
+        }
+
+        var lotDto = new PdaAvailableLotDto
+        {
+            MaterialId = matched.MaterialId,
+            MaterialCode = mat?.Code ?? string.Empty,
+            MaterialName = mat?.Name ?? string.Empty,
+            WarehouseId = matched.WarehouseId,
+            WarehouseCode = wh?.Code ?? string.Empty,
+            WarehouseName = wh?.Name ?? string.Empty,
+            LocationId = matched.LocationId,
+            LocationCode = loc?.Code ?? string.Empty,
+            LocationName = loc?.Name ?? string.Empty,
+            LotNo = matched.LotNo.Trim(),
+            OnHand = matched.OnHand,
+            Available = matched.Available,
+            ExpireDate = matched.ExpireDate
+        };
+
+        return new PdaScanCheckResultDto
+        {
+            Valid = true,
+            Matched = true,
+            RawValue = rawTrimmed,
+            Kind = ScanResolveKinds.Lot,
+            Lot = lotDto,
+            Material = mat is null
+                ? null
+                : new ScanMaterialDto
+                {
+                    Id = mat.Id,
+                    Code = mat.Code,
+                    Name = mat.Name,
+                    Spec = mat.Spec,
+                    Model = mat.Model,
+                    ControlType = mat.ControlType,
+                    InspectMode = mat.InspectMode,
+                    StockUomId = mat.StockUomId,
+                    StockUomCode = stockUom?.Code,
+                    StockUomName = stockUom?.Name,
+                    Status = mat.Status
+                },
+            Warehouse = wh is null
+                ? null
+                : new ScanWarehouseDto
+                {
+                    Id = wh.Id,
+                    Code = wh.Code,
+                    Name = wh.Name,
+                    Type = wh.Type,
+                    LocationRequired = wh.LocationRequired,
+                    Status = wh.Status
+                },
+            Location = loc is null
+                ? null
+                : new ScanLocationDto
+                {
+                    Id = loc.Id,
+                    Code = loc.Code,
+                    Name = loc.Name,
+                    WarehouseId = loc.WarehouseId,
+                    WarehouseCode = wh?.Code,
+                    WarehouseName = wh?.Name,
+                    Zone = loc.Zone,
+                    IsDefault = loc.IsDefault,
+                    IsFrozen = loc.IsFrozen,
+                    Status = loc.Status
+                },
+            MatchedLineId = matchedLineId
+        };
+    }
+
+    private async Task<string?> CheckTempReceiptInspectRequiredAsync(
+        PdaScanRequest request,
+        ScanResolveResultDto resolved,
+        CancellationToken ct)
+    {
+        var matIds = new HashSet<long>();
+        if (resolved.Material is { Id: > 0 })
+        {
+            matIds.Add(resolved.Material.Id);
+        }
+        if (resolved.Barcode?.MaterialId is > 0)
+        {
+            matIds.Add(resolved.Barcode.MaterialId.Value);
+        }
+        foreach (var exp in resolved.ExpandedBarcodes)
+        {
+            if (exp.MaterialId is > 0)
+            {
+                matIds.Add(exp.MaterialId.Value);
+            }
+        }
+
+        if (matIds.Count == 0)
+        {
+            return null;
+        }
+
+        var mats = await db.Queryable<MdMaterial>()
+            .Where(m => matIds.Contains(m.Id))
+            .ToListAsync(ct);
+
+        var badMats = mats
+            .Where(m =>
+            {
+                var mode = MaterialInspectModes.Normalize(m.InspectMode);
+                return mode is MaterialInspectModes.Required or MaterialInspectModes.Strict;
+            })
+            .ToList();
+
+        if (badMats.Count == 0)
+        {
+            return null;
+        }
+
+        var badMatIds = badMats.Select(m => m.Id).ToHashSet();
+        var badMatMap = badMats.ToDictionary(m => m.Id);
+
+        string? lookupType = null;
+        long? lookupId = null;
+        if (!string.IsNullOrWhiteSpace(request.SourceDocType) && request.SourceDocId is > 0)
+        {
+            lookupType = request.SourceDocType.Trim();
+            lookupId = request.SourceDocId.Value;
+        }
+        else if (!string.IsNullOrWhiteSpace(request.GetEffectiveDocType()) && request.GetEffectiveDocumentId() is > 0)
+        {
+            lookupType = request.GetEffectiveDocType();
+            lookupId = request.GetEffectiveDocumentId();
+        }
+
+        if (lookupType is not null && lookupId is > 0 && docTypeRegistry.TryGet(lookupType, out _))
+        {
+            var doc = await documentCommands.GetByIdAsync(lookupType, lookupId.Value, ct);
+            if (doc is not null)
+            {
+                var line = request.LineId is > 0
+                    ? doc.Lines.FirstOrDefault(l => l.Id == request.LineId.Value && badMatIds.Contains(l.MaterialId))
+                    : null;
+                line ??= doc.Lines.FirstOrDefault(l => badMatIds.Contains(l.MaterialId));
+
+                if (line is not null && badMatMap.TryGetValue(line.MaterialId, out var matchedMat))
+                {
+                    var rowNo = line.Sort > 0 ? line.Sort : doc.Lines.IndexOf(line) + 1;
+                    return $"第 {rowNo} 行物料「{matchedMat.Code} {matchedMat.Name}」为需检物料，不允许走暂收入库，请先完成来料检验(IQC)";
+                }
+            }
+        }
+
+        var firstBad = badMats[0];
+        return $"物料「{firstBad.Code} {firstBad.Name}」为需检物料，不允许走暂收入库，请先完成来料检验(IQC)";
+    }
+
+    private async Task<Dictionary<long, decimal>> ComputePurchaseLineRemainingMapAsync(
+        string docType,
+        IReadOnlyList<long> lineIds,
+        long tenantId,
+        CancellationToken ct)
+    {
+        var map = new Dictionary<long, decimal>();
+        if (lineIds.Count == 0)
+        {
+            return map;
+        }
+
+        var distinctIds = lineIds.Where(id => id > 0).Distinct().ToList();
+        if (distinctIds.Count == 0)
+        {
+            return map;
+        }
+
+        var normalized = docType.Trim().ToLowerInvariant();
+        switch (normalized)
+        {
+            case PurchaseDocTypes.Iqc:
+            {
+                var iqcLines = await db.Queryable<WmsPurIqcLine>()
+                    .Where(l => l.TenantId == tenantId && !l.IsDeleted && distinctIds.Contains(l.Id))
+                    .ToListAsync(ct);
+
+                var pendingReceipts = await db.Queryable<WmsPurReceiptLine, WmsPurReceiptHeader>((l, h) => l.HeaderId == h.Id)
+                    .Where((l, h) => l.TenantId == tenantId
+                                  && !l.IsDeleted
+                                  && !h.IsDeleted
+                                  && h.DocStatus != DocStatuses.Closed
+                                  && h.ReceiptPath != "concession"
+                                  && !l.ChainWrittenBack
+                                  && l.SourcePage == PurchaseDocTypes.Iqc
+                                  && l.SourceLineId != null
+                                  && distinctIds.Contains(l.SourceLineId.Value))
+                    .Select((l, h) => new { l.SourceLineId, l.Qty })
+                    .ToListAsync(ct);
+
+                var pendingBySrc = pendingReceipts
+                    .Where(r => r.SourceLineId.HasValue)
+                    .GroupBy(r => r.SourceLineId!.Value)
+                    .ToDictionary(g => g.Key, g => g.Sum(x => x.Qty));
+
+                foreach (var line in iqcLines)
+                {
+                    pendingBySrc.TryGetValue(line.Id, out var pending);
+                    map[line.Id] = Math.Max(0m, line.QualifiedQty - line.ExecutedQty - pending);
+                }
+                break;
+            }
+
+            case PurchaseDocTypes.Receive:
+            {
+                var receiveLines = await db.Queryable<WmsPurReceiveLine>()
+                    .Where(l => l.TenantId == tenantId && !l.IsDeleted && distinctIds.Contains(l.Id))
+                    .ToListAsync(ct);
+
+                foreach (var line in receiveLines)
+                {
+                    map[line.Id] = await PurchaseGateHelper.ComputeReceiveLinePoolRemainingAsync(
+                        db, tenantId, line, string.Empty, 0L, ct);
+                }
+                break;
+            }
+
+            case PurchaseDocTypes.Order:
+            {
+                var orderLines = await db.Queryable<WmsPurOrderLine>()
+                    .Where(l => l.TenantId == tenantId && !l.IsDeleted && distinctIds.Contains(l.Id))
+                    .ToListAsync(ct);
+
+                var delOccupied = await SumDirectOccupiedBySourceLinesAsync<WmsPurDeliveryLine, WmsPurDeliveryHeader>(
+                    tenantId, PurchaseDocTypes.Order, distinctIds, ct);
+                var recOccupied = await SumDirectOccupiedBySourceLinesAsync<WmsPurReceiveLine, WmsPurReceiveHeader>(
+                    tenantId, PurchaseDocTypes.Order, distinctIds, ct);
+                var rcpOccupied = await SumDirectOccupiedBySourceLinesAsync<WmsPurReceiptLine, WmsPurReceiptHeader>(
+                    tenantId, PurchaseDocTypes.Order, distinctIds, ct);
+
+                foreach (var line in orderLines)
+                {
+                    delOccupied.TryGetValue(line.Id, out var d);
+                    recOccupied.TryGetValue(line.Id, out var r);
+                    rcpOccupied.TryGetValue(line.Id, out var p);
+                    var occupied = Math.Max(line.ExecutedQty, d + r + p);
+                    map[line.Id] = Math.Max(0m, line.Qty - occupied);
+                }
+                break;
+            }
+
+            case PurchaseDocTypes.Delivery:
+            {
+                var delLines = await db.Queryable<WmsPurDeliveryLine>()
+                    .Where(l => l.TenantId == tenantId && !l.IsDeleted && distinctIds.Contains(l.Id))
+                    .ToListAsync(ct);
+
+                var recOccupied = await SumDirectOccupiedBySourceLinesAsync<WmsPurReceiveLine, WmsPurReceiveHeader>(
+                    tenantId, PurchaseDocTypes.Delivery, distinctIds, ct);
+                var rcpOccupied = await SumDirectOccupiedBySourceLinesAsync<WmsPurReceiptLine, WmsPurReceiptHeader>(
+                    tenantId, PurchaseDocTypes.Delivery, distinctIds, ct);
+
+                foreach (var line in delLines)
+                {
+                    recOccupied.TryGetValue(line.Id, out var r);
+                    rcpOccupied.TryGetValue(line.Id, out var p);
+                    var occupied = Math.Max(line.ExecutedQty, r + p);
+                    map[line.Id] = Math.Max(0m, line.Qty - occupied);
+                }
+                break;
+            }
+        }
+
+        return map;
+    }
+
+    private async Task<Dictionary<long, decimal>> SumDirectOccupiedBySourceLinesAsync<TLine, THeader>(
+        long tenantId,
+        string sourcePage,
+        List<long> sourceLineIds,
+        CancellationToken ct)
+        where TLine : Admin.Server.Features.Documents.Entities.WmsDocumentLineBase, new()
+        where THeader : Admin.Server.Features.Documents.Entities.WmsDocumentHeaderBase, new()
+    {
+        var rows = await db.Queryable<TLine, THeader>((l, h) => l.HeaderId == h.Id)
+            .Where((l, h) => l.TenantId == tenantId
+                          && !l.IsDeleted
+                          && !h.IsDeleted
+                          && l.SourcePage == sourcePage
+                          && l.SourceLineId != null
+                          && sourceLineIds.Contains(l.SourceLineId.Value))
+            .Select((l, h) => new { l.SourceLineId, h.DocStatus, l.Qty, l.ExecutedQty })
+            .ToListAsync(ct);
+
+        return rows
+            .Where(r => r.SourceLineId.HasValue)
+            .GroupBy(r => r.SourceLineId!.Value)
+            .ToDictionary(
+                g => g.Key,
+                g => g.Sum(r => r.DocStatus == DocStatuses.Closed ? r.ExecutedQty : Math.Max(r.Qty, r.ExecutedQty)));
+    }
 
     private static PdaScanCheckResultDto BuildInvalidScan(
         ScanResolveResultDto resolved,
@@ -2130,6 +2844,37 @@ public sealed partial class PdaAppService(
 
         var (matMap, uomMap, whMap, locMap, partnerMap) = await LoadLookupMapsAsync(matIds, uomIds, whIds, locIds, partnerIds, ct);
 
+        var isPurchaseSourceDocType = string.Equals(def.Code, PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(def.Code, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(def.Code, PurchaseDocTypes.Order, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(def.Code, PurchaseDocTypes.Delivery, StringComparison.OrdinalIgnoreCase);
+
+        var purchaseRealRemainingMap = new Dictionary<long, decimal>();
+        if (isPurchaseSourceDocType)
+        {
+            var auditedLineIds = new List<long>();
+            foreach (DataRow hr in hdrDt.Rows)
+            {
+                if (ReadInt(hr, "doc_status") != DocStatuses.Audited)
+                {
+                    continue;
+                }
+                var hid = Convert.ToInt64(hr["id"], CultureInfo.InvariantCulture);
+                if (linesByHeader.TryGetValue(hid, out var found))
+                {
+                    foreach (var lr in found)
+                    {
+                        auditedLineIds.Add(Convert.ToInt64(lr["id"], CultureInfo.InvariantCulture));
+                    }
+                }
+            }
+
+            if (auditedLineIds.Count > 0)
+            {
+                purchaseRealRemainingMap = await ComputePurchaseLineRemainingMapAsync(def.Code, auditedLineIds, tenantId, ct);
+            }
+        }
+
         var result = new List<PdaTodoDocDto>(hdrDt.Rows.Count);
         foreach (DataRow hr in hdrDt.Rows)
         {
@@ -2144,6 +2889,7 @@ public sealed partial class PdaAppService(
             var todoLines = new List<PdaTodoLineDto>(rawLines.Count);
             foreach (var lr in rawLines)
             {
+                var lineId = Convert.ToInt64(lr["id"], CultureInfo.InvariantCulture);
                 var matId = ReadNullableLong(lr, "material_id") ?? 0;
                 var uomId = ReadNullableLong(lr, "uom_id");
                 var whId = ReadNullableLong(lr, "warehouse_id") ?? hdrWh;
@@ -2152,13 +2898,18 @@ public sealed partial class PdaAppService(
                 var toLocId = ReadNullableLong(lr, "to_location_id");
                 var qty = ReadDecimal(lr, "qty");
                 var execQty = ReadDecimal(lr, "executed_qty");
+                var lineRemaining = docStatus == DocStatuses.Audited && purchaseRealRemainingMap.TryGetValue(lineId, out var realRem)
+                    ? realRem
+                    : docStatus == DocStatuses.Audited && string.Equals(def.Code, PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase)
+                        ? Math.Max(0m, ReadDecimal(lr, "qualified_qty") - execQty)
+                        : Math.Max(0m, qty - execQty);
 
                 matMap.TryGetValue(matId, out var mat);
                 var effUomId = uomId ?? mat?.StockUomId;
 
                 todoLines.Add(new PdaTodoLineDto
                 {
-                    Id = Convert.ToInt64(lr["id"], CultureInfo.InvariantCulture),
+                    Id = lineId,
                     SourceLineId = ReadNullableLong(lr, "source_line_id"),
                     Sort = ReadInt(lr, "sort"),
                     MaterialId = matId,
@@ -2170,7 +2921,7 @@ public sealed partial class PdaAppService(
                     UomName = effUomId.HasValue && uomMap.TryGetValue(effUomId.Value, out var uom) ? uom.Name : null,
                     Qty = qty,
                     ExecutedQty = execQty,
-                    RemainingQty = Math.Max(0m, qty - execQty),
+                    RemainingQty = lineRemaining,
                     WarehouseId = whId,
                     WarehouseName = whId.HasValue && whMap.TryGetValue(whId.Value, out var w) ? w.Name : null,
                     LocationId = locId,
@@ -2184,6 +2935,12 @@ public sealed partial class PdaAppService(
                     FirstCountQty = ReadNullableDecimal(lr, "first_count_qty"),
                     RecountQty = ReadNullableDecimal(lr, "recount_qty")
                 });
+            }
+
+            var totalRemaining = todoLines.Sum(l => l.RemainingQty);
+            if (docStatus == DocStatuses.Audited && isPurchaseSourceDocType && todoLines.Count > 0 && totalRemaining <= 0m)
+            {
+                continue;
             }
 
             result.Add(new PdaTodoDocDto
@@ -2204,7 +2961,7 @@ public sealed partial class PdaAppService(
                 SourceDocNo = ReadString(hr, "source_doc_no"),
                 Remark = ReadString(hr, "remark"),
                 TotalQty = todoLines.Sum(l => l.Qty),
-                RemainingQty = todoLines.Sum(l => l.RemainingQty),
+                RemainingQty = totalRemaining,
                 LineCount = todoLines.Count,
                 CreatedAt = hr.Table.Columns.Contains("created_at") && hr["created_at"] is not null and not DBNull
                     ? Convert.ToDateTime(hr["created_at"], CultureInfo.InvariantCulture)
@@ -2242,6 +2999,20 @@ public sealed partial class PdaAppService(
 
         var (matMap, uomMap, whMap, locMap, partnerMap) = await LoadLookupMapsAsync(matIds, uomIds, whIds, locIds, partnerIds, ct);
 
+        var tenantId = ResolveTenantId();
+        var realRemByPage = new Dictionary<string, Dictionary<long, decimal>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pageGroup in candidates
+            .Where(c => c.SourceLineId is > 0
+                && (string.Equals(c.SourcePage, PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(c.SourcePage, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(c.SourcePage, PurchaseDocTypes.Order, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(c.SourcePage, PurchaseDocTypes.Delivery, StringComparison.OrdinalIgnoreCase)))
+            .GroupBy(c => c.SourcePage.Trim(), StringComparer.OrdinalIgnoreCase))
+        {
+            var srcLineIds = pageGroup.Select(c => c.SourceLineId!.Value).Distinct().ToList();
+            realRemByPage[pageGroup.Key] = await ComputePurchaseLineRemainingMapAsync(pageGroup.Key, srcLineIds, tenantId, ct);
+        }
+
         var groups = candidates.GroupBy(c => (c.SourcePage, c.SourceId));
         var list = new List<PdaTodoDocDto>();
 
@@ -2257,6 +3028,16 @@ public sealed partial class PdaAppService(
             var idx = 1;
             foreach (var c in grp)
             {
+                var effectiveRem = c.SourceLineId is > 0
+                    && realRemByPage.TryGetValue(c.SourcePage.Trim(), out var pageRemMap)
+                    && pageRemMap.TryGetValue(c.SourceLineId.Value, out var computedRem)
+                    ? computedRem
+                    : c.EffectiveRemaining;
+                if (effectiveRem <= 0m)
+                {
+                    continue;
+                }
+
                 TryGetLong(c.SourceLine, "material_id", out var matId);
                 TryGetLong(c.SourceLine, "uom_id", out var uomId);
                 var whId = TryGetLong(c.SourceLine, "warehouse_id", out var lwh) ? lwh : (hdrWh > 0 ? hdrWh : (long?)null);
@@ -2277,15 +3058,20 @@ public sealed partial class PdaAppService(
                     ControlType = mat?.ControlType,
                     UomId = effUomId,
                     UomName = effUomId.HasValue && uomMap.TryGetValue(effUomId.Value, out var uom) ? uom.Name : null,
-                    Qty = c.EffectiveRemaining,
+                    Qty = effectiveRem,
                     ExecutedQty = 0m,
-                    RemainingQty = c.EffectiveRemaining,
+                    RemainingQty = effectiveRem,
                     WarehouseId = whId,
                     WarehouseName = whId.HasValue && whMap.TryGetValue(whId.Value, out var wh) ? wh.Name : null,
                     LocationId = locId,
                     LocationName = locId.HasValue && locMap.TryGetValue(locId.Value, out var loc) ? loc.Name : null,
                     LotNo = c.SourceLine.TryGetValue("lot_no", out var ln) ? Convert.ToString(ln, CultureInfo.InvariantCulture) : null
                 });
+            }
+
+            if (lines.Count == 0 || lines.Sum(l => l.RemainingQty) <= 0m)
+            {
+                continue;
             }
 
             list.Add(new PdaTodoDocDto
@@ -2389,10 +3175,13 @@ public sealed partial class PdaAppService(
             }
         }
 
+        var reqLines = request.Lines ?? [];
+        var reqBarcodes = request.Barcodes ?? [];
+
         var linesBySort = new Dictionary<int, long>();
-        for (var i = 0; i < request.Lines.Count; i++)
+        for (var i = 0; i < reqLines.Count; i++)
         {
-            var reqLine = request.Lines[i];
+            var reqLine = reqLines[i];
             var sort = reqLine.Sort is > 0 ? reqLine.Sort.Value : i + 1;
             var lineId = reqLine.Id is > 0 ? reqLine.Id.Value : SnowFlakeSingle.Instance.NextId();
 
@@ -2430,9 +3219,9 @@ public sealed partial class PdaAppService(
             linesBySort.TryAdd(sort, lineId);
         }
 
-        for (var i = 0; i < request.Barcodes.Count; i++)
+        for (var i = 0; i < reqBarcodes.Count; i++)
         {
-            var reqBc = request.Barcodes[i];
+            var reqBc = reqBarcodes[i];
             var targetLineId = reqBc.LineId;
             if (targetLineId is not > 0 && reqBc.LineSort is > 0 && linesBySort.TryGetValue(reqBc.LineSort.Value, out var mappedId))
             {
@@ -2504,6 +3293,9 @@ public sealed partial class PdaAppService(
     }
 
     private async Task EnsureAnyDocumentPermissionAsync(string docType, IReadOnlyList<string> actions, CancellationToken ct)
+        => await EnsureAnyPermissionsAsync(actions.Select(act => $"lc:{docType}:{act}").ToList(), ct);
+
+    private async Task EnsureAnyPermissionsAsync(IReadOnlyList<string> permissions, CancellationToken ct)
     {
         RequireActor();
         if (currentUser.IsSuperAdmin || currentUser.IsTenantAdmin)
@@ -2513,9 +3305,9 @@ public sealed partial class PdaAppService(
 
         var tenantId = ResolveTenantId();
         var perms = await permissionProvider.GetPermissionsAsync(currentUser.UserId!.Value, tenantId, ct);
-        foreach (var act in actions)
+        foreach (var perm in permissions)
         {
-            if (perms.Contains($"lc:{docType}:{act}"))
+            if (perms.Contains(perm))
             {
                 return;
             }
@@ -2655,7 +3447,7 @@ public sealed partial class PdaAppService(
     {
         var isInbound = IsInboundReceivingDocType(def);
         var anyAutoGenRequested = request.AutoGenerateUnitBarcodes
-                                  || request.Lines.Any(l => l.AutoGenerateUnitBarcodes);
+                                  || (request.Lines?.Any(l => l.AutoGenerateUnitBarcodes) ?? false);
 
         if (!isInbound)
         {
@@ -2680,12 +3472,13 @@ public sealed partial class PdaAppService(
                 .ToListAsync(ct))
             .ToDictionary(m => m.Id);
 
+        var reqLines = request.Lines ?? [];
         var trackings = new List<GeneratedUnitBarcodeTracking>();
 
-        for (var i = 0; i < doc.Lines.Count && i < request.Lines.Count; i++)
+        for (var i = 0; i < doc.Lines.Count && i < reqLines.Count; i++)
         {
             var line = doc.Lines[i];
-            var reqLine = request.Lines[i];
+            var reqLine = reqLines[i];
 
             if (!matMap.TryGetValue(line.MaterialId, out var mat))
             {
