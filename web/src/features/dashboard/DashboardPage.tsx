@@ -42,6 +42,14 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { onboardingApi } from '@/features/onboarding/api';
 import { dashboardApi } from './api';
+import {
+  formatChangeTypeLabel,
+  formatDirectionLabel,
+  formatDocTypeLabel,
+  formatStatusLabel,
+  formatSummaryText,
+  formatTodoCardTitle,
+} from './labels';
 import type {
   DashboardDailyInOutDto,
   DashboardTodoCardDto,
@@ -481,6 +489,7 @@ export default function DashboardPage() {
                 tone: 'bg-primary/10 text-primary',
               };
               const Icon = meta.icon;
+              const cardTitle = formatTodoCardTitle(card.key, card.title);
               return (
                 <Card
                   key={card.key}
@@ -496,7 +505,7 @@ export default function DashboardPage() {
                         </div>
                         <div>
                           <CardTitle className="text-sm font-semibold">
-                            {card.title}
+                            {cardTitle}
                           </CardTitle>
                           <CardDescription className="text-xs line-clamp-1">
                             {card.description}
@@ -507,7 +516,7 @@ export default function DashboardPage() {
                         type="button"
                         onClick={() => navigate(card.targetPath)}
                         className="text-right cursor-pointer group"
-                        title={`查看全部${card.title}`}
+                        title={`查看全部${cardTitle}`}
                       >
                         <div className="text-2xl font-bold tabular-nums tracking-tight text-foreground group-hover:text-primary">
                           {card.count}
@@ -523,7 +532,7 @@ export default function DashboardPage() {
                     {card.items.length === 0 ? (
                       <div className="flex items-center gap-1.5 rounded-lg bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
                         <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                        暂无{card.title}单据
+                        暂无{cardTitle}单据
                       </div>
                     ) : (
                       <ul className="space-y-1.5">
@@ -539,11 +548,11 @@ export default function DashboardPage() {
                                   {item.docNo}
                                 </div>
                                 <div className="truncate text-[11px] text-muted-foreground">
-                                  {item.summary}
+                                  {formatSummaryText(item.summary)}
                                 </div>
                               </div>
                               <Badge variant="outline" className="shrink-0 text-[10px]">
-                                {item.statusLabel}
+                                {formatStatusLabel(item.statusLabel)}
                               </Badge>
                             </button>
                           </li>
@@ -775,13 +784,16 @@ export default function DashboardPage() {
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-2">
                             <Badge variant="destructive">超期 {doc.overdueDays} 天</Badge>
-                            <Badge variant="outline">{doc.docTypeName}</Badge>
+                            <Badge variant="outline">
+                              {formatDocTypeLabel(doc.docTypeName, doc.docType)}
+                            </Badge>
                             <span className="font-medium text-sm text-foreground">
                               {doc.docNo}
                             </span>
                           </div>
                           <div className="text-xs text-muted-foreground">
-                            {doc.summary} · 状态：{doc.statusLabel}
+                            {formatSummaryText(doc.summary)} · 状态：
+                            {formatStatusLabel(doc.statusLabel)}
                           </div>
                         </div>
                         <div className="flex items-center gap-2 text-xs text-muted-foreground shrink-0">
@@ -942,14 +954,14 @@ export default function DashboardPage() {
                                   }
                                   className="text-[10px]"
                                 >
-                                  {item.direction === 'in' ? '入库' : '出库'}
+                                  {formatDirectionLabel(item.direction)}
                                 </Badge>
                                 <span
                                   className={
                                     isOther ? 'font-semibold text-amber-600 dark:text-amber-400' : 'font-medium text-foreground'
                                   }
                                 >
-                                  {item.changeTypeName}
+                                  {formatChangeTypeLabel(item.changeTypeName, item.changeType)}
                                 </span>
                                 <span className="text-muted-foreground">
                                   ({item.count} 笔)

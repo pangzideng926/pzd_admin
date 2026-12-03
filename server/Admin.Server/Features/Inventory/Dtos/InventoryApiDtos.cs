@@ -45,6 +45,7 @@ public sealed class InvBalanceDto
     public decimal InTransitQty { get; init; }
     public bool NeedsCheck { get; init; }
     public DateTime? FirstInDate { get; init; }
+    public DateTime? ExpireDate { get; init; }
     public DateTime UpdatedAt { get; init; }
 }
 
@@ -454,6 +455,8 @@ public sealed class StockInboundLine
     public List<string>? ContainerCodes { get; set; }
     public List<BarcodePostingSpec>? Barcodes { get; set; }
     public long? SourceLineId { get; set; }
+    public DateTime? ProduceDate { get; set; }
+    public DateTime? ExpireDate { get; set; }
     public string? Remark { get; set; }
 }
 
@@ -527,6 +530,8 @@ public sealed class StockMoveLine
     public List<string>? ContainerCodes { get; set; }
     public List<BarcodePostingSpec>? Barcodes { get; set; }
     public long? SourceLineId { get; set; }
+    public DateTime? ProduceDate { get; set; }
+    public DateTime? ExpireDate { get; set; }
     public string? Remark { get; set; }
 }
 

@@ -336,4 +336,101 @@ describe('DashboardPage', () => {
       expect(mockOnboardingDismiss).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('maps raw backend enum/code strings to natural Chinese labels in UI', async () => {
+    mockGetOverview.mockResolvedValue({
+      generatedAt: '2026-12-02T10:00:00Z',
+      roleNames: ['仓库主管'],
+      roleSummary: '仓库主管',
+      expiryWarnDays: 30,
+      canViewInventoryAlerts: true,
+      canViewReports: true,
+      todos: [
+        {
+          key: 'pending_audit',
+          title: 'pending_audit',
+          description: '待审核单据',
+          count: 1,
+          targetPath: '/lc/pur_receipt?docStatus=1',
+          severity: 'warning',
+          items: [
+            {
+              id: '501',
+              docType: 'pur_receipt',
+              docTypeName: 'pur_receipt',
+              docNo: 'PR-RAW-001',
+              summary: '当前结论：pending',
+              statusLabel: 'confirmed',
+              createdAt: '2026-12-02T08:00:00Z',
+              targetPath: '/lc/pur_receipt/501',
+            },
+          ],
+        },
+      ],
+      lowStockTotal: 0,
+      lowStockAlerts: [],
+      expiringTotal: 0,
+      expiredTotal: 0,
+      expiringAlerts: [],
+      overdueDocTotal: 1,
+      overdueDocAlerts: [
+        {
+          docType: 'pur_receipt',
+          docTypeName: 'pur_receipt',
+          docId: '502',
+          docNo: 'PR-OVERDUE-001',
+          dueDate: '2026-11-30T00:00:00Z',
+          overdueDays: 2,
+          statusLabel: 'audited',
+          summary: 'overdue',
+          targetPath: '/lc/pur_receipt/502',
+        },
+      ],
+      reports: {
+        days: 7,
+        startDate: '2026-11-26',
+        endDate: '2026-12-02',
+        totalInQty: 10,
+        totalOutQty: 0,
+        netQty: 10,
+        inCount: 1,
+        outCount: 0,
+        otherInQty: 0,
+        otherInRatioPercent: 0,
+        otherOutQty: 0,
+        otherOutRatioPercent: 0,
+        dailySeries: [
+          { date: '2026-12-02', inQty: 10, outQty: 0, otherInQty: 0, otherOutQty: 0 },
+        ],
+        changeTypeBreakdown: [
+          {
+            changeType: 'purchase_inbound',
+            changeTypeName: 'purchase_inbound',
+            direction: 'in',
+            qty: 10,
+            ratioPercent: 100,
+            count: 1,
+          },
+        ],
+        warehouseBreakdown: [],
+      },
+    } satisfies DashboardOverviewDto);
+
+    const user = userEvent.setup();
+    renderDashboard();
+
+    expect(await screen.findByText('PR-RAW-001')).toBeInTheDocument();
+    expect(screen.queryByText('confirmed')).not.toBeInTheDocument();
+    expect(screen.queryByText('pending_audit')).not.toBeInTheDocument();
+    expect(screen.queryByText('purchase_inbound')).not.toBeInTheDocument();
+    expect(screen.getByText('待审核')).toBeInTheDocument();
+    expect(screen.getByText('当前结论：待判定')).toBeInTheDocument();
+    expect(screen.getByText('采购入库')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /超期未完成单据/ }));
+    expect(await screen.findByText('PR-OVERDUE-001')).toBeInTheDocument();
+    expect(screen.queryByText('pur_receipt')).not.toBeInTheDocument();
+    expect(screen.getByText('采购入库单')).toBeInTheDocument();
+    expect(screen.getByText(/已审核执行中/)).toBeInTheDocument();
+  });
 });

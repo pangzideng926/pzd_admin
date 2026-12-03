@@ -36,6 +36,9 @@ public class InvBalance : EntityBase
     [SugarColumn(ColumnName = "first_in_date", IsNullable = true)]
     public DateTime? FirstInDate { get; set; }
 
+    [SugarColumn(ColumnName = "expire_date", IsNullable = true)]
+    public DateTime? ExpireDate { get; set; }
+
     [SugarColumn(ColumnName = "version")]
     public int Version { get; set; } = 1;
 

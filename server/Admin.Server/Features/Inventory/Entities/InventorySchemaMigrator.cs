@@ -50,9 +50,32 @@ public static class InventorySchemaMigrator
     public static void InitializeTables(ISqlSugarClient db)
     {
         ArgumentNullException.ThrowIfNull(db);
+        MigrateLegacyBalanceExpireDate(db);
         db.CodeFirst.InitTables(AllEntityTypes);
         MigrateLegacyCheckResultDirection(db);
         EnsureIndexes(db);
+    }
+
+    /// <summary>
+    /// 幂等迁移：为存量 <c>inv_balance</c> 表补齐可空 <c>expire_date</c> 列，兼容旧版 SQLite/PostgreSQL 数据库升级。
+    /// </summary>
+    private static void MigrateLegacyBalanceExpireDate(ISqlSugarClient db)
+    {
+        if (!db.DbMaintenance.IsAnyTable("inv_balance", false)
+            || db.DbMaintenance.IsAnyColumn("inv_balance", "expire_date", false))
+        {
+            return;
+        }
+
+        var dbType = db.CurrentConnectionConfig.DbType;
+        if (dbType == DbType.Sqlite)
+        {
+            db.Ado.ExecuteCommand("ALTER TABLE \"inv_balance\" ADD COLUMN \"expire_date\" TEXT NULL");
+        }
+        else if (dbType == DbType.PostgreSQL)
+        {
+            db.Ado.ExecuteCommand("ALTER TABLE \"inv_balance\" ADD COLUMN IF NOT EXISTS \"expire_date\" TIMESTAMP NULL");
+        }
     }
 
     /// <summary>

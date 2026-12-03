@@ -1120,6 +1120,7 @@ public sealed partial class InventoryQueryService(
                 InTransitQty = inTransit,
                 NeedsCheck = b.NeedsCheck,
                 FirstInDate = b.FirstInDate,
+                ExpireDate = b.ExpireDate,
                 UpdatedAt = b.UpdatedAt
             };
         }).ToList();

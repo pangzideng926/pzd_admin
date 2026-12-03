@@ -467,7 +467,9 @@ public sealed class DashboardService(
             DocType = PurchaseDocTypes.Iqc,
             DocTypeName = "来料检验单",
             DocNo = x.DocNo,
-            Summary = string.IsNullOrWhiteSpace(x.Conclusion) ? "等待质检录入判定" : $"当前结论：{x.Conclusion}",
+            Summary = string.IsNullOrWhiteSpace(x.Conclusion)
+                ? "等待质检录入判定"
+                : $"当前结论：{FormatIqcConclusionLabel(x.Conclusion)}",
             StatusLabel = x.DocStatus == DocStatuses.Confirmed ? "已确认待审" : "待检验",
             CreatedAt = x.InspectDate ?? x.CreatedAt,
             TargetPath = $"/lc/{PurchaseDocTypes.Iqc}/{x.Id}"
@@ -533,7 +535,7 @@ public sealed class DashboardService(
             {
                 Id = t.Id,
                 DocType = "sys_task",
-                DocTypeName = t.Type,
+                DocTypeName = FormatTaskTypeName(t.Type),
                 DocNo = t.Title,
                 Summary = t.DueAt.HasValue ? $"截止 {t.DueAt.Value.ToLocalTime():MM-dd HH:mm}" : "指派给我的协作任务",
                 StatusLabel = t.Status == TaskStatuses.InProgress ? "处理中" : "待处理",
@@ -650,7 +652,7 @@ public sealed class DashboardService(
             .ToListAsync(ct);
 
         var nonBarcodeBalances = await db.Queryable<InvBalance>()
-            .Where(b => !b.IsDeleted && !b.NeedsCheck && b.OnHand > 0 && b.FirstInDate != null)
+            .Where(b => !b.IsDeleted && !b.NeedsCheck && b.OnHand > 0 && (b.ExpireDate != null || b.FirstInDate != null))
             .WhereIF(hasWhScope, b => allowedWhIds.Contains(b.WarehouseId))
             .Select(b => new
             {
@@ -659,7 +661,8 @@ public sealed class DashboardService(
                 b.LocationId,
                 b.LotNo,
                 b.OnHand,
-                b.FirstInDate
+                b.FirstInDate,
+                b.ExpireDate
             })
             .ToListAsync(ct);
 
@@ -764,6 +767,15 @@ public sealed class DashboardService(
             });
         }
 
+        var barcodeWithExpireQtyByDim = barcodes
+            .Where(b => b.MaterialId.HasValue && b.WarehouseId.HasValue && b.LocationId.HasValue && b.ExpireDate.HasValue)
+            .GroupBy(b => (
+                MaterialId: b.MaterialId!.Value,
+                WarehouseId: b.WarehouseId!.Value,
+                LocationId: b.LocationId!.Value,
+                LotNo: InventoryLotHelper.NormalizeLotNo(b.LotNo)))
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.Qty));
+
         var shelfLifeNoneMap = shelfLifeMaterials
             .Where(m => string.Equals(m.ControlType, MaterialControlTypes.Item, StringComparison.OrdinalIgnoreCase)
                 && m.ShelfLifeDays is > 0)
@@ -771,12 +783,30 @@ public sealed class DashboardService(
 
         foreach (var bal in nonBarcodeBalances)
         {
-            if (bal.FirstInDate is null || !shelfLifeNoneMap.TryGetValue(bal.MaterialId, out var shelfDays) || shelfDays <= 0)
+            var dimKey = (bal.MaterialId, bal.WarehouseId, bal.LocationId, InventoryLotHelper.NormalizeLotNo(bal.LotNo));
+            var coveredQty = barcodeWithExpireQtyByDim.GetValueOrDefault(dimKey, 0m);
+            var uncoveredQty = bal.OnHand - coveredQty;
+            if (uncoveredQty <= 0m)
             {
                 continue;
             }
 
-            var expireDate = NormalizeLocalDate(bal.FirstInDate.Value).AddDays(shelfDays);
+            DateTime? rawExpireDate = null;
+            if (bal.ExpireDate.HasValue)
+            {
+                rawExpireDate = NormalizeLocalDate(bal.ExpireDate.Value);
+            }
+            else if (bal.FirstInDate.HasValue && shelfLifeNoneMap.TryGetValue(bal.MaterialId, out var shelfDays) && shelfDays > 0)
+            {
+                rawExpireDate = NormalizeLocalDate(bal.FirstInDate.Value).AddDays(shelfDays);
+            }
+
+            if (rawExpireDate is null)
+            {
+                continue;
+            }
+
+            var expireDate = rawExpireDate.Value;
             if (expireDate > cutoff)
             {
                 continue;
@@ -798,7 +828,7 @@ public sealed class DashboardService(
                 WarehouseName = whName ?? "-",
                 LocationName = locName,
                 LotNo = bal.LotNo ?? string.Empty,
-                Qty = bal.OnHand,
+                Qty = uncoveredQty,
                 ExpireDate = expireDate,
                 DaysRemaining = daysRemaining,
                 IsExpired = daysRemaining < 0,
@@ -1136,7 +1166,7 @@ public sealed class DashboardService(
                     ChangeType = g.Key.ChangeType,
                     ChangeTypeName = ChangeTypeNames.TryGetValue(g.Key.ChangeType, out var label)
                         ? label
-                        : g.Key.ChangeType,
+                        : g.Key.Direction == InventoryDirections.In ? "其他变动入库" : "其他变动出库",
                     Direction = g.Key.Direction,
                     Qty = qty,
                     RatioPercent = denom > 0m ? Math.Round(qty / denom * 100m, 2) : 0m,
@@ -1216,4 +1246,43 @@ public sealed class DashboardService(
         DocStatuses.Closed => "已关闭",
         _ => "处理中"
     };
+
+    private static string FormatIqcConclusionLabel(string? conclusion)
+    {
+        if (string.IsNullOrWhiteSpace(conclusion))
+        {
+            return "待判定";
+        }
+
+        return conclusion.Trim().ToLowerInvariant() switch
+        {
+            PurchaseIqcConclusions.Pending => "待判定",
+            PurchaseIqcConclusions.Qualified => "合格",
+            PurchaseIqcConclusions.PartialQualified => "部分合格",
+            PurchaseIqcConclusions.Unqualified => "不合格",
+            _ => "待判定"
+        };
+    }
+
+    private static string FormatTaskTypeName(string? taskType)
+    {
+        if (string.IsNullOrWhiteSpace(taskType))
+        {
+            return "协作任务";
+        }
+
+        return taskType.Trim().ToLowerInvariant() switch
+        {
+            "qc_follow" => "质检跟进",
+            "mrb_review" => "不合格品评审",
+            "transfer_in" => "调拨调入确认",
+            "transfer_short_handle" => "调拨少收差异处理",
+            "lc_transition_draft" => "推单草稿补全",
+            "stocktake" or "stk_plan" => "盘点任务",
+            "iqc" or "pur_iqc" => "来料检验",
+            "receive" or "pur_receive" => "采购收货",
+            "manual" or "collab" or "general" => "协作任务",
+            _ => "协作任务"
+        };
+    }
 }

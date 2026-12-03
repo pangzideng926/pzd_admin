@@ -24,6 +24,7 @@ public static class DocumentServiceExtensions
         services.TryAddSingleton<IDocTypeRegistry, DocTypeRegistry>();
         services.TryAddScoped<DocumentRepository>();
         services.TryAddScoped<IDocumentCommands, DocumentCommandService>();
+        services.TryAddScoped<ILegacyUnpostedDocumentService, LegacyUnpostedDocumentService>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IParamDefinitionProvider, DocumentParamDefinitionProvider>());
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentGate, LinesNotEmptyGate>());

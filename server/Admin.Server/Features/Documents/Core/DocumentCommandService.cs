@@ -570,6 +570,100 @@ public sealed class DocumentCommandService(
         FlushLogs(pendingLogs);
     }
 
+    public async Task<LegacyRemediationSingleResult> RemediateLegacyUnpostedAsync(
+        string docType,
+        long documentId,
+        CancellationToken ct = default)
+    {
+        var def = registry.GetRequired(docType);
+        var (tenantId, orgId, userId) = ResolveActor();
+        var pendingLogs = new List<LogEntryBase>();
+        LegacyRemediationSingleResult outcome = default!;
+
+        await dbLockManager.ExecuteImmediateAsync(db, async () =>
+        {
+            await repository.LockHeaderAsync(def, documentId, ct);
+            var doc = await repository.GetByIdAsync(def, documentId, tenantId, ct);
+            if (doc is null)
+            {
+                outcome = new LegacyRemediationSingleResult("skipped", string.Empty, null, "单据不存在或已删除，跳过补过账");
+                return;
+            }
+
+            if (doc.DocStatus != DocStatuses.Audited || doc.Progress >= DocProgresses.Completed)
+            {
+                outcome = new LegacyRemediationSingleResult("skipped", doc.DocNo, doc.PostingId, "单据非已审核未执行状态，跳过补过账");
+                return;
+            }
+
+            var activeIds = await CollectActivePostingIdsAsync(def.Code, doc, ct);
+            var unreversedIds = await FilterUnreversedPostingsAsync(activeIds, ct);
+            if (unreversedIds.Count > 0)
+            {
+                outcome = new LegacyRemediationSingleResult("skipped", doc.DocNo, unreversedIds[0], "已存在有效过账记录，跳过重复过账");
+                return;
+            }
+
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+            var expectedVersion = doc.Version;
+            var paramSnapshot = await TryCreateParamSnapshotAsync(ct);
+            var actionReq = new DocumentActionRequest
+            {
+                DocType = def.Code,
+                DocumentId = doc.Id,
+                Action = DocAction.Audit,
+                IdempotencyKey = $"legacy-remediate:{def.Code}:{doc.Id}",
+                Opinion = "历史遗留已审未过账单据补过账"
+            };
+
+            var warnings = new List<string>();
+            var extCtx = CreateExtensionContext(
+                def, doc, DocAction.Audit, tenantId, doc.OrgId > 0 ? doc.OrgId : orgId, userId, paramSnapshot,
+                opinion: actionReq.Opinion, reason: actionReq.Opinion);
+
+            await RunExtensionsBeforeActionAsync(def, extCtx, ct);
+
+            if (def.Execution.TryGetValue(DocAction.Audit, out var execSpec) && execSpec.PostingMode != DocPostingMode.None)
+            {
+                await DispatchExecutionAsync(
+                    def, doc, actionReq, execSpec, actionReq.Opinion, tenantId, userId, now, extCtx, ct);
+            }
+
+            doc.RecalculateProgress(def.SupportsProgress);
+            await repository.UpdateExecutionStateAsync(def, doc, expectedVersion, tenantId, userId, now, ct);
+            await RunExtensionsAfterActionAsync(def, extCtx, ct);
+            warnings.AddRange(extCtx.Warnings);
+
+            pendingLogs.Add(new OpLogEntry
+            {
+                TenantId = tenantId,
+                TraceId = TraceContext.CurrentTraceId,
+                Module = $"单据/{def.Code}",
+                Action = "历史未过账补过账",
+                OperatorId = userId,
+                OperatorAccount = currentUser.Account,
+                CreatedAt = now
+            });
+            pendingLogs.Add(new DiffLogEntry
+            {
+                TenantId = tenantId,
+                TraceId = TraceContext.CurrentTraceId,
+                TableName = def.Tables.HeaderTable,
+                PrimaryKey = doc.Id.ToString(CultureInfo.InvariantCulture),
+                DiffType = "LegacyRemediate",
+                AfterJson = JsonSerializer.Serialize(new { doc.DocStatus, doc.Progress, doc.PostingId }, AdminJsonOptions.Default),
+                OperatorId = userId,
+                OperatorAccount = currentUser.Account,
+                CreatedAt = now
+            });
+
+            outcome = new LegacyRemediationSingleResult("remediated", doc.DocNo, doc.PostingId, "补过账成功");
+        }, ct);
+
+        FlushLogs(pendingLogs);
+        return outcome;
+    }
+
     // ==================== 内部自动审核与执行分发 ====================
 
     private async Task<bool> ExecuteAutoAuditPipelineAsync(
@@ -757,6 +851,8 @@ public sealed class DocumentCommandService(
                 BarcodeCodes = BuildCodesFromDocBarcodes(lineBarcodes),
                 ContainerCodes = BuildContainersFromDocBarcodes(lineBarcodes),
                 SourceLineId = line.Id,
+                ProduceDate = ReadExtraDateTime(line.ExtraFields, "produce_date", "production_date"),
+                ExpireDate = ReadExtraDateTime(line.ExtraFields, "expire_date", "expiry_date"),
                 Remark = line.Remark ?? doc.Remark
             });
         }
@@ -873,6 +969,8 @@ public sealed class DocumentCommandService(
                 BarcodeCodes = BuildCodesFromDocBarcodes(lineBarcodes),
                 ContainerCodes = BuildContainersFromDocBarcodes(lineBarcodes),
                 SourceLineId = line.Id,
+                ProduceDate = ReadExtraDateTime(line.ExtraFields, "produce_date", "production_date"),
+                ExpireDate = ReadExtraDateTime(line.ExtraFields, "expire_date", "expiry_date"),
                 Remark = line.Remark ?? doc.Remark
             });
         }
@@ -2214,6 +2312,53 @@ public sealed class DocumentCommandService(
                 string s when decimal.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var dec) => dec,
                 _ => null
             };
+        }
+
+        return null;
+    }
+
+    private static DateTime? ReadExtraDateTime(IReadOnlyDictionary<string, object?> extraFields, params string[] keys)
+    {
+        foreach (var targetKey in keys)
+        {
+            foreach (var (k, raw) in extraFields)
+            {
+                if (!string.Equals(k, targetKey, StringComparison.OrdinalIgnoreCase) || raw is null)
+                {
+                    continue;
+                }
+
+                switch (raw)
+                {
+                    case DateTime dt:
+                        return dt;
+                    case DateTimeOffset dto:
+                        return dto.DateTime;
+                    case DateOnly d:
+                        return d.ToDateTime(TimeOnly.MinValue);
+                    case JsonElement { ValueKind: JsonValueKind.String } el:
+                        var s = el.GetString();
+                        if (!string.IsNullOrWhiteSpace(s) && DateTime.TryParse(
+                                s,
+                                CultureInfo.InvariantCulture,
+                                DateTimeStyles.RoundtripKind,
+                                out var parsedEl))
+                        {
+                            return parsedEl;
+                        }
+                        break;
+                    case string str when !string.IsNullOrWhiteSpace(str):
+                        if (DateTime.TryParse(
+                                str,
+                                CultureInfo.InvariantCulture,
+                                DateTimeStyles.RoundtripKind,
+                                out var parsedStr))
+                        {
+                            return parsedStr;
+                        }
+                        break;
+                }
+            }
         }
 
         return null;

@@ -3,6 +3,7 @@ using Admin.Framework.Logging;
 using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.Documents.Abstractions;
+using Admin.Server.Features.Documents.Core;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
@@ -64,6 +65,7 @@ public sealed class DocumentActionHttpRequest
 public sealed class DocumentsController(
     IDocTypeRegistry registry,
     IDocumentCommands documentCommands,
+    ILegacyUnpostedDocumentService legacyUnpostedService,
     ICurrentUser currentUser,
     ICurrentTenant currentTenant,
     IPermissionProvider permissionProvider) : ControllerBase
@@ -93,6 +95,27 @@ public sealed class DocumentsController(
             .ToList();
 
         return ApiResult.Ok<IReadOnlyList<DocTypeSummaryDto>>(items);
+    }
+
+    /// <summary>检测历史遗留“已审核但尚未过账”单据清单（仅管理员可用）。</summary>
+    [HttpGet("legacy-unposted")]
+    public async Task<ApiResult<LegacyUnpostedSummaryDto>> GetLegacyUnposted(
+        [FromQuery] string? docType = null,
+        CancellationToken ct = default)
+    {
+        EnsureAdminAccess();
+        return ApiResult.Ok(await legacyUnpostedService.DetectAsync(docType, ct));
+    }
+
+    /// <summary>对历史遗留“已审核但尚未过账”单据执行幂等补过账（仅管理员可用）。</summary>
+    [HttpPost("legacy-unposted/remediate")]
+    [OpLog("历史未过账单据补过账", "通用单据内核")]
+    public async Task<ApiResult<LegacyUnpostedRemediationResultDto>> RemediateLegacyUnposted(
+        [FromBody] LegacyUnpostedRemediateRequest? request,
+        CancellationToken ct = default)
+    {
+        EnsureAdminAccess();
+        return ApiResult.Ok(await legacyUnpostedService.RemediateAsync(request, ct));
     }
 
     /// <summary>通用单据扫码解析与明细行匹配门禁校验。</summary>
@@ -164,6 +187,19 @@ public sealed class DocumentsController(
         }
 
         return ApiResult.Ok(result);
+    }
+
+    private void EnsureAdminAccess()
+    {
+        if (!currentUser.IsAuthenticated || !currentUser.UserId.HasValue)
+        {
+            throw new BizException("未登录或登录已过期", StatusCodes.Status401Unauthorized, StatusCodes.Status401Unauthorized);
+        }
+
+        if (!currentUser.IsSuperAdmin && !currentUser.IsTenantAdmin)
+        {
+            throw new BizException("仅管理员可执行历史单据过账检测与补录", StatusCodes.Status403Forbidden, StatusCodes.Status403Forbidden);
+        }
     }
 
     private async Task EnsureScanPermissionAsync(string docType, CancellationToken ct)

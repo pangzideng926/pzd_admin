@@ -63,6 +63,7 @@ public sealed class PostingCommand
     public bool IsScrap { get; set; }
     public List<BarcodePostingSpec>? Barcodes { get; set; }
     public List<long>? BarcodeIds { get; set; }
+    public DateTime? ExpireDate { get; set; }
     public string? Remark { get; set; }
 
     public IReadOnlyList<BarcodePostingSpec> GetEffectiveBarcodes()
@@ -89,7 +90,8 @@ public sealed class PostingCommand
         string? detailReason = null,
         long? sourceLineId = null,
         string? qualityStatus = null,
-        string? remark = null)
+        string? remark = null,
+        DateTime? expireDate = null)
         => new()
         {
             CommandType = InventoryPostingCommandTypes.In,
@@ -101,6 +103,7 @@ public sealed class PostingCommand
             DetailReason = detailReason,
             SourceLineId = sourceLineId,
             QualityStatus = qualityStatus,
+            ExpireDate = expireDate,
             Remark = remark
         };
 
@@ -176,7 +179,8 @@ public sealed class PostingCommand
         IReadOnlyList<BarcodePostingSpec>? barcodes = null,
         long? sourceLineId = null,
         string? qualityStatus = null,
-        string? remark = null)
+        string? remark = null,
+        DateTime? expireDate = null)
         => new()
         {
             CommandType = InventoryPostingCommandTypes.TransitIn,
@@ -187,6 +191,7 @@ public sealed class PostingCommand
             Barcodes = barcodes?.ToList(),
             SourceLineId = sourceLineId,
             QualityStatus = qualityStatus,
+            ExpireDate = expireDate,
             Remark = remark
         };
 

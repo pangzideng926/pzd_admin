@@ -74,6 +74,15 @@ public sealed class DocumentScanResult
 }
 
 /// <summary>
+/// 历史已审未过账单据单条补过账结果。
+/// </summary>
+public sealed record LegacyRemediationSingleResult(
+    string Status,
+    string DocNo,
+    long? PostingId,
+    string Message);
+
+/// <summary>
 /// 通用单据命令入口契约（Web 与 PDA 共用，Spec §12.1）。
 /// </summary>
 public interface IDocumentCommands
@@ -83,4 +92,5 @@ public interface IDocumentCommands
     Task<DocumentScanResult> ScanAsync(DocumentScanRequest request, CancellationToken ct = default);
     Task<DocumentAggregate?> GetByIdAsync(string docType, long id, CancellationToken ct = default);
     Task DeleteAsync(string docType, long id, string? idempotencyKey = null, CancellationToken ct = default);
+    Task<LegacyRemediationSingleResult> RemediateLegacyUnpostedAsync(string docType, long documentId, CancellationToken ct = default);
 }

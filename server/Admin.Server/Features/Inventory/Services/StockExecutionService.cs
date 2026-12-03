@@ -72,6 +72,18 @@ public sealed class StockExecutionService(
             var key = new InventoryDimensionKey(material.Id, line.WarehouseId, line.LocationId, lotNo);
             var specs = BuildSpecs(resolvedBarcodes, stockQty, allowPartialSplit: false);
 
+            var effectiveExpireDate = line.ExpireDate;
+            if (!effectiveExpireDate.HasValue && line.ProduceDate.HasValue && material.ShelfLifeDays is > 0)
+            {
+                effectiveExpireDate = line.ProduceDate.Value.AddDays(material.ShelfLifeDays.Value);
+            }
+            if (!effectiveExpireDate.HasValue && resolvedBarcodes.Any(x => x.Barcode.ExpireDate.HasValue))
+            {
+                effectiveExpireDate = resolvedBarcodes
+                    .Where(x => x.Barcode.ExpireDate.HasValue)
+                    .Min(x => x.Barcode.ExpireDate!.Value);
+            }
+
             var lockReason = string.IsNullOrWhiteSpace(line.LockReason) ? null : line.LockReason.Trim();
             commands.Add(PostingCommand.In(
                 key,
@@ -82,7 +94,8 @@ public sealed class StockExecutionService(
                 line.DetailReason,
                 line.SourceLineId,
                 line.QualityStatus,
-                line.Remark ?? request.Remark));
+                line.Remark ?? request.Remark,
+                effectiveExpireDate));
 
             lineMeta.Add(new ExecutionLineMeta(i, line.SourceLineId, material.Id, key.WarehouseId, key.LocationId, null, null, key.NormalizedLotNo, stockQty));
         }

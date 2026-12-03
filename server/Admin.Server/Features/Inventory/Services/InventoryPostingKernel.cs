@@ -491,8 +491,10 @@ public sealed class InventoryPostingKernel(
         var changeType = RequireValidChangeType(cmd.ChangeType);
         var balance = state.GetOrCreateBalance(key, operatorId, now);
 
+        var hadStockBefore = balance.OnHand > 0m;
         balance.OnHand += cmd.Qty;
         balance.FirstInDate ??= now;
+        MergeBalanceExpireDate(balance, cmd.ExpireDate, hadStockBefore);
 
         long? createdLockId = null;
         if (!string.IsNullOrWhiteSpace(cmd.LockReason))
@@ -734,8 +736,10 @@ public sealed class InventoryPostingKernel(
         EnsureBalanceInvariants(fromBalance);
         state.TouchBalance(fromBalance, operatorId, now);
 
+        var toHadStockBefore = toBalance.OnHand > 0m;
         toBalance.OnHand += cmd.Qty;
         toBalance.FirstInDate ??= fromBalance.FirstInDate ?? now;
+        MergeBalanceExpireDate(toBalance, cmd.ExpireDate ?? fromBalance.ExpireDate, toHadStockBefore);
         EnsureBalanceInvariants(toBalance);
         state.TouchBalance(toBalance, operatorId, now);
 
@@ -930,8 +934,10 @@ public sealed class InventoryPostingKernel(
         state.MarkTransitModified(transit, operatorId, now);
 
         var toBalance = state.GetOrCreateBalance(key, operatorId, now);
+        var toHadStockBefore = toBalance.OnHand > 0m;
         toBalance.OnHand += cmd.Qty;
         toBalance.FirstInDate ??= now;
+        MergeBalanceExpireDate(toBalance, cmd.ExpireDate, toHadStockBefore);
         EnsureBalanceInvariants(toBalance);
         state.TouchBalance(toBalance, operatorId, now);
 
@@ -2062,6 +2068,7 @@ public sealed class InventoryPostingKernel(
                     b.Locked,
                     b.NeedsCheck,
                     b.FirstInDate,
+                    b.ExpireDate,
                     b.Version,
                     b.UpdatedBy,
                     b.UpdatedAt
@@ -2311,6 +2318,19 @@ public sealed class InventoryPostingKernel(
                 ? InventoryChangeTypes.ScrapTransferIn
                 : InventoryChangeTypes.MoveIn;
         return (outType, targetType);
+    }
+
+    private static void MergeBalanceExpireDate(InvBalance balance, DateTime? incomingExpireDate, bool hadStockBefore)
+    {
+        if (!incomingExpireDate.HasValue)
+        {
+            return;
+        }
+
+        if (!hadStockBefore || !balance.ExpireDate.HasValue || incomingExpireDate.Value < balance.ExpireDate.Value)
+        {
+            balance.ExpireDate = incomingExpireDate.Value;
+        }
     }
 
     private static void EnsureBalanceInvariants(InvBalance balance)

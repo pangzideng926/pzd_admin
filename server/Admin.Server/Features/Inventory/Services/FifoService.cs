@@ -154,12 +154,16 @@ public sealed class FifoService(
                 .Min();
             DateTime? effProduceDate = dimBarcodes.Any(b => b.ProduceDate.HasValue) ? produceDate : null;
 
-            var expireDate = dimBarcodes
-                .Where(b => b.ExpireDate.HasValue)
-                .Select(b => b.ExpireDate!.Value)
-                .DefaultIfEmpty()
-                .Min();
-            DateTime? effExpireDate = dimBarcodes.Any(b => b.ExpireDate.HasValue) ? expireDate : null;
+            DateTime? barcodeExpireDate = dimBarcodes.Any(b => b.ExpireDate.HasValue)
+                ? dimBarcodes.Where(b => b.ExpireDate.HasValue).Min(b => b.ExpireDate!.Value)
+                : null;
+            DateTime? effExpireDate = (barcodeExpireDate, bal.ExpireDate) switch
+            {
+                (not null, not null) => barcodeExpireDate.Value <= bal.ExpireDate.Value ? barcodeExpireDate : bal.ExpireDate,
+                (not null, null) => barcodeExpireDate,
+                (null, not null) => bal.ExpireDate,
+                _ => null
+            };
 
             DateTime? firstInDate = bal.FirstInDate
                 ?? (dimBarcodes.Any(b => b.InDate.HasValue)
