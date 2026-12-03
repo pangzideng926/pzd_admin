@@ -134,6 +134,17 @@ public sealed class PdaController(
         return ApiResult.Ok(await pdaAppService.GenerateBarcodesAsync(request, key, Response, ct));
     }
 
+    [HttpPost("barcodes/bind-in-stock")]
+    [Permission("barcode:barcode:create")]
+    [OpLog("PDA在库补码绑定", "PDA条码")]
+    public async Task<ApiResult<PdaCommandResponseDto<BarcodeGenerateResultDto>>> BindInStockBarcodes(
+        [FromBody] PdaBindInStockBarcodeRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.BindInStockBarcodesAsync(request, key, Response, ct));
+    }
+
     [HttpPost("barcodes/{code}/reprint")]
     [Permission("barcode:barcode:other")]
     [OpLog("PDA补打条码", "PDA条码")]

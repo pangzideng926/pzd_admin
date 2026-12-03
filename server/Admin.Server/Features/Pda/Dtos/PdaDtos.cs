@@ -545,3 +545,17 @@ public sealed class PdaIqcInspectLineRequest
     public decimal UnqualifiedQty { get; set; }
     public string? DefectDesc { get; set; }
 }
+
+/// <summary>PDA 在库无码库存补码绑定请求（<c>POST /api/v1/pda/barcodes/bind-in-stock</c>）。</summary>
+public sealed class PdaBindInStockBarcodeRequest
+{
+    public long MaterialId { get; set; }
+    public long WarehouseId { get; set; }
+    public long LocationId { get; set; }
+    public string? LotNo { get; set; }
+    public string Kind { get; set; } = "lot";
+    public decimal TotalQty { get; set; }
+    public decimal? PerPackQty { get; set; }
+    public DateTime? ProduceDate { get; set; }
+    public string? Remark { get; set; }
+}

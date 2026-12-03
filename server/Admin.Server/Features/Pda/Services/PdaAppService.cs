@@ -1340,6 +1340,47 @@ public sealed partial class PdaAppService(
             ct);
     }
 
+    public async Task<PdaCommandResponseDto<BarcodeGenerateResultDto>> BindInStockBarcodesAsync(
+        PdaBindInStockBarcodeRequest request,
+        string idempotencyKey,
+        HttpResponse? response = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await EnsurePermissionAsync("barcode:barcode:create", ct);
+
+        if (TryGetRestrictedWarehouses(out var allowedWhIds)
+            && (allowedWhIds.Count == 0 || !allowedWhIds.Contains(request.WarehouseId)))
+        {
+            throw new BizException("当前用户无权操作所选仓库", StatusCodes.Status403Forbidden, StatusCodes.Status403Forbidden);
+        }
+
+        return await idempotencyService.ExecuteIdempotentAsync(
+            "pda_barcode",
+            "pda:barcode:bind-in-stock",
+            idempotencyKey,
+            null,
+            async () =>
+            {
+                var result = await barcodeGeneration.BindInStockAsync(new BarcodeBindInStockRequest
+                {
+                    MaterialId = request.MaterialId,
+                    WarehouseId = request.WarehouseId,
+                    LocationId = request.LocationId,
+                    LotNo = request.LotNo,
+                    Kind = request.Kind,
+                    TotalQty = request.TotalQty,
+                    PerPackQty = request.PerPackQty,
+                    ProduceDate = request.ProduceDate,
+                    Remark = request.Remark
+                }, ct);
+
+                return (result, result.Barcodes, (string?)null);
+            },
+            response,
+            ct);
+    }
+
     public Task<PdaCommandResponseDto<BarcodeOperationResultDto>> ReprintBarcodeAsync(
         string code,
         BarcodeReprintRequest? request,

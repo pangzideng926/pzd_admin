@@ -113,7 +113,8 @@ public static class BarcodeSeeder
             ("作废条码", "lc:barcode:action:void", 3),
             ("拆分条码", "lc:barcode:action:split", 4),
             ("合并条码", "lc:barcode:action:merge", 5),
-            ("换码", "lc:barcode:action:replace", 6)
+            ("换码", "lc:barcode:action:replace", 6),
+            ("在库补码", "barcode:barcode:create", 7)
         };
 
         foreach (var (title, permCode, sort) in recordButtons)

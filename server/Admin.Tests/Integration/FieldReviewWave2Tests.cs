@@ -643,7 +643,7 @@ public sealed class FieldReviewWave2Tests
             JsonOptions).GetProperty("data");
         var planLineId = ReadLong(planDetail.GetProperty("lines")[0].GetProperty("line").GetProperty("id"));
 
-        // 3. 提交实盘数量=7（差异 -3），携带行级 diffReason（先验证回退整单 diffReason 或行级 diffReason）
+        // 3. 提交实盘数量=7（差异 -3），行级 diffReason 留空时应自动回退到表头 diffReason
         var countRes = await client.SendAsync(Authorized(
             HttpMethod.Post,
             $"/api/v1/pda/stocktake/{planId}/count",
@@ -651,11 +651,11 @@ public sealed class FieldReviewWave2Tests
             new
             {
                 submit = true,
-                diffReason = "整单默认差异原因",
+                diffReason = "货位损耗少盘三件",
                 remark = "PDA盲盘录入提交",
                 lines = new[]
                 {
-                    new { lineId = planLineId, firstCountQty = 7m, diffReason = "货位损耗少盘三件" }
+                    new { lineId = planLineId, firstCountQty = 7m }
                 }
             },
             $"cnt-112-{Guid.NewGuid():N}"));
@@ -760,6 +760,365 @@ public sealed class FieldReviewWave2Tests
                 adjHdr.Should().NotBeNull();
                 var adjLine = await db.Queryable<WmsStkAdjustLine>().FirstAsync(l => l.HeaderId == adjHdr.Id && !l.IsDeleted);
                 adjLine.DiffReason.Should().Be("PDA复核确认实盘少货3件");
+            }
+        }
+    }
+
+    // ==================== #130: 在库无码库存补码绑定 ====================
+
+    [Fact]
+    public async Task BindInStockBarcodes_LotAndUnit_ShouldEnforcePermissionsLimits_GenerateInStock_AndShipViaSalesDelivery()
+    {
+        using var app = new Wave2AppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedFixtureAsync(app);
+        using var client = app.CreateClient();
+        var adminToken = await LoginAppAsync(client);
+
+        // 1. 准备无码在库库存：
+        //    - 批号物料 Wh1/Loc1 批号 LOT-BIND-01 在库 10
+        //    - 单品物料：直接通过库存入库接口（模拟历史无码库存或系统初始化在库）写入 Wh1/Loc1 在库 5
+        var inLotRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/oth_in/submit",
+            adminToken,
+            new
+            {
+                warehouseId = fx.Wh1Id,
+                submitAndExecute = true,
+                lines = new[]
+                {
+                    new { sort = 1, materialId = fx.LotMaterialId, uomId = fx.UomId, qty = 10m, warehouseId = fx.Wh1Id, locationId = fx.Loc1Id, lotNo = "LOT-BIND-01" }
+                }
+            },
+            $"in-bind-lot-{Guid.NewGuid():N}"));
+        inLotRes.StatusCode.Should().Be(HttpStatusCode.OK, await inLotRes.Content.ReadAsStringAsync());
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var stockExec = scope.ServiceProvider.GetRequiredService<Admin.Server.Features.Inventory.Services.IStockExecution>();
+            using var _ = scope.ServiceProvider.GetRequiredService<Admin.Framework.Tenancy.ICurrentTenant>().Change(fx.TenantId);
+            await stockExec.InboundAsync(new Admin.Server.Features.Inventory.Dtos.StockInboundRequest
+            {
+                IdempotencyKey = $"seed-unit-bal-{Guid.NewGuid():N}",
+                SourcePage = "opening",
+                SourceId = SnowFlakeSingle.Instance.NextId(),
+                SourceNo = "OP-UNIT-01",
+                ChangeType = InventoryChangeTypes.OpeningInbound,
+                Lines =
+                [
+                    new Admin.Server.Features.Inventory.Dtos.StockInboundLine
+                    {
+                        MaterialId = fx.UnitMaterialId,
+                        WarehouseId = fx.Wh1Id,
+                        LocationId = fx.Loc1Id,
+                        Qty = 5m
+                    }
+                ]
+            });
+        }
+
+        // 2. 校验请求头、权限与仓库数据权限拦截
+        var missingKeyRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/barcodes/bind-in-stock",
+            adminToken,
+            new { materialId = fx.LotMaterialId, warehouseId = fx.Wh1Id, locationId = fx.Loc1Id, lotNo = "LOT-BIND-01", kind = "lot", totalQty = 2m }));
+        missingKeyRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var noPermToken = await CreateScopedUserTokenAsync(app, client, fx, ["barcode:barcode:select"]);
+        var noPermRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/barcodes/bind-in-stock",
+            noPermToken,
+            new { materialId = fx.LotMaterialId, warehouseId = fx.Wh1Id, locationId = fx.Loc1Id, lotNo = "LOT-BIND-01", kind = "lot", totalQty = 2m },
+            $"bind-noperm-{Guid.NewGuid():N}"));
+        noPermRes.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        var wh2OnlyToken = await CreateScopedUserTokenAsync(app, client, fx, ["barcode:barcode:create"], [fx.Wh2Id]);
+        var whForbidRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/barcodes/bind-in-stock",
+            wh2OnlyToken,
+            new { materialId = fx.LotMaterialId, warehouseId = fx.Wh1Id, locationId = fx.Loc1Id, lotNo = "LOT-BIND-01", kind = "lot", totalQty = 2m },
+            $"bind-whforbid-{Guid.NewGuid():N}"));
+        whForbidRes.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        // 3. 批号库存补码（totalQty = 6, perPackQty = 3 -> 生成 2 张 InStock 批号码）
+        var bindLotKey = $"bind-lot-{Guid.NewGuid():N}";
+        var bindLotRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/barcodes/bind-in-stock",
+            adminToken,
+            new
+            {
+                materialId = fx.LotMaterialId,
+                warehouseId = fx.Wh1Id,
+                locationId = fx.Loc1Id,
+                lotNo = "LOT-BIND-01",
+                kind = "lot",
+                totalQty = 6m,
+                perPackQty = 3m,
+                remark = "在库批号补码"
+            },
+            bindLotKey));
+        var bindLotRaw = await bindLotRes.Content.ReadAsStringAsync();
+        bindLotRes.StatusCode.Should().Be(HttpStatusCode.OK, bindLotRaw);
+        var bindLotWrapper = JsonSerializer.Deserialize<JsonElement>(bindLotRaw, JsonOptions).GetProperty("data");
+        bindLotWrapper.GetProperty("duplicated").GetBoolean().Should().BeFalse();
+        var lotBarcodes = bindLotWrapper.GetProperty("data").GetProperty("barcodes").EnumerateArray().ToList();
+        lotBarcodes.Should().HaveCount(2);
+        foreach (var bc in lotBarcodes)
+        {
+            bc.GetProperty("flowStatus").GetString().Should().Be(BarcodeFlowStatuses.InStock);
+            ReadLong(bc.GetProperty("warehouseId")).Should().Be(fx.Wh1Id);
+            ReadLong(bc.GetProperty("locationId")).Should().Be(fx.Loc1Id);
+            bc.GetProperty("sourcePage").GetString().Should().Be("inv_bind_in_stock");
+            bc.GetProperty("qty").GetDecimal().Should().Be(3m);
+        }
+
+        // 幂等重放
+        var bindLotReplay = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/barcodes/bind-in-stock",
+            adminToken,
+            new
+            {
+                materialId = fx.LotMaterialId,
+                warehouseId = fx.Wh1Id,
+                locationId = fx.Loc1Id,
+                lotNo = "LOT-BIND-01",
+                kind = "lot",
+                totalQty = 6m,
+                perPackQty = 3m
+            },
+            bindLotKey));
+        bindLotReplay.StatusCode.Should().Be(HttpStatusCode.OK);
+        JsonSerializer.Deserialize<JsonElement>(await bindLotReplay.Content.ReadAsStringAsync(), JsonOptions)
+            .GetProperty("data").GetProperty("duplicated").GetBoolean().Should().BeTrue();
+
+        var firstLotBarcodeId = ReadLong(lotBarcodes[0].GetProperty("id"));
+        var firstLotBarcodeCode = lotBarcodes[0].GetProperty("code").GetString()!;
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var log = await db.Queryable<BcBarcodeLog>().FirstAsync(l => l.BarcodeId == firstLotBarcodeId && l.Action == "bind_in_stock");
+                log.Should().NotBeNull();
+                log.ToWarehouseId.Should().Be(fx.Wh1Id);
+                log.ToLocationId.Should().Be(fx.Loc1Id);
+            }
+        }
+
+        // 4. 防超绑校验：在库 10，已绑 6，剩余可补 4；尝试补 5 -> 422 明确提示在库量、已绑码量与剩余可补码量
+        var overBindRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/barcodes/bind-in-stock",
+            adminToken,
+            new
+            {
+                materialId = fx.LotMaterialId,
+                warehouseId = fx.Wh1Id,
+                locationId = fx.Loc1Id,
+                lotNo = "LOT-BIND-01",
+                kind = "lot",
+                totalQty = 5m
+            },
+            $"bind-over-{Guid.NewGuid():N}"));
+        var overBindRaw = await overBindRes.Content.ReadAsStringAsync();
+        overBindRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, overBindRaw);
+        var overMsg = JsonSerializer.Deserialize<JsonElement>(overBindRaw, JsonOptions).GetProperty("message").GetString()!;
+        overMsg.Should().Contain("10");
+        overMsg.Should().Contain("6");
+        overMsg.Should().Contain("4");
+
+        // 无库存仓位 -> 422
+        var noStockRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/barcodes/bind-in-stock",
+            adminToken,
+            new
+            {
+                materialId = fx.LotMaterialId,
+                warehouseId = fx.Wh2Id,
+                locationId = fx.Loc2Id,
+                lotNo = "LOT-BIND-01",
+                kind = "lot",
+                totalQty = 1m
+            },
+            $"bind-nostock-{Guid.NewGuid():N}"));
+        noStockRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+
+        // 5. 单品库存补码（totalQty = 3 -> 3 张 unit 条码；再补 3 -> 3+3=6 > 5 被 422 拦截；>500 或小数被 422 拦截）
+        var badUnitRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/barcodes/bind-in-stock",
+            adminToken,
+            new
+            {
+                materialId = fx.UnitMaterialId,
+                warehouseId = fx.Wh1Id,
+                locationId = fx.Loc1Id,
+                kind = "unit",
+                totalQty = 501m
+            },
+            $"bind-unit-501-{Guid.NewGuid():N}"));
+        badUnitRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+
+        var bindUnitRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/barcodes/bind-in-stock",
+            adminToken,
+            new
+            {
+                materialId = fx.UnitMaterialId,
+                warehouseId = fx.Wh1Id,
+                locationId = fx.Loc1Id,
+                kind = "unit",
+                totalQty = 3m,
+                remark = "在库单品补码"
+            },
+            $"bind-unit-{Guid.NewGuid():N}"));
+        var bindUnitRaw = await bindUnitRes.Content.ReadAsStringAsync();
+        bindUnitRes.StatusCode.Should().Be(HttpStatusCode.OK, bindUnitRaw);
+        var unitBarcodes = JsonSerializer.Deserialize<JsonElement>(bindUnitRaw, JsonOptions)
+            .GetProperty("data").GetProperty("data").GetProperty("barcodes").EnumerateArray().ToList();
+        unitBarcodes.Should().HaveCount(3);
+        unitBarcodes.Should().AllSatisfy(b => b.GetProperty("flowStatus").GetString().Should().Be(BarcodeFlowStatuses.InStock));
+        var firstUnitBarcodeId = ReadLong(unitBarcodes[0].GetProperty("id"));
+        var firstUnitBarcodeCode = unitBarcodes[0].GetProperty("code").GetString()!;
+
+        var overUnitRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/barcodes/bind-in-stock",
+            adminToken,
+            new
+            {
+                materialId = fx.UnitMaterialId,
+                warehouseId = fx.Wh1Id,
+                locationId = fx.Loc1Id,
+                kind = "unit",
+                totalQty = 3m
+            },
+            $"bind-unit-over-{Guid.NewGuid():N}"));
+        overUnitRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+
+        // 6. 验证生成的批号码与单品码均可直接通过 POST /api/v1/pda/scan (sal_delivery) 并完成销售发货出库审核！
+        var soRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/sal_order/submit",
+            adminToken,
+            new
+            {
+                partnerId = fx.CustomerId,
+                warehouseId = fx.Wh1Id,
+                submitAndExecute = true,
+                lines = new object[]
+                {
+                    new { sort = 1, materialId = fx.LotMaterialId, uomId = fx.UomId, qty = 3m, warehouseId = fx.Wh1Id, locationId = fx.Loc1Id },
+                    new { sort = 2, materialId = fx.UnitMaterialId, uomId = fx.UomId, qty = 1m, warehouseId = fx.Wh1Id, locationId = fx.Loc1Id }
+                }
+            },
+            $"so-bind-{Guid.NewGuid():N}"));
+        var soRaw = await soRes.Content.ReadAsStringAsync();
+        soRes.StatusCode.Should().Be(HttpStatusCode.OK, soRaw);
+        var soDoc = JsonSerializer.Deserialize<JsonElement>(soRaw, JsonOptions).GetProperty("data").GetProperty("data").GetProperty("document");
+        var soId = ReadLong(soDoc.GetProperty("id"));
+        var soLine1Id = ReadLong(soDoc.GetProperty("lines")[0].GetProperty("id"));
+        var soLine2Id = ReadLong(soDoc.GetProperty("lines")[1].GetProperty("id"));
+
+        var scanLotRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/scan",
+            adminToken,
+            new { value = firstLotBarcodeCode, docType = SalesDocTypes.Delivery, sourceDocType = SalesDocTypes.Order, sourceDocId = soId }));
+        scanLotRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var scanLotData = JsonSerializer.Deserialize<JsonElement>(await scanLotRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        scanLotData.GetProperty("valid").GetBoolean().Should().BeTrue();
+        scanLotData.GetProperty("barcode").GetProperty("flowStatus").GetString().Should().Be(BarcodeFlowStatuses.InStock);
+
+        var scanUnitRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/scan",
+            adminToken,
+            new { value = firstUnitBarcodeCode, docType = SalesDocTypes.Delivery, sourceDocType = SalesDocTypes.Order, sourceDocId = soId }));
+        scanUnitRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var scanUnitData = JsonSerializer.Deserialize<JsonElement>(await scanUnitRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        scanUnitData.GetProperty("valid").GetBoolean().Should().BeTrue();
+        scanUnitData.GetProperty("barcode").GetProperty("flowStatus").GetString().Should().Be(BarcodeFlowStatuses.InStock);
+
+        var delRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/sal_delivery/submit",
+            adminToken,
+            new
+            {
+                partnerId = fx.CustomerId,
+                warehouseId = fx.Wh1Id,
+                submitAndExecute = true,
+                lines = new object[]
+                {
+                    new
+                    {
+                        sort = 1,
+                        materialId = fx.LotMaterialId,
+                        uomId = fx.UomId,
+                        qty = 3m,
+                        warehouseId = fx.Wh1Id,
+                        locationId = fx.Loc1Id,
+                        lotNo = "LOT-BIND-01",
+                        sourcePage = SalesDocTypes.Order,
+                        sourceId = soId,
+                        sourceLineId = soLine1Id
+                    },
+                    new
+                    {
+                        sort = 2,
+                        materialId = fx.UnitMaterialId,
+                        uomId = fx.UomId,
+                        qty = 1m,
+                        warehouseId = fx.Wh1Id,
+                        locationId = fx.Loc1Id,
+                        sourcePage = SalesDocTypes.Order,
+                        sourceId = soId,
+                        sourceLineId = soLine2Id
+                    }
+                },
+                barcodes = new object[]
+                {
+                    new { lineSort = 1, barcodeId = firstLotBarcodeId, barcodeCode = firstLotBarcodeCode, qty = 3m },
+                    new { lineSort = 2, barcodeId = firstUnitBarcodeId, barcodeCode = firstUnitBarcodeCode, qty = 1m }
+                }
+            },
+            $"sd-bind-{Guid.NewGuid():N}"));
+        var delRaw = await delRes.Content.ReadAsStringAsync();
+        delRes.StatusCode.Should().Be(HttpStatusCode.OK, delRaw);
+        JsonSerializer.Deserialize<JsonElement>(delRaw, JsonOptions)
+            .GetProperty("data").GetProperty("data").GetProperty("document").GetProperty("docStatus").GetInt32()
+            .Should().Be(DocStatuses.Audited);
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var lotBal = await db.Queryable<InvBalance>()
+                    .FirstAsync(b => b.MaterialId == fx.LotMaterialId && b.WarehouseId == fx.Wh1Id && b.LocationId == fx.Loc1Id && b.LotNo == "LOT-BIND-01");
+                lotBal.OnHand.Should().Be(7m);
+
+                var unitBal = await db.Queryable<InvBalance>()
+                    .FirstAsync(b => b.MaterialId == fx.UnitMaterialId && b.WarehouseId == fx.Wh1Id && b.LocationId == fx.Loc1Id);
+                unitBal.OnHand.Should().Be(4m);
+
+                var shippedLotBc = await db.Queryable<BcBarcode>().FirstAsync(b => b.Id == firstLotBarcodeId);
+                shippedLotBc.FlowStatus.Should().Be(BarcodeFlowStatuses.Issued);
+
+                var shippedUnitBc = await db.Queryable<BcBarcode>().FirstAsync(b => b.Id == firstUnitBarcodeId);
+                shippedUnitBc.FlowStatus.Should().Be(BarcodeFlowStatuses.Issued);
             }
         }
     }

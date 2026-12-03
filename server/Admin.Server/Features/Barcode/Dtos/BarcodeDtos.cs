@@ -22,6 +22,20 @@ public sealed class BarcodeGenerateRequest
     public string? BizDedupKey { get; set; }
 }
 
+/// <summary>在库无码库存补码绑定请求。</summary>
+public sealed class BarcodeBindInStockRequest
+{
+    public long MaterialId { get; set; }
+    public long WarehouseId { get; set; }
+    public long LocationId { get; set; }
+    public string? LotNo { get; set; }
+    public string Kind { get; set; } = "lot";
+    public decimal TotalQty { get; set; }
+    public decimal? PerPackQty { get; set; }
+    public DateTime? ProduceDate { get; set; }
+    public string? Remark { get; set; }
+}
+
 /// <summary>条码生成/预览响应。</summary>
 public sealed class BarcodeGenerateResultDto
 {

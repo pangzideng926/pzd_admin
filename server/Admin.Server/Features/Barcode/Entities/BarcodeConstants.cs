@@ -116,6 +116,7 @@ public static class BarcodeActions
     public const string Void = "void";
     public const string Pack = "pack";
     public const string Unpack = "unpack";
+    public const string BindInStock = "bind_in_stock";
 }
 
 /// <summary>条码溯源关系类型（Spec §10.1）。</summary>
