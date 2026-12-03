@@ -1,0 +1,1241 @@
+using System.Text.Json;
+using Admin.Framework.Auth;
+using Admin.Framework.DataScope;
+using Admin.Framework.Persistence;
+using Admin.Framework.Tenancy;
+using Admin.Framework.Web;
+using Admin.Server.Features.Barcode.Dtos;
+using Admin.Server.Features.Barcode.Entities;
+using Admin.Server.Features.Barcode.Services;
+using Admin.Server.Features.Inventory.Dtos;
+using Admin.Server.Features.Inventory.Entities;
+using Admin.Server.Features.Inventory.Services;
+using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.Mes.Completion.Entities;
+using Admin.Server.Features.Mes.Materials.Entities;
+using Admin.Server.Features.Mes.Materials.Services;
+using Admin.Server.Features.Mes.WorkOrders.Entities;
+using Admin.Server.Features.Quality.Engine;
+using Admin.Server.Features.Quality.Engine.Entities;
+using Admin.Server.Features.Quality.Engine.Services;
+using Admin.Server.Features.System.Params;
+using Admin.Server.Features.System.SerialRules;
+using Admin.Server.Features.System.Tenants;
+using Admin.Server.Features.System.Users.Entities;
+using Microsoft.AspNetCore.Http;
+using SqlSugar;
+
+namespace Admin.Server.Features.Mes.Completion.Services;
+
+/// <summary>
+/// 生产完工入库单应用服务实现（S7 B7-01）：
+/// FQC 门禁联动、超产授权校验、批号/条码自动生成、倒扣料结算、WIP 消减、入库过账与反审核完整回冲及谱系自动落库。
+/// </summary>
+public sealed class MesCompletionService(
+    ISqlSugarClient db,
+    IDbLockManager dbLockManager,
+    ICurrentUser currentUser,
+    ICurrentTenant currentTenant,
+    IInventoryPostingKernel postingKernel,
+    IBarcodeGenerationService barcodeGenerationService,
+    IQualityGate qualityGate,
+    IMesBackflushService backflushService,
+    IMesWipService wipService,
+    IMesGenealogyService genealogyService,
+    ISerialNumberGenerator serialNumberGenerator,
+    IParamResolver paramResolver,
+    IPermissionProvider permissionProvider,
+    IDataScopeContext? dataScopeContext = null,
+    TimeProvider? timeProvider = null) : IMesCompletionService
+{
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+    public async Task<PagedResult<CompletionReceiptDto>> GetReceiptsAsync(
+        CompletionReceiptQuery query,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        var tenantId = MesCompletionHelper.ResolveTenantId(currentTenant, currentUser);
+        await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
+
+        var page = query.Page < 1 ? 1 : query.Page;
+        var pageSize = query.PageSize < 1 ? 20 : query.PageSize > 200 ? 200 : query.PageSize;
+
+        var q = db.Queryable<MesCompletionReceipt>()
+            .Where(x => x.TenantId == tenantId && !x.IsDeleted);
+
+        if (MesCompletionHelper.TryGetRestrictedWarehouses(dataScopeContext, out var allowedWhIds))
+        {
+            q = allowedWhIds.Count == 0
+                ? q.Where(_ => false)
+                : q.Where(x => allowedWhIds.Contains(x.WarehouseId));
+        }
+
+        if (query.DocStatus.HasValue)
+        {
+            var status = query.DocStatus.Value;
+            q = q.Where(x => x.DocStatus == status);
+        }
+
+        if (query.WorkOrderId is > 0)
+        {
+            var woId = query.WorkOrderId.Value;
+            q = q.Where(x => x.WorkOrderId == woId);
+        }
+
+        if (query.MaterialId is > 0)
+        {
+            var matId = query.MaterialId.Value;
+            q = q.Where(x => x.MaterialId == matId);
+        }
+
+        if (query.WarehouseId is > 0)
+        {
+            var whId = query.WarehouseId.Value;
+            q = q.Where(x => x.WarehouseId == whId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.LotNo))
+        {
+            var lot = query.LotNo.Trim();
+            q = q.Where(x => x.LotNo.Contains(lot));
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Keyword))
+        {
+            var kw = query.Keyword.Trim();
+            q = q.Where(x => x.ReceiptNo.Contains(kw) || x.WoNo.Contains(kw) || x.LotNo.Contains(kw));
+        }
+
+        RefAsync<int> total = 0;
+        var rows = await q
+            .OrderByDescending(x => x.Id)
+            .ToPageListAsync(page, pageSize, total, ct);
+
+        var items = await MapReceiptDtosAsync(tenantId, rows, ct);
+        return new PagedResult<CompletionReceiptDto>
+        {
+            Items = items,
+            Total = total.Value,
+            Page = page,
+            PageSize = pageSize
+        };
+    }
+
+    public async Task<CompletionReceiptDto> GetReceiptByIdAsync(long id, CancellationToken ct = default)
+    {
+        var tenantId = MesCompletionHelper.ResolveTenantId(currentTenant, currentUser);
+        await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
+
+        var entity = await RequireReceiptAsync(tenantId, id, ct);
+        MesCompletionHelper.EnsureWarehouseAccess(dataScopeContext, entity.WarehouseId);
+        return (await MapReceiptDtosAsync(tenantId, [entity], ct))[0];
+    }
+
+    public async Task<CompletionReceiptDto> CreateReceiptAsync(
+        CreateCompletionReceiptRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var tenantId = MesCompletionHelper.ResolveTenantId(currentTenant, currentUser);
+        await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
+
+        if (request.WorkOrderId <= 0)
+        {
+            throw new BizException("生产工单不能为空", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        if (request.Qty <= 0m)
+        {
+            throw new BizException("完工入库数量必须大于 0", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        var wo = await RequireWorkOrderAsync(tenantId, request.WorkOrderId, ct);
+        ValidateWorkOrderAcceptsCompletion(wo);
+
+        await MesCompletionHelper.RequireEnabledWarehouseAsync(db, tenantId, request.WarehouseId, "入库仓库", ct);
+        MesCompletionHelper.EnsureWarehouseAccess(dataScopeContext, request.WarehouseId);
+
+        var material = await db.Queryable<MdMaterial>()
+            .Where(m => m.Id == wo.MaterialId && m.TenantId == tenantId && !m.IsDeleted)
+            .FirstAsync(ct)
+            ?? throw new BizException("工单成品物料不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+        var locationId = await MesCompletionHelper.ResolveAndValidateLocationAsync(
+            db, tenantId, request.WarehouseId, request.LocationId, material.DefaultLocationId, ct);
+
+        var qty = Math.Round(request.Qty, 6, MidpointRounding.AwayFromZero);
+        var controlType = MaterialControlTypes.Normalize(material.ControlType);
+        if (string.Equals(controlType, MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase) && qty != decimal.Truncate(qty))
+        {
+            throw new BizException("单品管控物料的完工入库数量必须为正整数", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        var lotNo = string.Equals(controlType, MaterialControlTypes.Item, StringComparison.OrdinalIgnoreCase)
+            ? string.Empty
+            : InventoryLotHelper.NormalizeLotNo(request.LotNo);
+
+        var produceDate = request.ProduceDate?.Date;
+        var expireDate = request.ExpireDate?.Date;
+        if (!expireDate.HasValue && produceDate.HasValue && material.ShelfLifeDays is > 0)
+        {
+            expireDate = produceDate.Value.AddDays(material.ShelfLifeDays.Value);
+        }
+
+        string receiptNo;
+        if (!string.IsNullOrWhiteSpace(request.ReceiptNo))
+        {
+            receiptNo = request.ReceiptNo.Trim();
+            if (receiptNo.Length > 64)
+            {
+                throw new BizException("完工入库单号长度不能超过 64 个字符", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+            }
+
+            var dup = await db.Queryable<MesCompletionReceipt>()
+                .AnyAsync(x => x.TenantId == tenantId && !x.IsDeleted && x.ReceiptNo == receiptNo, ct);
+            if (dup)
+            {
+                throw new BizException($"完工入库单号 '{receiptNo}' 已存在", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+            }
+        }
+        else
+        {
+            receiptNo = await serialNumberGenerator.NextAsync(
+                tenantId,
+                MesCompletionNumberRules.CompletionReceipt,
+                async (candidate, token) => await db.Queryable<MesCompletionReceipt>()
+                    .AnyAsync(x => x.TenantId == tenantId && !x.IsDeleted && x.ReceiptNo == candidate, token),
+                MesCompletionNumberRules.DefaultReceiptPattern,
+                ct);
+        }
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var userId = currentUser.UserId ?? 0;
+        var id = SnowFlakeSingle.Instance.NextId();
+        var autoGenBarcodes = request.AutoGenerateBarcodes
+            || string.Equals(controlType, MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase);
+
+        var entity = new MesCompletionReceipt
+        {
+            Id = id,
+            TenantId = tenantId,
+            OrgId = wo.OrgId > 0 ? wo.OrgId : (currentUser.OrgId ?? 0),
+            ReceiptNo = receiptNo,
+            WorkOrderId = wo.Id,
+            WoNo = wo.WoNo,
+            MaterialId = wo.MaterialId,
+            WarehouseId = request.WarehouseId,
+            LocationId = locationId,
+            LotNo = lotNo,
+            ProduceDate = produceDate,
+            ExpireDate = expireDate,
+            Qty = qty,
+            AutoGenerateBarcodes = autoGenBarcodes,
+            GeneratedBarcodesJson = null,
+            IsOverProduce = request.IsOverProduce || (wo.CompletedQty + qty > wo.PlanQty),
+            OverProduceAuthorizedBy = request.OverProduceAuthorizedBy,
+            OverProduceReason = MesCompletionHelper.NormalizeOptional(request.OverProduceReason),
+            FqcInspectionId = request.FqcInspectionId is > 0 ? request.FqcInspectionId : null,
+            FqcConclusion = MesCompletionHelper.NormalizeOptional(request.FqcConclusion),
+            BackflushTriggered = false,
+            DocStatus = MesCompletionDocStatuses.Draft,
+            Remark = MesCompletionHelper.NormalizeOptional(request.Remark),
+            Version = 1,
+            CreatedBy = userId,
+            CreatedAt = now,
+            UpdatedBy = userId,
+            UpdatedAt = now
+        };
+
+        await db.Insertable(entity).ExecuteCommandAsync(ct);
+        return await GetReceiptByIdAsync(id, ct);
+    }
+
+    public async Task<CompletionReceiptDto> UpdateReceiptAsync(
+        long id,
+        UpdateCompletionReceiptRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var tenantId = MesCompletionHelper.ResolveTenantId(currentTenant, currentUser);
+        await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
+
+        if (request.Qty <= 0m)
+        {
+            throw new BizException("完工入库数量必须大于 0", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        var receipt = await RequireReceiptAsync(tenantId, id, ct);
+        if (receipt.DocStatus != MesCompletionDocStatuses.Draft)
+        {
+            throw new BizException("仅草稿状态的完工入库单允许编辑", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        await MesCompletionHelper.RequireEnabledWarehouseAsync(db, tenantId, request.WarehouseId, "入库仓库", ct);
+        MesCompletionHelper.EnsureWarehouseAccess(dataScopeContext, receipt.WarehouseId, request.WarehouseId);
+
+        var wo = await RequireWorkOrderAsync(tenantId, receipt.WorkOrderId, ct);
+        var material = await db.Queryable<MdMaterial>()
+            .Where(m => m.Id == receipt.MaterialId && m.TenantId == tenantId && !m.IsDeleted)
+            .FirstAsync(ct)
+            ?? throw new BizException("工单成品物料不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+        var locationId = await MesCompletionHelper.ResolveAndValidateLocationAsync(
+            db, tenantId, request.WarehouseId, request.LocationId, material.DefaultLocationId, ct);
+
+        var qty = Math.Round(request.Qty, 6, MidpointRounding.AwayFromZero);
+        var controlType = MaterialControlTypes.Normalize(material.ControlType);
+        if (string.Equals(controlType, MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase) && qty != decimal.Truncate(qty))
+        {
+            throw new BizException("单品管控物料的完工入库数量必须为正整数", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        var lotNo = string.Equals(controlType, MaterialControlTypes.Item, StringComparison.OrdinalIgnoreCase)
+            ? string.Empty
+            : InventoryLotHelper.NormalizeLotNo(request.LotNo);
+
+        var produceDate = request.ProduceDate?.Date;
+        var expireDate = request.ExpireDate?.Date;
+        if (!expireDate.HasValue && produceDate.HasValue && material.ShelfLifeDays is > 0)
+        {
+            expireDate = produceDate.Value.AddDays(material.ShelfLifeDays.Value);
+        }
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var userId = currentUser.UserId ?? 0;
+
+        if (receipt.Qty != qty || !string.Equals(receipt.LotNo, lotNo, StringComparison.Ordinal))
+        {
+            receipt.GeneratedBarcodesJson = null;
+        }
+
+        receipt.WarehouseId = request.WarehouseId;
+        receipt.LocationId = locationId;
+        receipt.LotNo = lotNo;
+        receipt.ProduceDate = produceDate;
+        receipt.ExpireDate = expireDate;
+        receipt.Qty = qty;
+        receipt.AutoGenerateBarcodes = request.AutoGenerateBarcodes
+            || string.Equals(controlType, MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase);
+        receipt.IsOverProduce = request.IsOverProduce || (wo.CompletedQty + qty > wo.PlanQty);
+        receipt.OverProduceAuthorizedBy = request.OverProduceAuthorizedBy;
+        receipt.OverProduceReason = MesCompletionHelper.NormalizeOptional(request.OverProduceReason);
+        receipt.FqcInspectionId = request.FqcInspectionId is > 0 ? request.FqcInspectionId : null;
+        receipt.FqcConclusion = MesCompletionHelper.NormalizeOptional(request.FqcConclusion);
+        receipt.Remark = MesCompletionHelper.NormalizeOptional(request.Remark);
+        receipt.Version += 1;
+        receipt.UpdatedBy = userId;
+        receipt.UpdatedAt = now;
+
+        await db.Updateable(receipt)
+            .UpdateColumns(x => new
+            {
+                x.WarehouseId,
+                x.LocationId,
+                x.LotNo,
+                x.ProduceDate,
+                x.ExpireDate,
+                x.Qty,
+                x.AutoGenerateBarcodes,
+                x.GeneratedBarcodesJson,
+                x.IsOverProduce,
+                x.OverProduceAuthorizedBy,
+                x.OverProduceReason,
+                x.FqcInspectionId,
+                x.FqcConclusion,
+                x.Remark,
+                x.Version,
+                x.UpdatedBy,
+                x.UpdatedAt
+            })
+            .ExecuteCommandAsync(ct);
+
+        return await GetReceiptByIdAsync(id, ct);
+    }
+
+    public async Task DeleteReceiptAsync(long id, CancellationToken ct = default)
+    {
+        var tenantId = MesCompletionHelper.ResolveTenantId(currentTenant, currentUser);
+        await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
+
+        var receipt = await RequireReceiptAsync(tenantId, id, ct);
+        MesCompletionHelper.EnsureWarehouseAccess(dataScopeContext, receipt.WarehouseId);
+
+        if (receipt.DocStatus is not (MesCompletionDocStatuses.Draft or MesCompletionDocStatuses.Cancelled))
+        {
+            throw new BizException("仅草稿或已取消状态的完工入库单允许删除", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        var userId = currentUser.UserId ?? 0;
+        await db.SoftDeleteByIdAsync<MesCompletionReceipt>(receipt.Id, userId);
+    }
+
+    public async Task<CompletionReceiptDto> CancelReceiptAsync(long id, CancellationToken ct = default)
+    {
+        var tenantId = MesCompletionHelper.ResolveTenantId(currentTenant, currentUser);
+        await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
+
+        var receipt = await RequireReceiptAsync(tenantId, id, ct);
+        MesCompletionHelper.EnsureWarehouseAccess(dataScopeContext, receipt.WarehouseId);
+
+        if (receipt.DocStatus != MesCompletionDocStatuses.Draft)
+        {
+            throw new BizException("仅草稿状态的完工入库单允许取消", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var userId = currentUser.UserId ?? 0;
+
+        receipt.DocStatus = MesCompletionDocStatuses.Cancelled;
+        receipt.Version += 1;
+        receipt.UpdatedBy = userId;
+        receipt.UpdatedAt = now;
+
+        await db.Updateable(receipt)
+            .UpdateColumns(x => new { x.DocStatus, x.Version, x.UpdatedBy, x.UpdatedAt })
+            .ExecuteCommandAsync(ct);
+
+        return await GetReceiptByIdAsync(id, ct);
+    }
+
+    public async Task<CompletionReceiptDto> AuditReceiptAsync(
+        long id,
+        AuditCompletionReceiptRequest? request = null,
+        CancellationToken ct = default)
+    {
+        var tenantId = MesCompletionHelper.ResolveTenantId(currentTenant, currentUser);
+        await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var userId = currentUser.UserId ?? 0;
+
+        await dbLockManager.ExecuteImmediateAsync(db, async () =>
+        {
+            var receipt = await RequireReceiptAsync(tenantId, id, ct);
+            MesCompletionHelper.EnsureWarehouseAccess(dataScopeContext, receipt.WarehouseId);
+
+            if (receipt.DocStatus != MesCompletionDocStatuses.Draft)
+            {
+                throw new BizException("仅草稿状态的完工入库单允许审核入库", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+            }
+
+            await MesCompletionHelper.EnsureSelfAuditAllowedAsync(paramResolver, receipt.CreatedBy, userId, receipt.WarehouseId, ct);
+
+            var wo = await RequireWorkOrderAsync(tenantId, receipt.WorkOrderId, ct);
+            ValidateWorkOrderAcceptsCompletion(wo);
+
+            var material = await db.Queryable<MdMaterial>()
+                .Where(m => m.Id == receipt.MaterialId && m.TenantId == tenantId && !m.IsDeleted)
+                .FirstAsync(ct)
+                ?? throw new BizException("工单成品物料不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+            // 1. FQC 质量门禁联动
+            var effectiveFqcId = request?.FqcInspectionId is > 0 ? request.FqcInspectionId : receipt.FqcInspectionId;
+            var effectiveFqcConclusion = MesCompletionHelper.NormalizeOptional(request?.FqcConclusion) ?? receipt.FqcConclusion;
+            var effectiveFqcPassed = request?.FqcPassed;
+
+            if (!effectiveFqcPassed.HasValue && string.IsNullOrWhiteSpace(effectiveFqcConclusion) && effectiveFqcId is > 0)
+            {
+                if (db.DbMaintenance.IsAnyTable("qm_gate_log", false))
+                {
+                    var gateLog = await db.Queryable<QmGateLog>()
+                        .Where(g => g.TenantId == tenantId && !g.IsDeleted && g.Id == effectiveFqcId.Value && g.Stage == QmsStages.Fqc)
+                        .FirstAsync(ct);
+                    if (gateLog is not null && string.Equals(gateLog.Decision, QmsGateDecisions.Pass, StringComparison.OrdinalIgnoreCase))
+                    {
+                        effectiveFqcPassed = true;
+                    }
+                }
+            }
+
+            var gateResult = await qualityGate.CheckAsync(new QualityGateCheckRequest
+            {
+                Stage = QmsStages.Fqc,
+                SourcePage = "mes_work_order",
+                SourceId = wo.Id,
+                SourceNo = wo.WoNo,
+                MaterialId = wo.MaterialId,
+                InspectionId = effectiveFqcId,
+                InspectionConclusion = effectiveFqcConclusion,
+                InspectionPassed = effectiveFqcPassed
+            }, ct);
+
+            if (!gateResult.Allowed)
+            {
+                throw new BizException(
+                    string.IsNullOrWhiteSpace(gateResult.Message) ? "未通过 FQC 终检门禁，禁止完工入库" : gateResult.Message,
+                    StatusCodes.Status422UnprocessableEntity,
+                    StatusCodes.Status422UnprocessableEntity);
+            }
+
+            // 2. 超产授权校验
+            var newCompletedQty = Math.Round(wo.CompletedQty + receipt.Qty, 6, MidpointRounding.AwayFromZero);
+            var isOverProduce = receipt.IsOverProduce || newCompletedQty > wo.PlanQty;
+            var effectiveOverReason = MesCompletionHelper.NormalizeOptional(request?.OverProduceReason) ?? receipt.OverProduceReason;
+            var effectiveAuthBy = request?.OverProduceAuthorizedBy ?? receipt.OverProduceAuthorizedBy;
+
+            if (isOverProduce)
+            {
+                if (string.IsNullOrWhiteSpace(effectiveOverReason))
+                {
+                    throw new BizException(
+                        $"累计完工量 {newCompletedQty:0.####} 超出工单计划量 {wo.PlanQty:0.####}，必须填写超产原因",
+                        StatusCodes.Status422UnprocessableEntity,
+                        StatusCodes.Status422UnprocessableEntity);
+                }
+
+                var currentCanAuthorize = await MesCompletionHelper.IsAdminOrHasPermissionAsync(
+                    db, permissionProvider, tenantId, userId, MesCompletionPermissions.CompletionOverAuthorize, ct);
+
+                var explicitAuthorized = effectiveAuthBy is > 0
+                    && await MesCompletionHelper.IsAdminOrHasPermissionAsync(
+                        db, permissionProvider, tenantId, effectiveAuthBy.Value, MesCompletionPermissions.CompletionOverAuthorize, ct);
+
+                if (!currentCanAuthorize && !explicitAuthorized)
+                {
+                    throw new BizException(
+                        $"超产未经授权：当前用户或指定授权人不具备权限 {MesCompletionPermissions.CompletionOverAuthorize}",
+                        StatusCodes.Status422UnprocessableEntity,
+                        StatusCodes.Status422UnprocessableEntity);
+                }
+
+                if (currentCanAuthorize && effectiveAuthBy is not > 0)
+                {
+                    effectiveAuthBy = userId;
+                }
+            }
+
+            // 3. 批号自动生成与条码生成
+            var controlType = MaterialControlTypes.Normalize(material.ControlType);
+            var effectiveLotNo = string.Equals(controlType, MaterialControlTypes.Item, StringComparison.OrdinalIgnoreCase)
+                ? string.Empty
+                : InventoryLotHelper.NormalizeLotNo(receipt.LotNo);
+
+            if (string.Equals(controlType, MaterialControlTypes.Lot, StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrWhiteSpace(effectiveLotNo))
+            {
+                effectiveLotNo = await serialNumberGenerator.NextAsync(
+                    tenantId,
+                    MesCompletionNumberRules.CompletionLot,
+                    fallbackPattern: MesCompletionNumberRules.DefaultLotPattern,
+                    ct: ct);
+            }
+
+            var effectiveExpireDate = receipt.ExpireDate;
+            if (!effectiveExpireDate.HasValue && receipt.ProduceDate.HasValue && material.ShelfLifeDays is > 0)
+            {
+                effectiveExpireDate = receipt.ProduceDate.Value.AddDays(material.ShelfLifeDays.Value);
+            }
+
+            var needBarcodes = !string.Equals(controlType, MaterialControlTypes.Item, StringComparison.OrdinalIgnoreCase)
+                && (receipt.AutoGenerateBarcodes || string.Equals(controlType, MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase));
+
+            var generatedBarcodes = new List<GeneratedBarcodeInfoDto>();
+            if (needBarcodes)
+            {
+                generatedBarcodes = await ResolveOrGenerateBarcodesAsync(
+                    tenantId, receipt, material, controlType, effectiveLotNo, ct);
+            }
+
+            // 4. 倒扣料结算（对尚未完成倒扣的 backflush 子件按需调用 IMesBackflushService）
+            var backflushTriggered = await ExecutePendingBackflushAsync(
+                tenantId, wo, receipt, newCompletedQty, ct);
+
+            // 5. 消耗 WIP 在制余额（扣减在制保持 WIP 平衡）
+            await ConsumeWipForCompletionAsync(tenantId, wo, receipt, ct);
+
+            // 6. 调用统一库存过账内核执行成品入库过账
+            var barcodeSpecs = generatedBarcodes
+                .Select(b => new BarcodePostingSpec(b.BarcodeId, b.Qty))
+                .ToList();
+
+            var effectiveQualityStatus = effectiveFqcPassed == true
+                || string.Equals(effectiveFqcConclusion, "qualified", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(effectiveFqcConclusion, "pass", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(effectiveFqcConclusion, "passed", StringComparison.OrdinalIgnoreCase)
+                ? BarcodeQualityStatuses.Qualified
+                : null;
+
+            var postResult = await postingKernel.PostAsync(new PostingBatchRequest
+            {
+                IdempotencyKey = $"mes_completion:{receipt.Id}:audit:v{receipt.Version}",
+                SourcePage = "mes_completion_receipt",
+                SourceId = receipt.Id,
+                SourceNo = receipt.ReceiptNo,
+                Action = "audit",
+                SeqNo = receipt.Version,
+                OccurredAt = now,
+                Remark = MesCompletionHelper.NormalizeOptional(request?.Remark) ?? receipt.Remark ?? $"工单 {wo.WoNo} 完工入库",
+                Commands =
+                [
+                    PostingCommand.In(
+                        key: new InventoryDimensionKey(receipt.MaterialId, receipt.WarehouseId, receipt.LocationId, effectiveLotNo),
+                        qty: receipt.Qty,
+                        changeType: InventoryChangeTypes.ProductionCompletionInbound,
+                        barcodes: barcodeSpecs.Count > 0 ? barcodeSpecs : null,
+                        sourceLineId: receipt.Id,
+                        qualityStatus: effectiveQualityStatus,
+                        remark: $"完工入库单 {receipt.ReceiptNo}",
+                        expireDate: effectiveExpireDate)
+                ]
+            }, ct);
+
+            // 7. 回写工单完工数量与状态
+            wo.CompletedQty = newCompletedQty;
+            if (wo.CompletedQty >= wo.PlanQty)
+            {
+                wo.Status = MesWorkOrderStatuses.Completed;
+                wo.ActualStartAt ??= now;
+                wo.ActualEndAt ??= now;
+            }
+            else if (wo.Status == MesWorkOrderStatuses.Released)
+            {
+                wo.Status = MesWorkOrderStatuses.InProgress;
+                wo.ActualStartAt ??= now;
+            }
+            wo.Version += 1;
+            wo.UpdatedBy = userId;
+            wo.UpdatedAt = now;
+
+            await db.Updateable(wo)
+                .UpdateColumns(x => new
+                {
+                    x.CompletedQty,
+                    x.Status,
+                    x.ActualStartAt,
+                    x.ActualEndAt,
+                    x.Version,
+                    x.UpdatedBy,
+                    x.UpdatedAt
+                })
+                .ExecuteCommandAsync(ct);
+
+            // 8. 更新完工入库单状态
+            receipt.LotNo = effectiveLotNo;
+            receipt.ExpireDate = effectiveExpireDate;
+            receipt.AutoGenerateBarcodes = needBarcodes;
+            receipt.GeneratedBarcodesJson = generatedBarcodes.Count > 0
+                ? JsonSerializer.Serialize(generatedBarcodes, AdminJsonOptions.Default)
+                : null;
+            receipt.IsOverProduce = isOverProduce;
+            receipt.OverProduceAuthorizedBy = effectiveAuthBy;
+            receipt.OverProduceReason = effectiveOverReason;
+            receipt.FqcInspectionId = effectiveFqcId ?? gateResult.InspectionId;
+            receipt.FqcConclusion = effectiveFqcConclusion ?? (gateResult.Decision == QmsGateDecisions.Pass ? "qualified" : null);
+            receipt.BackflushTriggered = backflushTriggered;
+            receipt.DocStatus = MesCompletionDocStatuses.Audited;
+            receipt.PostingId = postResult.PostingId;
+            receipt.AuditedBy = userId;
+            receipt.AuditedAt = now;
+            if (!string.IsNullOrWhiteSpace(request?.Remark))
+            {
+                receipt.Remark = request.Remark.Trim();
+            }
+            receipt.Version += 1;
+            receipt.UpdatedBy = userId;
+            receipt.UpdatedAt = now;
+
+            await db.Updateable(receipt)
+                .UpdateColumns(x => new
+                {
+                    x.LotNo,
+                    x.ExpireDate,
+                    x.AutoGenerateBarcodes,
+                    x.GeneratedBarcodesJson,
+                    x.IsOverProduce,
+                    x.OverProduceAuthorizedBy,
+                    x.OverProduceReason,
+                    x.FqcInspectionId,
+                    x.FqcConclusion,
+                    x.BackflushTriggered,
+                    x.DocStatus,
+                    x.PostingId,
+                    x.AuditedBy,
+                    x.AuditedAt,
+                    x.Remark,
+                    x.Version,
+                    x.UpdatedBy,
+                    x.UpdatedAt
+                })
+                .ExecuteCommandAsync(ct);
+
+            // 9. 自动写入生产谱系 mes_genealogy
+            await genealogyService.RecordFromCompletionAsync(receipt, generatedBarcodes, ct);
+        }, ct);
+
+        return await GetReceiptByIdAsync(id, ct);
+    }
+
+    public async Task<CompletionReceiptDto> UnauditReceiptAsync(long id, CancellationToken ct = default)
+    {
+        var tenantId = MesCompletionHelper.ResolveTenantId(currentTenant, currentUser);
+        await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var userId = currentUser.UserId ?? 0;
+
+        await dbLockManager.ExecuteImmediateAsync(db, async () =>
+        {
+            var receipt = await RequireReceiptAsync(tenantId, id, ct);
+            MesCompletionHelper.EnsureWarehouseAccess(dataScopeContext, receipt.WarehouseId);
+
+            if (receipt.DocStatus != MesCompletionDocStatuses.Audited || receipt.PostingId is not > 0)
+            {
+                throw new BizException("仅已审核过账的完工入库单允许反审核回冲", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+            }
+
+            var wo = await RequireWorkOrderAsync(tenantId, receipt.WorkOrderId, ct);
+            if (wo.Status is MesWorkOrderStatuses.Closed or MesWorkOrderStatuses.Cancelled)
+            {
+                throw new BizException($"工单 '{wo.WoNo}' 已关闭或取消，禁止反审核完工入库单", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+            }
+
+            // 1. 回冲成品入库库存（同步恢复已生成条码流转状态）
+            var revResult = await postingKernel.PostAsync(new PostingBatchRequest
+            {
+                IdempotencyKey = $"mes_completion:{receipt.Id}:unaudit:v{receipt.Version}",
+                SourcePage = "mes_completion_receipt",
+                SourceId = receipt.Id,
+                SourceNo = receipt.ReceiptNo,
+                Action = "unaudit",
+                SeqNo = receipt.Version,
+                OccurredAt = now,
+                Remark = $"反审核完工入库单 {receipt.ReceiptNo}",
+                Commands = [PostingCommand.Reverse(receipt.PostingId.Value, $"反审核完工入库单 {receipt.ReceiptNo}")]
+            }, ct);
+
+            // 2. 回冲本次完工消耗的 WIP 在制余额（先回冲完工消耗，避免回冲倒扣料时 WIP 变负）
+            await ReverseWipForCompletionAsync(tenantId, wo, receipt, revResult.PostingId, ct);
+
+            // 3. 回冲本次完工触发的倒扣料
+            if (receipt.BackflushTriggered)
+            {
+                await backflushService.ReverseBackflushAsync(receipt.Id, ct);
+            }
+
+            // 4. 回冲工单完工数量与状态
+            wo.CompletedQty = Math.Max(0m, Math.Round(wo.CompletedQty - receipt.Qty, 6, MidpointRounding.AwayFromZero));
+            if (wo.Status == MesWorkOrderStatuses.Completed && wo.CompletedQty < wo.PlanQty)
+            {
+                var hasAnyActivity = wo.CompletedQty > 0m || wo.GoodQty > 0m
+                    || await db.Queryable<MesWorkOrderMaterial>()
+                        .AnyAsync(m => m.TenantId == tenantId && !m.IsDeleted && m.WorkOrderId == wo.Id && (m.IssuedQty > 0m || m.BackflushQty > 0m), ct);
+                wo.Status = hasAnyActivity ? MesWorkOrderStatuses.InProgress : MesWorkOrderStatuses.Released;
+                wo.ActualEndAt = null;
+            }
+            wo.Version += 1;
+            wo.UpdatedBy = userId;
+            wo.UpdatedAt = now;
+
+            await db.Updateable(wo)
+                .UpdateColumns(x => new
+                {
+                    x.CompletedQty,
+                    x.Status,
+                    x.ActualEndAt,
+                    x.Version,
+                    x.UpdatedBy,
+                    x.UpdatedAt
+                })
+                .ExecuteCommandAsync(ct);
+
+            // 5. 标记对应谱系记录失效
+            await genealogyService.MarkReversedByCompletionAsync(receipt.Id, ct);
+
+            // 6. 恢复完工入库单为草稿
+            receipt.DocStatus = MesCompletionDocStatuses.Draft;
+            receipt.ReversedPostingId = revResult.PostingId;
+            receipt.BackflushTriggered = false;
+            receipt.AuditedBy = null;
+            receipt.AuditedAt = null;
+            receipt.Version += 1;
+            receipt.UpdatedBy = userId;
+            receipt.UpdatedAt = now;
+
+            await db.Updateable(receipt)
+                .UpdateColumns(x => new
+                {
+                    x.DocStatus,
+                    x.ReversedPostingId,
+                    x.BackflushTriggered,
+                    x.AuditedBy,
+                    x.AuditedAt,
+                    x.Version,
+                    x.UpdatedBy,
+                    x.UpdatedAt
+                })
+                .ExecuteCommandAsync(ct);
+        }, ct);
+
+        return await GetReceiptByIdAsync(id, ct);
+    }
+
+    // ==================== 内部辅助方法 ====================
+
+    private async Task<List<GeneratedBarcodeInfoDto>> ResolveOrGenerateBarcodesAsync(
+        long tenantId,
+        MesCompletionReceipt receipt,
+        MdMaterial material,
+        string controlType,
+        string effectiveLotNo,
+        CancellationToken ct)
+    {
+        var existing = ParseGeneratedBarcodes(receipt.GeneratedBarcodesJson);
+        if (existing.Count > 0)
+        {
+            var existingIds = existing.Select(x => x.BarcodeId).ToList();
+            var dbBarcodes = await db.Queryable<BcBarcode>()
+                .Where(b => b.TenantId == tenantId && !b.IsDeleted && existingIds.Contains(b.Id))
+                .ToListAsync(ct);
+
+            if (dbBarcodes.Count == existing.Count
+                && dbBarcodes.All(b =>
+                    string.Equals(b.ValidStatus, BarcodeValidStatuses.Normal, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(b.FlowStatus, BarcodeFlowStatuses.Created, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(InventoryLotHelper.NormalizeLotNo(b.LotNo), effectiveLotNo, StringComparison.Ordinal))
+                && dbBarcodes.Sum(b => b.Qty) == receipt.Qty)
+            {
+                return existing;
+            }
+        }
+
+        var kind = string.Equals(controlType, MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase)
+            ? BarcodeKinds.Unit
+            : BarcodeKinds.Lot;
+
+        var genRes = await barcodeGenerationService.GenerateOrPreviewAsync(new BarcodeGenerateRequest
+        {
+            PreviewOnly = false,
+            Kind = kind,
+            MaterialId = material.Id,
+            LotNo = string.IsNullOrWhiteSpace(effectiveLotNo) ? null : effectiveLotNo,
+            TotalQty = receipt.Qty,
+            PerPackQty = kind == BarcodeKinds.Lot ? receipt.Qty : 1m,
+            ProduceDate = receipt.ProduceDate,
+            SourcePage = "mes_completion_receipt",
+            SourceId = receipt.Id,
+            SourceLineId = receipt.Id,
+            Remark = $"完工入库单 {receipt.ReceiptNo} 自动生码",
+            IdempotencyKey = $"mes_completion:{receipt.Id}:bc:v{receipt.Version}",
+            BizDedupKey = $"mes_completion:{receipt.Id}:bc:v{receipt.Version}"
+        }, ct);
+
+        return genRes.Barcodes.Select(b => new GeneratedBarcodeInfoDto
+        {
+            BarcodeId = b.Id,
+            Code = b.Code,
+            Kind = b.Kind,
+            LotNo = b.LotNo,
+            Qty = b.Qty
+        }).ToList();
+    }
+
+    private async Task<bool> ExecutePendingBackflushAsync(
+        long tenantId,
+        MesWorkOrder wo,
+        MesCompletionReceipt receipt,
+        decimal newCompletedQty,
+        CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable("mes_backflush_log", false))
+        {
+            return false;
+        }
+
+        var woMats = await db.Queryable<MesWorkOrderMaterial>()
+            .Where(m => m.TenantId == tenantId && m.WorkOrderId == wo.Id && !m.IsDeleted)
+            .ToListAsync(ct);
+
+        var backflushMats = woMats
+            .Where(m => string.Equals(m.IssueMode, BomIssueModes.Backflush, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (backflushMats.Count == 0)
+        {
+            return false;
+        }
+
+        var maxPendingUnits = 0m;
+        foreach (var mat in backflushMats)
+        {
+            var unitReq = mat.UnitQty * (1m + mat.ScrapRate);
+            if (unitReq <= 0m)
+            {
+                continue;
+            }
+
+            var coveredUnits = mat.BackflushQty / unitReq;
+            var pendingUnits = Math.Max(0m, newCompletedQty - coveredUnits);
+            if (pendingUnits > maxPendingUnits)
+            {
+                maxPendingUnits = pendingUnits;
+            }
+        }
+
+        var producedForBackflush = Math.Round(maxPendingUnits, 6, MidpointRounding.AwayFromZero);
+        if (producedForBackflush <= 0m)
+        {
+            return false;
+        }
+
+        var bfResult = await backflushService.ExecuteBackflushAsync(new BackflushRequest
+        {
+            WorkOrderId = wo.Id,
+            ReportId = receipt.Id,
+            TriggerType = MesBackflushTriggerTypes.Completion,
+            ProducedQty = producedForBackflush,
+            Remark = $"完工入库单 {receipt.ReceiptNo} 自动倒扣料"
+        }, ct);
+
+        return bfResult.Logs.Count > 0;
+    }
+
+    private async Task ConsumeWipForCompletionAsync(
+        long tenantId,
+        MesWorkOrder wo,
+        MesCompletionReceipt receipt,
+        CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable("mes_wip_balance", false))
+        {
+            return;
+        }
+
+        var balances = await db.Queryable<MesWipBalance>()
+            .Where(b => b.TenantId == tenantId && !b.IsDeleted && b.WorkOrderId == wo.Id && b.WipQty > 0m)
+            .OrderBy(b => b.LineSideWarehouseId)
+            .OrderBy(b => b.Id)
+            .ToListAsync(ct);
+
+        if (balances.Count == 0)
+        {
+            return;
+        }
+
+        var woMats = await db.Queryable<MesWorkOrderMaterial>()
+            .Where(m => m.TenantId == tenantId && m.WorkOrderId == wo.Id && !m.IsDeleted)
+            .OrderBy(m => m.LineNo)
+            .ToListAsync(ct);
+
+        var remainingNeedByMat = new Dictionary<long, decimal>();
+        foreach (var matId in balances.Select(b => b.MaterialId).Distinct())
+        {
+            var matchedWoMat = FindMatchingWoMaterial(woMats, matId);
+            if (matchedWoMat is not null)
+            {
+                var unitConsume = matchedWoMat.UnitQty * (1m + matchedWoMat.ScrapRate);
+                var ideal = Math.Round(receipt.Qty * unitConsume, 6, MidpointRounding.AwayFromZero);
+                remainingNeedByMat[matId] = ideal;
+            }
+            else
+            {
+                var matTotalWip = balances.Where(b => b.MaterialId == matId).Sum(b => b.WipQty);
+                var remainingPlan = Math.Max(receipt.Qty, wo.PlanQty - wo.CompletedQty);
+                var ratio = Math.Min(1m, receipt.Qty / remainingPlan);
+                remainingNeedByMat[matId] = Math.Round(matTotalWip * ratio, 6, MidpointRounding.AwayFromZero);
+            }
+        }
+
+        foreach (var bal in balances)
+        {
+            var need = remainingNeedByMat.GetValueOrDefault(bal.MaterialId, 0m);
+            if (need <= 0m || bal.WipQty <= 0m)
+            {
+                continue;
+            }
+
+            var consume = Math.Min(bal.WipQty, need);
+            consume = Math.Round(consume, 6, MidpointRounding.AwayFromZero);
+            if (consume <= 0m)
+            {
+                continue;
+            }
+
+            remainingNeedByMat[bal.MaterialId] = need - consume;
+
+            await wipService.RecordWipMoveAsync(new RecordWipMoveRequest
+            {
+                WorkOrderId = wo.Id,
+                MaterialId = bal.MaterialId,
+                UomId = bal.UomId,
+                LineSideWarehouseId = bal.LineSideWarehouseId,
+                MoveType = MesWipMoveTypes.Completion,
+                Qty = consume,
+                SourcePage = "mes_completion_receipt",
+                SourceId = receipt.Id,
+                SourceNo = receipt.ReceiptNo,
+                Remark = $"完工入库单 {receipt.ReceiptNo} 消耗在制"
+            }, ct);
+        }
+    }
+
+    private async Task ReverseWipForCompletionAsync(
+        long tenantId,
+        MesWorkOrder wo,
+        MesCompletionReceipt receipt,
+        long reversedPostingId,
+        CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable("mes_wip_ledger", false))
+        {
+            return;
+        }
+
+        var completionLedgers = await db.Queryable<MesWipLedger>()
+            .Where(l => l.TenantId == tenantId
+                        && !l.IsDeleted
+                        && l.WorkOrderId == wo.Id
+                        && l.SourcePage == "mes_completion_receipt"
+                        && l.SourceId == receipt.Id
+                        && l.MoveType == MesWipMoveTypes.Completion)
+            .OrderBy(l => l.Id)
+            .ToListAsync(ct);
+
+        if (completionLedgers.Count == 0)
+        {
+            return;
+        }
+
+        var existingReversals = await db.Queryable<MesWipLedger>()
+            .Where(l => l.TenantId == tenantId
+                        && !l.IsDeleted
+                        && l.WorkOrderId == wo.Id
+                        && l.SourcePage == "mes_completion_receipt"
+                        && l.SourceId == receipt.Id
+                        && l.MoveType == MesWipMoveTypes.CompletionReversal)
+            .ToListAsync(ct);
+
+        // 计算已回冲净额，防止重复回冲
+        var netConsumedByDim = new Dictionary<(long MaterialId, long LineSideWhId), decimal>();
+        foreach (var l in completionLedgers)
+        {
+            var key = (l.MaterialId, l.LineSideWarehouseId);
+            netConsumedByDim[key] = netConsumedByDim.GetValueOrDefault(key, 0m) + Math.Abs(l.QtyDelta);
+        }
+
+        foreach (var r in existingReversals)
+        {
+            var key = (r.MaterialId, r.LineSideWarehouseId);
+            netConsumedByDim[key] = netConsumedByDim.GetValueOrDefault(key, 0m) - Math.Abs(r.QtyDelta);
+        }
+
+        foreach (var ((matId, lineSideWhId), qtyToRestore) in netConsumedByDim)
+        {
+            if (qtyToRestore <= 0m)
+            {
+                continue;
+            }
+
+            await wipService.RecordWipMoveAsync(new RecordWipMoveRequest
+            {
+                WorkOrderId = wo.Id,
+                MaterialId = matId,
+                LineSideWarehouseId = lineSideWhId,
+                MoveType = MesWipMoveTypes.CompletionReversal,
+                Qty = qtyToRestore,
+                SourcePage = "mes_completion_receipt",
+                SourceId = receipt.Id,
+                SourceNo = receipt.ReceiptNo,
+                PostingId = reversedPostingId,
+                Remark = $"反审核完工入库单 {receipt.ReceiptNo} 回冲在制"
+            }, ct);
+        }
+    }
+
+    private static MesWorkOrderMaterial? FindMatchingWoMaterial(
+        IReadOnlyList<MesWorkOrderMaterial> woMats,
+        long materialId)
+    {
+        var primary = woMats.FirstOrDefault(m => m.MaterialId == materialId);
+        if (primary is not null)
+        {
+            return primary;
+        }
+
+        foreach (var m in woMats)
+        {
+            if (string.IsNullOrWhiteSpace(m.SubstitutesJson))
+            {
+                continue;
+            }
+
+            try
+            {
+                var subs = JsonSerializer.Deserialize<List<Admin.Server.Features.Mes.WorkOrders.Services.WorkOrderSubstituteSnapshotDto>>(
+                    m.SubstitutesJson, AdminJsonOptions.Default);
+                if (subs?.Any(s => s.SubstituteMaterialId == materialId) == true)
+                {
+                    return m;
+                }
+            }
+            catch
+            {
+                // ignore invalid json
+            }
+        }
+
+        return null;
+    }
+
+    private async Task<MesCompletionReceipt> RequireReceiptAsync(long tenantId, long id, CancellationToken ct)
+        => await db.Queryable<MesCompletionReceipt>()
+               .Where(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted)
+               .FirstAsync(ct)
+           ?? throw new BizException("完工入库单不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+    private async Task<MesWorkOrder> RequireWorkOrderAsync(long tenantId, long workOrderId, CancellationToken ct)
+        => await db.Queryable<MesWorkOrder>()
+               .Where(w => w.Id == workOrderId && w.TenantId == tenantId && !w.IsDeleted)
+               .FirstAsync(ct)
+           ?? throw new BizException("关联生产工单不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+    private static void ValidateWorkOrderAcceptsCompletion(MesWorkOrder wo)
+    {
+        if (wo.Status is not (MesWorkOrderStatuses.Released or MesWorkOrderStatuses.InProgress or MesWorkOrderStatuses.Completed))
+        {
+            throw new BizException(
+                $"工单 '{wo.WoNo}' 当前状态为 {wo.Status}，不允许执行完工入库",
+                StatusCodes.Status422UnprocessableEntity,
+                StatusCodes.Status422UnprocessableEntity);
+        }
+    }
+
+    private static List<GeneratedBarcodeInfoDto> ParseGeneratedBarcodes(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<GeneratedBarcodeInfoDto>>(json, AdminJsonOptions.Default) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private async Task<List<CompletionReceiptDto>> MapReceiptDtosAsync(
+        long tenantId,
+        IReadOnlyList<MesCompletionReceipt> rows,
+        CancellationToken ct)
+    {
+        if (rows.Count == 0)
+        {
+            return [];
+        }
+
+        var woIds = rows.Select(r => r.WorkOrderId).Distinct().ToList();
+        var matIds = rows.Select(r => r.MaterialId).Distinct().ToList();
+        var whIds = rows.Select(r => r.WarehouseId).Distinct().ToList();
+        var locIds = rows.Select(r => r.LocationId).Distinct().ToList();
+        var authUserIds = rows.Where(r => r.OverProduceAuthorizedBy is > 0)
+            .Select(r => r.OverProduceAuthorizedBy!.Value)
+            .Distinct()
+            .ToList();
+
+        var woMap = (await db.Queryable<MesWorkOrder>()
+                .Where(w => w.TenantId == tenantId && !w.IsDeleted && woIds.Contains(w.Id))
+                .ToListAsync(ct))
+            .ToDictionary(w => w.Id);
+
+        var matMap = (await db.Queryable<MdMaterial>()
+                .Where(m => m.TenantId == tenantId && !m.IsDeleted && matIds.Contains(m.Id))
+                .ToListAsync(ct))
+            .ToDictionary(m => m.Id);
+
+        var uomIds = matMap.Values.Select(m => m.StockUomId).Where(id => id > 0).Distinct().ToList();
+        var uomMap = uomIds.Count > 0
+            ? (await db.Queryable<MdUom>()
+                .Where(u => u.TenantId == tenantId && !u.IsDeleted && uomIds.Contains(u.Id))
+                .ToListAsync(ct))
+                .ToDictionary(u => u.Id)
+            : new Dictionary<long, MdUom>();
+
+        var whMap = (await db.Queryable<MdWarehouse>()
+                .Where(w => w.TenantId == tenantId && !w.IsDeleted && whIds.Contains(w.Id))
+                .ToListAsync(ct))
+            .ToDictionary(w => w.Id);
+
+        var locMap = (await db.Queryable<MdLocation>()
+                .Where(l => l.TenantId == tenantId && !l.IsDeleted && locIds.Contains(l.Id))
+                .ToListAsync(ct))
+            .ToDictionary(l => l.Id);
+
+        var userMap = new Dictionary<long, SysUser>();
+        if (authUserIds.Count > 0)
+        {
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                userMap = (await db.Queryable<SysUser>()
+                        .Where(u => !u.IsDeleted && authUserIds.Contains(u.Id))
+                        .ToListAsync(ct))
+                    .ToDictionary(u => u.Id);
+            }
+        }
+
+        return rows.Select(r =>
+        {
+            woMap.TryGetValue(r.WorkOrderId, out var wo);
+            matMap.TryGetValue(r.MaterialId, out var mat);
+            uomMap.TryGetValue(mat?.StockUomId ?? 0, out var uom);
+            whMap.TryGetValue(r.WarehouseId, out var wh);
+            locMap.TryGetValue(r.LocationId, out var loc);
+            SysUser? authUser = null;
+            if (r.OverProduceAuthorizedBy is > 0)
+            {
+                userMap.TryGetValue(r.OverProduceAuthorizedBy.Value, out authUser);
+            }
+
+            return new CompletionReceiptDto
+            {
+                Id = r.Id,
+                OrgId = r.OrgId,
+                ReceiptNo = r.ReceiptNo,
+                WorkOrderId = r.WorkOrderId,
+                WoNo = r.WoNo,
+                WorkOrderPlanQty = wo?.PlanQty ?? 0m,
+                WorkOrderCompletedQty = wo?.CompletedQty ?? 0m,
+                WorkOrderStatus = wo?.Status ?? string.Empty,
+                MaterialId = r.MaterialId,
+                MaterialCode = mat?.Code ?? string.Empty,
+                MaterialName = mat?.Name ?? string.Empty,
+                MaterialControlType = mat?.ControlType ?? MaterialControlTypes.Lot,
+                UomId = mat?.StockUomId ?? 0L,
+                UomName = uom?.Name ?? string.Empty,
+                WarehouseId = r.WarehouseId,
+                WarehouseCode = wh?.Code ?? string.Empty,
+                WarehouseName = wh?.Name ?? string.Empty,
+                LocationId = r.LocationId,
+                LocationCode = loc?.Code ?? string.Empty,
+                LocationName = loc?.Name ?? string.Empty,
+                LotNo = r.LotNo,
+                ProduceDate = r.ProduceDate,
+                ExpireDate = r.ExpireDate,
+                Qty = r.Qty,
+                AutoGenerateBarcodes = r.AutoGenerateBarcodes,
+                GeneratedBarcodesJson = r.GeneratedBarcodesJson,
+                GeneratedBarcodes = ParseGeneratedBarcodes(r.GeneratedBarcodesJson),
+                IsOverProduce = r.IsOverProduce,
+                OverProduceAuthorizedBy = r.OverProduceAuthorizedBy,
+                OverProduceAuthorizedByName = authUser?.Name ?? authUser?.Account,
+                OverProduceReason = r.OverProduceReason,
+                FqcInspectionId = r.FqcInspectionId,
+                FqcConclusion = r.FqcConclusion,
+                BackflushTriggered = r.BackflushTriggered,
+                DocStatus = r.DocStatus,
+                PostingId = r.PostingId,
+                ReversedPostingId = r.ReversedPostingId,
+                AuditedBy = r.AuditedBy,
+                AuditedAt = r.AuditedAt,
+                Remark = r.Remark,
+                Version = r.Version,
+                CreatedAt = r.CreatedAt,
+                UpdatedAt = r.UpdatedAt
+            };
+        }).ToList();
+    }
+}
