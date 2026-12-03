@@ -6,7 +6,14 @@
 - `web/` — React 19 + Vite + shadcn/ui + Vitest
 - `pda/` — Capacitor + React + Vitest
 - `ui-tests/` — playwright-core + 本机 Chrome 的 UI 自动化验收套件，用法见 `ui-tests/HELPERS.md`
-- `docs/specs/2026-11-30-admin-design.md` — 设计依据；不要擅自改动 Spec 已定的结构、命名和业务口径
+- `docs/specs/2026-11-30-admin-design.md` — 设计依据（基线 `c0aec6b` / 2026-12-03 已升版为 WMS+QMS+MES 正式路线图，见 §1.1 决策 #79 修订与 §16.1 S1–S9 规划）；不要擅自改动 Spec 已定的结构、命名和业务口径
+
+## 产品范围与分阶段开发约定（基线 `c0aec6b`，2026-12-03）
+
+- **阶段推进**：一期底座 + WMS（第 1–13 期）已交付验收；后续按 `docs/specs/2026-11-30-admin-design.md` §16.1 的 **S0 → S1–S2（WMS 增强）→ S3–S5/S7（MES 核心）→ S6/S8（QMS 完整化）→ 可选 S9（设备/点检/安灯/OEE）** 分阶段实施与验收。
+- **决策 #79 修订（MES 租户可选裁剪）**：MES 已纳入正式产品范围，但作为**租户可选模块（默认关闭）**。由 `sys_tenant.enable_mes`（数据库列 `INTEGER NOT NULL DEFAULT 0`）统一裁剪菜单、权限码、MES/生产基础接口、PDA 工位入口与单据类型；所有 MES 相关改动必须保证对 `enable_mes = 0` 的纯 WMS 租户**零影响**。
+- **WMS 预留与直入直出兼容**：S1 引入 `inv_reservation` 后可用量口径为 `可用 = 在库 − 锁定 − 预留`，且必须支持通过系统参数关闭预留，关闭时保持一期简化直入直出路径。
+- **数据库迁移底线**：任何新增非空列或新表迁移必须兼容存量旧版 SQLite 数据库（使用 `DEFAULT` + `NULL` 值回填，并在 `CodeFirst.InitTables` 前/后保证幂等无报错）。
 
 ## 验证命令
 
