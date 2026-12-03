@@ -134,6 +134,7 @@ public sealed class MasterDataCoreBindingTests
     private static async Task<string> CreateAndPublishPageAsync(HttpClient client, string token, PageConfig config)
     {
         string? pageId = null;
+        var isPublished = false;
         var allRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/lc/pages/all", token));
         allRes.StatusCode.Should().Be(HttpStatusCode.OK, await allRes.Content.ReadAsStringAsync());
         var allData = (await allRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
@@ -142,6 +143,7 @@ public sealed class MasterDataCoreBindingTests
             if (string.Equals(item.GetProperty("code").GetString(), config.Basic.Code, StringComparison.Ordinal))
             {
                 pageId = item.GetProperty("id").GetString();
+                isPublished = item.TryGetProperty("publishedVersion", out var pv) && pv.GetInt32() > 0;
                 break;
             }
         }
@@ -153,10 +155,10 @@ public sealed class MasterDataCoreBindingTests
             pageId = (await createRes.Content.ReadFromJsonAsync<JsonElement>())
                 .GetProperty("data").GetProperty("id").GetString()!;
         }
-        else
+        else if (isPublished)
         {
-            var updateRes = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/lc/pages/{pageId}", token, new { config }));
-            updateRes.StatusCode.Should().Be(HttpStatusCode.OK, await updateRes.Content.ReadAsStringAsync());
+            // 已由启动种子发布的系统页面保留既有系统字段，避免最小测试配置覆盖触发 QA #113 系统字段防删校验
+            return pageId;
         }
 
         var pubRes = await client.SendAsync(Authorized(
@@ -461,7 +463,7 @@ public sealed class MasterDataCoreBindingTests
         Menu = new PageMenuConfig { ParentId = "0", Sort = 17, Client = "All" }
     };
 
-    private static PageConfig BuildMaterialConfig(bool includeExtBrand = false)
+    private static PageConfig BuildMaterialConfig()
     {
         var headerFields = new List<FieldConfig>
         {
@@ -478,19 +480,6 @@ public sealed class MasterDataCoreBindingTests
             new() { Code = "safety_stock", Label = "安全库存", DataType = "decimal", Precision = 18, Scale = 4, Control = "decimal" },
             new() { Code = "status", Label = "状态", DataType = "int", Control = "select", Source = IntOptionsSource((1, "启用"), (0, "停用")), List = new() { Show = true } }
         };
-
-        if (includeExtBrand)
-        {
-            headerFields.Add(new FieldConfig
-            {
-                Code = "ext_brand",
-                Label = "品牌",
-                DataType = "string",
-                Length = 64,
-                Control = "input",
-                List = new FieldListConfig { Show = true, Condition = true, Sortable = true }
-            });
-        }
 
         return new PageConfig
         {
@@ -691,7 +680,7 @@ public sealed class MasterDataCoreBindingTests
         await CreateAndPublishPageAsync(client, token, BuildWarehouseConfig());
         await CreateAndPublishPageAsync(client, token, BuildLocationConfig());
         await CreateAndPublishPageAsync(client, token, BuildPackageSpecConfig());
-        var materialPageId = await CreateAndPublishPageAsync(client, token, BuildMaterialConfig(includeExtBrand: false));
+        var materialPageId = await CreateAndPublishPageAsync(client, token, BuildMaterialConfig());
 
         // 准备前置主数据：单位、分类、往来单位、仓库（自动生成 DEFAULT 库位）、包装规格、检验项目
         var uomPcs = await PostRecordAsync(client, token, "md_uom", new { code = "PCS", name = "件", precision = 0, status = 1 });
@@ -826,11 +815,28 @@ public sealed class MasterDataCoreBindingTests
         updatedMat.GetProperty("uoms")[0].GetProperty("rate").GetDecimal().Should().Be(24m);
 
         // 3. 添加 ext_brand 扩展列并重新发布后，运行时可读写与按 ext_brand 过滤
+        var matPageRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/pages/{materialPageId}", token));
+        matPageRes.StatusCode.Should().Be(HttpStatusCode.OK, await matPageRes.Content.ReadAsStringAsync());
+        var matPageConfig = (await matPageRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("config").Deserialize<PageConfig>(JsonOptions)!;
+        if (!matPageConfig.Header.Fields.Any(f => string.Equals(f.Code, "ext_brand", StringComparison.OrdinalIgnoreCase)))
+        {
+            matPageConfig.Header.Fields.Add(new FieldConfig
+            {
+                Code = "ext_brand",
+                Label = "品牌",
+                DataType = "string",
+                Length = 64,
+                Control = "input",
+                List = new FieldListConfig { Show = true, Condition = true, Sortable = true }
+            });
+        }
+
         var updPageRes = await client.SendAsync(Authorized(
             HttpMethod.Put,
             $"/api/v1/lc/pages/{materialPageId}",
             token,
-            new { config = BuildMaterialConfig(includeExtBrand: true) }));
+            new { config = matPageConfig }));
         updPageRes.StatusCode.Should().Be(HttpStatusCode.OK, await updPageRes.Content.ReadAsStringAsync());
 
         var repubRes = await client.SendAsync(Authorized(
