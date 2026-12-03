@@ -713,8 +713,7 @@ public sealed class DocumentCommandService(
             return false;
         }
 
-        await EnsureSelfAuditAllowedAsync(doc, userId, paramSnapshot, ct);
-
+        // 决策 #88：保存即审核（auto_audit）豁免禁自审，仅手工审核路径校验禁止自审
         await EvaluateGatesAsync(def, doc, DocGateStage.Audit, DocAction.Audit, paramSnapshot, tenantId, userId, warnings, ct: ct);
 
         var auditCtx = CreateExtensionContext(def, doc, DocAction.Audit, tenantId, orgId, userId, paramSnapshot);

@@ -615,6 +615,150 @@ public sealed class Stage5GovernanceTests
     }
 
     [Fact]
+    public async Task ForbidSelfAudit_ShouldExemptAutoAuditOnCreate_WhileBlockingManualSelfAudit()
+    {
+        using var app = new Stage5AppFactory();
+        var client = app.CreateClient();
+        var adminToken = await LoginAsync(client);
+        var fx = await SeedMasterFixtureAsync(app);
+        await SeedStockBalanceAsync(app, fx, fx.WhAId, fx.LocAId, 60m);
+
+        var opAAccount = $"op_aa_{Guid.NewGuid():N}"[..12];
+        var opBAccount = $"op_bb_{Guid.NewGuid():N}"[..12];
+        await CreateOperatorUserAsync(client, adminToken, fx, opAAccount, fx.WhAId);
+        await CreateOperatorUserAsync(client, adminToken, fx, opBAccount, fx.WhAId);
+        var opAToken = await LoginAsync(client, opAAccount, "User@12345");
+        var opBToken = await LoginAsync(client, opBAccount, "User@12345");
+
+        // 1. 开启 doc.forbid_self_audit = true
+        var enableParamRes = await client.SendAsync(Authorized(
+            HttpMethod.Put,
+            $"/api/v1/params/{DocumentParamKeys.ForbidSelfAudit}/values",
+            adminToken,
+            new { scopeType = ParamScopeTypes.Global, scopeId = 0L, value = "true" }));
+        enableParamRes.StatusCode.Should().Be(HttpStatusCode.OK, await enableParamRes.Content.ReadAsStringAsync());
+
+        // 2. 系统单据（oth_in）携带 auto_audit = true 保存即审核应豁免禁自审 -> 200 且直接变为已审核(2)
+        var autoInRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/oth_in", opAToken, new
+        {
+            warehouse_id = fx.WhAId.ToString(CultureInfo.InvariantCulture),
+            auto_audit = true,
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.MaterialId.ToString(CultureInfo.InvariantCulture),
+                    warehouse_id = fx.WhAId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocAId.ToString(CultureInfo.InvariantCulture),
+                    qty = 4m
+                }
+            }
+        }));
+        var autoInRaw = await autoInRes.Content.ReadAsStringAsync();
+        autoInRes.StatusCode.Should().Be(HttpStatusCode.OK, autoInRaw);
+        JsonSerializer.Deserialize<JsonElement>(autoInRaw, JsonOptions)
+            .GetProperty("data").GetProperty("docStatus").GetInt32().Should().Be(2);
+
+        // 3. 自定义低代码单据配置 autoAudit = true 时，新建保存即审核应豁免禁自审 -> 200 且 doc_status = 2
+        var autoPageCode = $"s5_aa_{Guid.NewGuid():N}"[..14];
+        var autoPageConfig = new PageConfig
+        {
+            Basic = new PageBasicConfig
+            {
+                Code = autoPageCode,
+                Name = "五期保存即审核豁免测试单",
+                Category = "business",
+                Storage = "auto",
+                Layout = "single",
+                Audit = "confirmAudit",
+                AutoAudit = JsonSerializer.SerializeToElement(true, JsonOptions),
+                OpenMode = "drawer"
+            },
+            Header = new PageHeaderConfig
+            {
+                Columns = 2,
+                Fields =
+                [
+                    new FieldConfig { Code = "title", Label = "标题", DataType = "string", Length = 64, Control = "input", Required = true }
+                ]
+            },
+            Actions = new PageActionCollection
+            {
+                new() { Code = "new", Label = "新增", Sort = 1, Scope = "toolbar", Handler = "builtin.new", Permission = "create", Enabled = true },
+                new() { Code = "confirm", Label = "确认", Sort = 2, Scope = "batch", Handler = "builtin.flow.confirm", Permission = "audit", Enabled = true },
+                new() { Code = "audit", Label = "审核", Sort = 3, Scope = "batch", Handler = "builtin.flow.audit", Permission = "audit", Enabled = true }
+            },
+            Menu = new PageMenuConfig { ParentId = "0", Sort = 99, Client = "All" }
+        };
+        var createPageRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/pages", adminToken, new { config = autoPageConfig }));
+        createPageRes.StatusCode.Should().Be(HttpStatusCode.OK, await createPageRes.Content.ReadAsStringAsync());
+        var autoPageId = JsonSerializer.Deserialize<JsonElement>(await createPageRes.Content.ReadAsStringAsync(), JsonOptions)
+            .GetProperty("data").GetProperty("id").GetString()!;
+        var pubRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/pages/{autoPageId}/publish", adminToken, new { confirmDestructive = false }));
+        pubRes.StatusCode.Should().Be(HttpStatusCode.OK, await pubRes.Content.ReadAsStringAsync());
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            var cache = scope.ServiceProvider.GetRequiredService<IMemoryCache>();
+            var now = DateTime.UtcNow;
+            using (db.WithoutTenantFilter())
+            {
+                var newMenus = await db.Queryable<SysMenu>()
+                    .Where(m => m.PermissionCode != null && m.PermissionCode.StartsWith($"lc:{autoPageCode}:") && !m.IsDeleted)
+                    .Select(m => m.Id)
+                    .ToListAsync();
+                var roleMenus = newMenus.Select(mid => new SysRoleMenu
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    RoleId = fx.OperatorRoleId,
+                    MenuId = mid,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                }).ToList();
+                await db.Insertable(roleMenus).ExecuteCommandAsync();
+            }
+            PermissionCacheKeys.BumpTenantVersion(cache, fx.TenantId);
+        }
+
+        var autoLcRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{autoPageCode}", opAToken, new { title = "保存即审核记录" }));
+        var autoLcRaw = await autoLcRes.Content.ReadAsStringAsync();
+        autoLcRes.StatusCode.Should().Be(HttpStatusCode.OK, autoLcRaw);
+        JsonSerializer.Deserialize<JsonElement>(autoLcRaw, JsonOptions)
+            .GetProperty("data").GetProperty("docStatus").GetInt32().Should().Be(2);
+
+        // 4. 未勾选保存即审核时，手工确认后自审仍被 422 拦截，他人（opB）审核仍 200 通过
+        var manualInRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/oth_in", opAToken, new
+        {
+            warehouse_id = fx.WhAId.ToString(CultureInfo.InvariantCulture),
+            auto_audit = false,
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.MaterialId.ToString(CultureInfo.InvariantCulture),
+                    warehouse_id = fx.WhAId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocAId.ToString(CultureInfo.InvariantCulture),
+                    qty = 3m
+                }
+            }
+        }));
+        var manualInRaw = await manualInRes.Content.ReadAsStringAsync();
+        manualInRes.StatusCode.Should().Be(HttpStatusCode.OK, manualInRaw);
+        var manualInId = ReadLong(JsonSerializer.Deserialize<JsonElement>(manualInRaw, JsonOptions).GetProperty("data").GetProperty("id"));
+
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/oth_in/status", opAToken, new { ids = new[] { manualInId }, to = 1 })))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var selfAuditManualRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/oth_in/status", opAToken, new { ids = new[] { manualInId }, to = 2 }));
+        selfAuditManualRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await selfAuditManualRes.Content.ReadAsStringAsync());
+
+        var otherAuditManualRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/oth_in/status", opBToken, new { ids = new[] { manualInId }, to = 2 }));
+        otherAuditManualRes.StatusCode.Should().Be(HttpStatusCode.OK, await otherAuditManualRes.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task UserWarehouseScope_IsolatesDocsBalancesTodosAndAllowsScopeAllTransferTarget()
     {
         using var app = new Stage5AppFactory();

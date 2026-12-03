@@ -324,11 +324,7 @@ public sealed class LowCodeCommandPipeline(
                     }
                     else
                     {
-                        if (await IsForbidSelfAuditEnabledAsync(paramSnapshot, payload.HeaderValues, ct))
-                        {
-                            throw new BizException("已启用禁止自审，制单人不能审核自己创建的单据", 422, 422);
-                        }
-
+                        // 决策 #88：保存即审核（autoAudit）豁免禁自审，仅手工审核路径拦截制单人自审
                         var hdrTable = QuoteIdent(headerSchema.PhysicalTable);
                         await db.Ado.ExecuteCommandAsync(
                             $"UPDATE {hdrTable} SET \"doc_status\" = 2, \"confirmed_by\" = @userId, \"confirmed_at\" = @now, " +
