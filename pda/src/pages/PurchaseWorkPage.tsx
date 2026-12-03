@@ -1,5 +1,6 @@
 import { Edit3, Printer, QrCode } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { PdaDraftBanner } from '@/components/PdaDraftBanner';
 import { PdaGeneratedUnitBarcodesCard } from '@/components/PdaGeneratedUnitBarcodesCard';
 import { PdaLabelPrintSheet, type PrintableLabelItem } from '@/components/PdaLabelPrintSheet';
 import { PdaScanBar } from '@/components/PdaScanBar';
@@ -17,7 +18,8 @@ import {
   type ScannedEntry,
 } from '@/core/pdaScanHelpers';
 import { usePdaScanner } from '@/core/pdaScanner';
-import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { usePdaDraft } from '@/core/usePdaDraft';
 import type {
   BcBarcodeDto,
   PdaDocLineDto,
@@ -26,8 +28,108 @@ import type {
 } from '@/core/pdaTypes';
 
 type PurchaseMode = 'pur_receive' | 'pur_receipt' | 'pur_temp_receipt' | 'pur_iqc';
+type IqcConclusion = 'qualified' | 'partial_qualified' | 'unqualified';
+
+interface IqcLineInputState {
+  qualifiedQty: string;
+  unqualifiedQty: string;
+  defectDesc: string;
+}
+
+interface PurchaseDraftState {
+  mode: PurchaseMode;
+  sourceDocType: string;
+  selectedDoc: PdaDocumentDetailDto | null;
+  scannedEntries: ScannedEntry[];
+  warehouseId?: string;
+  locationId?: string;
+  iqcLineInputs?: Record<string, IqcLineInputState>;
+  iqcConclusion?: IqcConclusion;
+  iqcDefectDesc?: string;
+  iqcRemark?: string;
+}
 
 const MAX_MANUAL_UNIT_QTY = 500;
+
+const SAMPLING_MODE_LABELS: Record<string, string> = {
+  aql: 'AQL 抽样',
+  full: '全检',
+  skip: '免检',
+  random: '随机抽样',
+};
+
+const AQL_SEVERITY_LABELS: Record<string, string> = {
+  normal: '正常检验',
+  tightened: '加严检验',
+  reduced: '放宽检验',
+};
+
+function readStr(val: unknown): string | null {
+  if (typeof val === 'string' && val.trim() !== '') return val.trim();
+  return null;
+}
+
+function readNum(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function extractIqcHeaderMeta(doc: PdaDocumentDetailDto) {
+  const extra = doc.extraFields ?? {};
+  return {
+    inspectPlanCode:
+      doc.inspectPlanCode ?? readStr(extra.inspect_plan_code ?? extra.inspectPlanCode),
+    samplingMode: doc.samplingMode ?? readStr(extra.sampling_mode ?? extra.samplingMode),
+    sampleQty: doc.sampleQty ?? readNum(extra.sample_qty ?? extra.sampleQty),
+    aqlCodeLetter:
+      doc.aqlCodeLetter ?? readStr(extra.aql_code_letter ?? extra.aqlCodeLetter),
+    aqlAc: doc.aqlAc ?? readNum(extra.aql_ac ?? extra.aqlAc),
+    aqlRe: doc.aqlRe ?? readNum(extra.aql_re ?? extra.aqlRe),
+    aqlSeverity: doc.aqlSeverity ?? readStr(extra.aql_severity ?? extra.aqlSeverity),
+    conclusion: doc.conclusion ?? readStr(extra.conclusion),
+    defectDesc: doc.defectDesc ?? readStr(extra.defect_desc ?? extra.defectDesc),
+  };
+}
+
+function buildInitialIqcLineInputs(lines: readonly PdaDocLineDto[]): Record<string, IqcLineInputState> {
+  const map: Record<string, IqcLineInputState> = {};
+  for (const line of lines) {
+    const inspectMax = line.inspectQty ?? line.qty ?? 0;
+    const hasSavedCounts =
+      (line.qualifiedQty !== undefined && line.qualifiedQty > 0) ||
+      (line.unqualifiedQty !== undefined && line.unqualifiedQty > 0);
+    map[line.id] = {
+      qualifiedQty: String(hasSavedCounts ? (line.qualifiedQty ?? 0) : inspectMax),
+      unqualifiedQty: String(hasSavedCounts ? (line.unqualifiedQty ?? 0) : 0),
+      defectDesc: line.defectDesc ?? '',
+    };
+  }
+  return map;
+}
+
+function deriveIqcConclusion(
+  lines: readonly PdaDocLineDto[],
+  inputs: Record<string, IqcLineInputState>,
+): IqcConclusion {
+  let totalQualified = 0;
+  let totalUnqualified = 0;
+  for (const line of lines) {
+    const entry = inputs[line.id];
+    totalQualified += Math.max(0, Number(entry?.qualifiedQty ?? 0) || 0);
+    totalUnqualified += Math.max(0, Number(entry?.unqualifiedQty ?? 0) || 0);
+  }
+  if (totalUnqualified <= 0) {
+    return 'qualified';
+  }
+  if (totalQualified <= 0) {
+    return 'unqualified';
+  }
+  return 'partial_qualified';
+}
 
 const MODE_OPTIONS: Array<{
   mode: PurchaseMode;
@@ -41,13 +143,34 @@ const MODE_OPTIONS: Array<{
 ];
 
 export default function PurchaseWorkPage() {
-  const [mode, setMode] = useState<PurchaseMode>('pur_receipt');
-  const [sourceDocType, setSourceDocType] = useState<string>('pur_receive');
+  const draft = usePdaDraft<PurchaseDraftState>({
+    pagePath: '/work/purchase',
+    isEmpty: (d) =>
+      !d.selectedDoc &&
+      d.scannedEntries.length === 0 &&
+      !d.warehouseId &&
+      !d.locationId &&
+      d.mode === 'pur_receipt' &&
+      d.sourceDocType === 'pur_receive',
+  });
+
+  const [mode, setMode] = useState<PurchaseMode>(() => draft.initialDraft?.mode ?? 'pur_receipt');
+  const [sourceDocType, setSourceDocType] = useState<string>(
+    () => draft.initialDraft?.sourceDocType ?? 'pur_receive',
+  );
   const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
-  const [selectedDoc, setSelectedDoc] = useState<PdaDocumentDetailDto | null>(null);
-  const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>([]);
-  const [warehouseId, setWarehouseId] = useState<string | undefined>();
-  const [locationId, setLocationId] = useState<string | undefined>();
+  const [selectedDoc, setSelectedDoc] = useState<PdaDocumentDetailDto | null>(
+    () => draft.initialDraft?.selectedDoc ?? null,
+  );
+  const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>(
+    () => draft.initialDraft?.scannedEntries ?? [],
+  );
+  const [warehouseId, setWarehouseId] = useState<string | undefined>(
+    () => draft.initialDraft?.warehouseId,
+  );
+  const [locationId, setLocationId] = useState<string | undefined>(
+    () => draft.initialDraft?.locationId,
+  );
 
   // 无码手工数量录入行
   const [manualLine, setManualLine] = useState<PdaDocLineDto | null>(null);
@@ -78,12 +201,49 @@ export default function PurchaseWorkPage() {
     initialLabels?: PrintableLabelItem[];
   }>({ tab: 'reprint' });
 
-  // IQC fields
-  const [iqcQualifiedQty, setIqcQualifiedQty] = useState<string>('');
-  const [iqcUnqualifiedQty, setIqcUnqualifiedQty] = useState<string>('0');
-  const [iqcConclusion, setIqcConclusion] = useState<'qualified' | 'partial_qualified' | 'unqualified'>('qualified');
+  // IQC 多行检验状态
+  const [iqcLineInputs, setIqcLineInputs] = useState<Record<string, IqcLineInputState>>(
+    () => draft.initialDraft?.iqcLineInputs ?? {},
+  );
+  const [iqcConclusion, setIqcConclusion] = useState<IqcConclusion>(
+    () => draft.initialDraft?.iqcConclusion ?? 'qualified',
+  );
+  const [iqcDefectDesc, setIqcDefectDesc] = useState<string>(
+    () => draft.initialDraft?.iqcDefectDesc ?? '',
+  );
+  const [iqcRemark, setIqcRemark] = useState<string>(
+    () => draft.initialDraft?.iqcRemark ?? '',
+  );
 
   const submitState = usePdaSubmit({ actionLabel: '采购作业提交' });
+
+  const saveDraft = draft.saveDraft;
+  useEffect(() => {
+    saveDraft({
+      mode,
+      sourceDocType,
+      selectedDoc,
+      scannedEntries,
+      warehouseId,
+      locationId,
+      iqcLineInputs,
+      iqcConclusion,
+      iqcDefectDesc,
+      iqcRemark,
+    });
+  }, [
+    saveDraft,
+    iqcConclusion,
+    iqcDefectDesc,
+    iqcLineInputs,
+    iqcRemark,
+    locationId,
+    mode,
+    scannedEntries,
+    selectedDoc,
+    sourceDocType,
+    warehouseId,
+  ]);
 
   const loadTodos = useCallback(async (docType: string): Promise<PdaTodoDocDto[]> => {
     try {
@@ -138,6 +298,27 @@ export default function PurchaseWorkPage() {
     setScannedEntries([]);
     setManualLine(null);
     setGeneratedUnitResult(null);
+    setIqcLineInputs({});
+    setIqcConclusion('qualified');
+    setIqcDefectDesc('');
+    setIqcRemark('');
+    scanner.focusInput();
+  };
+
+  const handleClearDraft = () => {
+    draft.clearDraft();
+    setMode('pur_receipt');
+    setSourceDocType('pur_receive');
+    setSelectedDoc(null);
+    setScannedEntries([]);
+    setWarehouseId(undefined);
+    setLocationId(undefined);
+    setManualLine(null);
+    setIqcLineInputs({});
+    setIqcConclusion('qualified');
+    setIqcDefectDesc('');
+    setIqcRemark('');
+    scanner.focusInput();
   };
 
   const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
@@ -146,29 +327,39 @@ export default function PurchaseWorkPage() {
     onScan: (value) => scanHandlerRef.current(value),
   });
 
-  const handleSelectTodo = useCallback(
-    async (todo: PdaTodoDocDto) => {
-      try {
-        const detail = await pdaApi.getDocument(todo.docType || sourceDocType, todo.id);
-        setSelectedDoc(detail);
-        setScannedEntries([]);
-        setManualLine(null);
-        if (detail.warehouseId) {
-          setWarehouseId(detail.warehouseId);
-        }
-        const firstLine = detail.lines?.[0];
-        if (mode === 'pur_iqc' && firstLine) {
-          setIqcQualifiedQty(String(firstLine.qty ?? 0));
-          setIqcUnqualifiedQty('0');
-        }
-      } catch (err) {
-        scanner.setErrorFeedback(
-          err instanceof Error ? err.message : '加载单据详情失败',
-        );
+  const handleSelectTodo = async (todo: PdaTodoDocDto) => {
+    try {
+      const detail = await pdaApi.getDocument(todo.docType || sourceDocType, todo.id);
+      setSelectedDoc(detail);
+      setScannedEntries([]);
+      setManualLine(null);
+      if (detail.warehouseId) {
+        setWarehouseId(detail.warehouseId);
       }
-    },
-    [mode, scanner, sourceDocType],
-  );
+      if (mode === 'pur_iqc' || detail.docType === 'pur_iqc') {
+        const initialLines = buildInitialIqcLineInputs(detail.lines ?? []);
+        setIqcLineInputs(initialLines);
+        const meta = extractIqcHeaderMeta(detail);
+        const derived = deriveIqcConclusion(detail.lines ?? [], initialLines);
+        if (
+          meta.conclusion === 'qualified' ||
+          meta.conclusion === 'partial_qualified' ||
+          meta.conclusion === 'unqualified'
+        ) {
+          setIqcConclusion(meta.conclusion);
+        } else {
+          setIqcConclusion(derived);
+        }
+        setIqcDefectDesc(meta.defectDesc ?? '');
+        setIqcRemark(detail.remark ?? '');
+      }
+      scanner.focusInput();
+    } catch (err) {
+      scanner.setErrorFeedback(
+        err instanceof Error ? err.message : '加载单据详情失败',
+      );
+    }
+  };
 
   const handleScanValue = async (value: string) => {
     // 未选定单据时：支持直接扫单据号快速打开待办单据
@@ -403,24 +594,89 @@ export default function PurchaseWorkPage() {
 
     if (mode === 'pur_iqc') {
       const activeDoc = selectedDoc;
-      const firstLine = activeDoc.lines[0];
+      if (activeDoc.lines.length === 0) {
+        scanner.setErrorFeedback('当前检验单没有明细行');
+        return;
+      }
+
+      const payloadLines: Array<{
+        lineId: string;
+        qualifiedQty: number;
+        unqualifiedQty: number;
+        defectDesc?: string | null;
+      }> = [];
+
+      for (const line of activeDoc.lines) {
+        const draftLine = iqcLineInputs[line.id] ?? {
+          qualifiedQty: String(line.inspectQty ?? line.qty ?? 0),
+          unqualifiedQty: '0',
+          defectDesc: '',
+        };
+        const qualifiedQty = Number(draftLine.qualifiedQty);
+        const unqualifiedQty = Number(draftLine.unqualifiedQty);
+        const inspectLimit = line.inspectQty ?? line.qty ?? 0;
+
+        if (
+          !Number.isFinite(qualifiedQty) ||
+          !Number.isFinite(unqualifiedQty) ||
+          qualifiedQty < 0 ||
+          unqualifiedQty < 0
+        ) {
+          scanner.setErrorFeedback(`第 ${line.sort} 行合格/不合格数量不能为负数`, {
+            showOverlay: false,
+          });
+          return;
+        }
+        if (qualifiedQty + unqualifiedQty <= 0) {
+          scanner.setErrorFeedback(`第 ${line.sort} 行合格与不合格数量之和必须大于 0`, {
+            showOverlay: false,
+          });
+          return;
+        }
+        if (qualifiedQty + unqualifiedQty > inspectLimit) {
+          scanner.setErrorFeedback(
+            `第 ${line.sort} 行合格与不合格数量之和（${qualifiedQty + unqualifiedQty}）不能超过待检数（${inspectLimit}）`,
+            { showOverlay: false },
+          );
+          return;
+        }
+        const lineDefect = draftLine.defectDesc.trim();
+        if (unqualifiedQty > 0 && !lineDefect && !iqcDefectDesc.trim()) {
+          scanner.setErrorFeedback(
+            `第 ${line.sort} 行存在不合格数量，请填写该行不良原因或整单不良说明`,
+            { showOverlay: false },
+          );
+          return;
+        }
+
+        payloadLines.push({
+          lineId: line.id,
+          qualifiedQty,
+          unqualifiedQty,
+          defectDesc: lineDefect || undefined,
+        });
+      }
+
       void submitState.submit(async (key) => {
-        const res = await pdaApi.executeDocumentAction(
-          'pur_iqc',
+        const res = await pdaApi.submitIqcInspection(
           activeDoc.id,
-          'Execute',
           {
             expectedVersion: activeDoc.version,
-            lineId: firstLine?.id,
-            payload: {
-              conclusion: iqcConclusion,
-              qualifiedQty: Number(iqcQualifiedQty || 0),
-              unqualifiedQty: Number(iqcUnqualifiedQty || 0),
-            },
+            conclusion: iqcConclusion,
+            defectDesc: iqcDefectDesc.trim() || undefined,
+            remark: iqcRemark.trim() || undefined,
+            lines: payloadLines,
           },
           key,
         );
+        const docNo = extractSubmitDocNo(res) ?? activeDoc.docNo;
+        draft.clearDraft();
+        setIqcLineInputs({});
+        setIqcDefectDesc('');
+        setIqcRemark('');
+        scanner.setSuccessFeedback(`来料检验提交成功：${docNo}`);
         await refreshActiveSelection(activeDoc, sourceDocType);
+        scanner.focusInput();
         return res;
       }, `来料检验提交 (${activeDoc.docNo})`);
       return;
@@ -432,6 +688,7 @@ export default function PurchaseWorkPage() {
     }
 
     const activeDoc = selectedDoc;
+    const modeLabel = MODE_OPTIONS.find((m) => m.mode === mode)?.label ?? '采购作业';
     const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
       warehouseId,
       locationId,
@@ -454,17 +711,21 @@ export default function PurchaseWorkPage() {
         },
         key,
       );
+      const docNo = extractSubmitDocNo(res);
       const generated = res.generatedBarcodes ?? [];
       if (generated.length > 0) {
         setGeneratedUnitResult({
-          docNo: res.data?.docNo ?? activeDoc.docNo,
+          docNo: docNo ?? activeDoc.docNo,
           barcodes: generated,
         });
       }
       setScannedEntries([]);
+      draft.clearDraft();
+      scanner.setSuccessFeedback(`${modeLabel}提交成功${docNo ? `：${docNo}` : ''}`);
       await refreshActiveSelection(activeDoc, sourceDocType);
+      scanner.focusInput();
       return res;
-    }, `${MODE_OPTIONS.find((m) => m.mode === mode)?.label} (${activeDoc.docNo})`);
+    }, `${modeLabel} (${activeDoc.docNo})`);
   };
 
   const handleReprintAllGenerated = async () => {
@@ -538,9 +799,34 @@ export default function PurchaseWorkPage() {
     manualPanelQtyNum <= MAX_MANUAL_UNIT_QTY;
 
   const activeModeMeta = MODE_OPTIONS.find((m) => m.mode === mode)!;
+  const iqcMeta = selectedDoc && mode === 'pur_iqc' ? extractIqcHeaderMeta(selectedDoc) : null;
+
+  const handleIqcLineChange = (
+    lineId: string,
+    patch: Partial<IqcLineInputState>,
+    recomputeConclusion: boolean,
+  ) => {
+    setIqcLineInputs((prev) => {
+      const existing = prev[lineId] ?? { qualifiedQty: '0', unqualifiedQty: '0', defectDesc: '' };
+      const next = {
+        ...prev,
+        [lineId]: { ...existing, ...patch },
+      };
+      if (recomputeConclusion && selectedDoc) {
+        setIqcConclusion(deriveIqcConclusion(selectedDoc.lines, next));
+      }
+      return next;
+    });
+  };
 
   return (
     <PdaShell title="采购收货与入库">
+      <PdaDraftBanner
+        visible={draft.restoredNotice}
+        onClear={handleClearDraft}
+        onDismiss={draft.dismissNotice}
+      />
+
       <div className="grid grid-cols-4 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {MODE_OPTIONS.map((item) => (
           <button
@@ -588,6 +874,7 @@ export default function PurchaseWorkPage() {
                 setSelectedDoc(null);
                 setManualLine(null);
                 void loadTodos(dt);
+                scanner.focusInput();
               }}
               className={`min-h-10 rounded-lg px-3 py-2 text-xs font-bold ${
                 sourceDocType === dt
@@ -728,7 +1015,10 @@ export default function PurchaseWorkPage() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => setManualLine(null)}
+                    onClick={() => {
+                      setManualLine(null);
+                      scanner.focusInput();
+                    }}
                     className="inline-flex min-h-9 items-center rounded-md px-2.5 text-xs font-semibold text-slate-600 hover:bg-amber-100"
                   >
                     取消
@@ -756,6 +1046,7 @@ export default function PurchaseWorkPage() {
                       aria-label="无码手填数量"
                       value={manualQty}
                       onChange={(e) => setManualQty(e.target.value)}
+                      onBlur={scanner.focusInputIfNotEditing}
                       className="h-10 w-full rounded-lg border border-amber-300 bg-white px-2.5 font-mono text-sm"
                     />
                   </div>
@@ -801,47 +1092,230 @@ export default function PurchaseWorkPage() {
           </div>
 
           {mode === 'pur_iqc' ? (
-            <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
-              <div className="font-bold text-slate-800">检验结论录入</div>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    ['qualified', '全检合格'],
-                    ['partial_qualified', '部分合格'],
-                    ['unqualified', '不合格'],
-                  ] as const
-                ).map(([val, lbl]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => setIqcConclusion(val)}
-                    className={`h-10 rounded-lg font-bold ${
-                      iqcConclusion === val
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-slate-100 text-slate-700'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
+            <div className="space-y-3">
+              <div
+                data-testid="iqc-aql-info-card"
+                className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-xs shadow-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-blue-950">AQL 抽样检验方案</span>
+                  <span className="rounded bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-blue-800">
+                    {iqcMeta?.inspectPlanCode || '标准检验'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700">
+                  <div className="rounded-lg bg-white/80 px-2.5 py-1.5">
+                    抽样模式：
+                    <span className="font-bold text-slate-900">
+                      {iqcMeta?.samplingMode
+                        ? (SAMPLING_MODE_LABELS[iqcMeta.samplingMode] ?? iqcMeta.samplingMode)
+                        : '-'}
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-white/80 px-2.5 py-1.5">
+                    应抽样数：
+                    <span className="font-mono font-bold text-blue-800">
+                      {iqcMeta?.sampleQty ?? '-'}
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-white/80 px-2.5 py-1.5">
+                    样本字码 / Ac-Re：
+                    <span className="font-mono font-bold text-slate-900">
+                      {iqcMeta?.aqlCodeLetter ?? '-'} · {iqcMeta?.aqlAc ?? '-'} /{' '}
+                      {iqcMeta?.aqlRe ?? '-'}
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-white/80 px-2.5 py-1.5">
+                    严格度：
+                    <span className="font-bold text-slate-900">
+                      {iqcMeta?.aqlSeverity
+                        ? (AQL_SEVERITY_LABELS[iqcMeta.aqlSeverity] ?? iqcMeta.aqlSeverity)
+                        : '-'}
+                    </span>
+                  </div>
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+
+              <div
+                data-testid="iqc-lines-panel"
+                className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs"
+              >
+                <div className="font-bold text-slate-800">
+                  分项检验明细录入（共 {selectedDoc.lines.length} 行）
+                </div>
+                <div className="space-y-2.5">
+                  {selectedDoc.lines.map((line) => {
+                    const lineDraft = iqcLineInputs[line.id] ?? {
+                      qualifiedQty: String(line.inspectQty ?? line.qty ?? 0),
+                      unqualifiedQty: '0',
+                      defectDesc: '',
+                    };
+                    const inspectLimit = line.inspectQty ?? line.qty ?? 0;
+                    const qNum = Number(lineDraft.qualifiedQty || 0);
+                    const uqNum = Number(lineDraft.unqualifiedQty || 0);
+                    const totalInput = (Number.isFinite(qNum) ? qNum : 0) + (Number.isFinite(uqNum) ? uqNum : 0);
+                    const exceedsLimit = totalInput > inspectLimit;
+                    const needsDefectReason = uqNum > 0;
+
+                    return (
+                      <div
+                        key={line.id}
+                        data-testid={`iqc-line-card-${line.sort}`}
+                        className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1 font-bold text-slate-900">
+                            #{line.sort} {line.materialCode || `#${line.materialId}`} ·{' '}
+                            {line.materialName || '物料'}
+                          </div>
+                          <span className="shrink-0 font-mono text-[11px] font-bold text-blue-700">
+                            待检 {inspectLimit}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label
+                              htmlFor={`iqc-qualified-${line.id}`}
+                              className="mb-1 block text-[11px] font-semibold text-slate-600"
+                            >
+                              行 {line.sort} 合格数
+                            </label>
+                            <input
+                              id={`iqc-qualified-${line.id}`}
+                              aria-label={`行 ${line.sort} 合格数`}
+                              type="number"
+                              min={0}
+                              step="any"
+                              value={lineDraft.qualifiedQty}
+                              onChange={(e) =>
+                                handleIqcLineChange(line.id, { qualifiedQty: e.target.value }, true)
+                              }
+                              onBlur={scanner.focusInputIfNotEditing}
+                              className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor={`iqc-unqualified-${line.id}`}
+                              className="mb-1 block text-[11px] font-semibold text-slate-600"
+                            >
+                              行 {line.sort} 不合格数
+                            </label>
+                            <input
+                              id={`iqc-unqualified-${line.id}`}
+                              aria-label={`行 ${line.sort} 不合格数`}
+                              type="number"
+                              min={0}
+                              step="any"
+                              value={lineDraft.unqualifiedQty}
+                              onChange={(e) =>
+                                handleIqcLineChange(
+                                  line.id,
+                                  { unqualifiedQty: e.target.value },
+                                  true,
+                                )
+                              }
+                              onBlur={scanner.focusInputIfNotEditing}
+                              className={`h-10 w-full rounded-lg border bg-white px-2.5 font-mono text-sm ${
+                                needsDefectReason ? 'border-amber-500' : 'border-slate-300'
+                              }`}
+                            />
+                          </div>
+                        </div>
+
+                        {exceedsLimit ? (
+                          <div className="rounded bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700">
+                            合格数 + 不合格数（{totalInput}）超过待检数（{inspectLimit}）
+                          </div>
+                        ) : null}
+
+                        <div>
+                          <label
+                            htmlFor={`iqc-defect-${line.id}`}
+                            className={`mb-1 block text-[11px] font-semibold ${
+                              needsDefectReason ? 'text-red-700' : 'text-slate-600'
+                            }`}
+                          >
+                            行 {line.sort} 不良原因
+                            {needsDefectReason ? '（不合格 > 0 必填）' : '（可选）'}
+                          </label>
+                          <input
+                            id={`iqc-defect-${line.id}`}
+                            aria-label={`行 ${line.sort} 不良原因`}
+                            type="text"
+                            value={lineDraft.defectDesc}
+                            onChange={(e) =>
+                              handleIqcLineChange(line.id, { defectDesc: e.target.value }, false)
+                            }
+                            placeholder={
+                              needsDefectReason
+                                ? '请填写该行不良原因（必填）'
+                                : '无不良可留空'
+                            }
+                            className={`h-10 w-full rounded-lg border bg-white px-2.5 text-xs ${
+                              needsDefectReason && !lineDraft.defectDesc.trim()
+                                ? 'border-red-400 ring-1 ring-red-300'
+                                : 'border-slate-300'
+                            }`}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
+                <div className="font-bold text-slate-800">整单检验结论（可按各行自动联动或手工调整）</div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ['qualified', '全检合格'],
+                      ['partial_qualified', '部分合格'],
+                      ['unqualified', '不合格'],
+                    ] as const
+                  ).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setIqcConclusion(val)}
+                      className={`h-10 rounded-lg font-bold ${
+                        iqcConclusion === val
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
                 <div>
-                  <label className="mb-1 block font-semibold text-slate-600">合格数量</label>
+                  <label htmlFor="iqc-header-defect" className="mb-1 block font-semibold text-slate-600">
+                    整单不良说明（可选）
+                  </label>
                   <input
-                    type="number"
-                    value={iqcQualifiedQty}
-                    onChange={(e) => setIqcQualifiedQty(e.target.value)}
-                    className="h-10 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-sm"
+                    id="iqc-header-defect"
+                    aria-label="整单不良说明"
+                    type="text"
+                    value={iqcDefectDesc}
+                    onChange={(e) => setIqcDefectDesc(e.target.value)}
+                    placeholder="汇总不良现象或处置说明"
+                    className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-xs"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-semibold text-slate-600">不合格数量</label>
+                  <label htmlFor="iqc-header-remark" className="mb-1 block font-semibold text-slate-600">
+                    检验备注（可选）
+                  </label>
                   <input
-                    type="number"
-                    value={iqcUnqualifiedQty}
-                    onChange={(e) => setIqcUnqualifiedQty(e.target.value)}
-                    className="h-10 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-sm"
+                    id="iqc-header-remark"
+                    aria-label="检验备注"
+                    type="text"
+                    value={iqcRemark}
+                    onChange={(e) => setIqcRemark(e.target.value)}
+                    placeholder="IQC 现场检验备注"
+                    className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-xs"
                   />
                 </div>
               </div>
@@ -861,6 +1335,8 @@ export default function PurchaseWorkPage() {
 
               <PdaScannedItemsList
                 entries={scannedEntries}
+                onFocusScan={scanner.focusInput}
+                onBlurQtyInput={scanner.focusInputIfNotEditing}
                 onQtyChange={(key, nextQty) =>
                   setScannedEntries((prev) =>
                     prev.map((item) => (item.key === key ? { ...item, qty: nextQty } : item)),
@@ -933,6 +1409,8 @@ export default function PurchaseWorkPage() {
         onSubmit={handleSubmit}
         onQueryResult={() => void submitState.queryResult()}
         onConfirmReset={submitState.confirmReset}
+        docNo={submitState.docNo}
+        successText={`${activeModeMeta.label}提交成功`}
       />
 
       <PdaLabelPrintSheet

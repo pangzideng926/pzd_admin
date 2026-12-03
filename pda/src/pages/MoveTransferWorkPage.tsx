@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { PdaDraftBanner } from '@/components/PdaDraftBanner';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaScannedItemsList } from '@/components/PdaScannedItemsList';
 import { PdaShell } from '@/components/PdaShell';
@@ -12,25 +13,91 @@ import {
   type ScannedEntry,
 } from '@/core/pdaScanHelpers';
 import { usePdaScanner } from '@/core/pdaScanner';
-import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { usePdaDraft } from '@/core/usePdaDraft';
 import type { PdaDocumentDetailDto, PdaTodoDocDto } from '@/core/pdaTypes';
 
 type MoveTransferMode = 'inv_move' | 'transfer_out' | 'transfer_in';
 
+interface MoveTransferDraftState {
+  mode: MoveTransferMode;
+  fromWarehouseId?: string;
+  fromLocationId?: string;
+  toWarehouseId?: string;
+  toLocationId?: string;
+  selectedTransfer: PdaDocumentDetailDto | null;
+  scannedEntries: ScannedEntry[];
+  shortReason: string;
+  scanWhTarget: 'to' | 'from';
+}
+
 export default function MoveTransferWorkPage() {
-  const [mode, setMode] = useState<MoveTransferMode>('inv_move');
-  const [fromWarehouseId, setFromWarehouseId] = useState<string | undefined>();
-  const [fromLocationId, setFromLocationId] = useState<string | undefined>();
-  const [toWarehouseId, setToWarehouseId] = useState<string | undefined>();
-  const [toLocationId, setToLocationId] = useState<string | undefined>();
+  const draft = usePdaDraft<MoveTransferDraftState>({
+    pagePath: '/work/move',
+    isEmpty: (d) =>
+      !d.selectedTransfer &&
+      d.scannedEntries.length === 0 &&
+      !d.fromWarehouseId &&
+      !d.fromLocationId &&
+      !d.toWarehouseId &&
+      !d.toLocationId &&
+      d.mode === 'inv_move' &&
+      !d.shortReason,
+  });
+
+  const [mode, setMode] = useState<MoveTransferMode>(() => draft.initialDraft?.mode ?? 'inv_move');
+  const [fromWarehouseId, setFromWarehouseId] = useState<string | undefined>(
+    () => draft.initialDraft?.fromWarehouseId,
+  );
+  const [fromLocationId, setFromLocationId] = useState<string | undefined>(
+    () => draft.initialDraft?.fromLocationId,
+  );
+  const [toWarehouseId, setToWarehouseId] = useState<string | undefined>(
+    () => draft.initialDraft?.toWarehouseId,
+  );
+  const [toLocationId, setToLocationId] = useState<string | undefined>(
+    () => draft.initialDraft?.toLocationId,
+  );
 
   const [inTransitDocs, setInTransitDocs] = useState<PdaTodoDocDto[]>([]);
-  const [selectedTransfer, setSelectedTransfer] = useState<PdaDocumentDetailDto | null>(null);
-  const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>([]);
-  const [shortReason, setShortReason] = useState('');
-  const [scanWhTarget, setScanWhTarget] = useState<'to' | 'from'>('to');
+  const [selectedTransfer, setSelectedTransfer] = useState<PdaDocumentDetailDto | null>(
+    () => draft.initialDraft?.selectedTransfer ?? null,
+  );
+  const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>(
+    () => draft.initialDraft?.scannedEntries ?? [],
+  );
+  const [shortReason, setShortReason] = useState(() => draft.initialDraft?.shortReason ?? '');
+  const [scanWhTarget, setScanWhTarget] = useState<'to' | 'from'>(
+    () => draft.initialDraft?.scanWhTarget ?? 'from',
+  );
 
   const submitState = usePdaSubmit({ actionLabel: '移库调拨作业提交' });
+
+  const saveDraft = draft.saveDraft;
+  useEffect(() => {
+    saveDraft({
+      mode,
+      fromWarehouseId,
+      fromLocationId,
+      toWarehouseId,
+      toLocationId,
+      selectedTransfer,
+      scannedEntries,
+      shortReason,
+      scanWhTarget,
+    });
+  }, [
+    saveDraft,
+    fromLocationId,
+    fromWarehouseId,
+    mode,
+    scanWhTarget,
+    scannedEntries,
+    selectedTransfer,
+    shortReason,
+    toLocationId,
+    toWarehouseId,
+  ]);
 
   const loadTransferTodos = useCallback(async (): Promise<PdaTodoDocDto[]> => {
     try {
@@ -60,10 +127,32 @@ export default function MoveTransferWorkPage() {
     };
   }, [mode]);
 
+  const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
+  const scanner = usePdaScanner({
+    refocusKey: `${mode}:${selectedTransfer?.id ?? 'none'}:${scanWhTarget}`,
+    onScan: (value) => scanHandlerRef.current(value),
+  });
+
   const handleModeSwitch = (nextMode: MoveTransferMode) => {
     setMode(nextMode);
     setScannedEntries([]);
     setSelectedTransfer(null);
+    setScanWhTarget(nextMode === 'transfer_in' ? 'to' : 'from');
+    scanner.focusInput();
+  };
+
+  const handleClearDraft = () => {
+    draft.clearDraft();
+    setMode('inv_move');
+    setFromWarehouseId(undefined);
+    setFromLocationId(undefined);
+    setToWarehouseId(undefined);
+    setToLocationId(undefined);
+    setSelectedTransfer(null);
+    setScannedEntries([]);
+    setShortReason('');
+    setScanWhTarget('from');
+    scanner.focusInput();
   };
 
   const handleSelectTransfer = async (id: string) => {
@@ -74,99 +163,102 @@ export default function MoveTransferWorkPage() {
         setToWarehouseId(detail.toWarehouseId);
       }
       scanner.setSuccessFeedback(`已锁定调拨单 ${detail.docNo}`);
+      scanner.focusInput();
     } catch (err) {
       scanner.setErrorFeedback(err instanceof Error ? err.message : '加载调拨单失败');
     }
   };
 
-  const scanner = usePdaScanner({
-    refocusKey: `${mode}:${selectedTransfer?.id ?? 'none'}`,
-    onScan: async (value) => {
-      try {
-        const res = await pdaApi.checkScan({
-          scanValue: value,
-          docType: mode === 'inv_move' ? 'inv_move' : 'inv_transfer',
-          documentId:
-            mode === 'transfer_in' && selectedTransfer
-              ? selectedTransfer.id
-              : undefined,
-          scene: mode,
-          warehouseId: scanWhTarget === 'from' ? fromWarehouseId : toWarehouseId,
-          alreadyScannedContainers: getScannedContainers(scannedEntries),
-          alreadyScannedBarcodes: scannedEntries
-            .filter((e) => Boolean(e.barcodeCode))
-            .map((e) => e.barcodeCode),
-        });
+  const handleScanValue = async (value: string) => {
+    try {
+      const res = await pdaApi.checkScan({
+        scanValue: value,
+        docType: mode === 'inv_move' ? 'inv_move' : 'inv_transfer',
+        documentId:
+          mode === 'transfer_in' && selectedTransfer
+            ? selectedTransfer.id
+            : undefined,
+        scene: mode,
+        warehouseId: scanWhTarget === 'from' ? fromWarehouseId : toWarehouseId,
+        alreadyScannedContainers: getScannedContainers(scannedEntries),
+        alreadyScannedBarcodes: scannedEntries
+          .filter((e) => Boolean(e.barcodeCode))
+          .map((e) => e.barcodeCode),
+      });
 
-        if (!res.valid) {
-          scanner.setErrorFeedback(res.reason || '扫码校验失败', {
-            errorCode: res.errorCode ?? undefined,
-            guidance: res.guidance ?? undefined,
-            rawValue: value,
-          });
-          return;
-        }
-
-        if (mode === 'transfer_in' && res.kind === 'document' && res.document) {
-          await handleSelectTransfer(res.document.recordId);
-          return;
-        }
-
-        if (res.kind === 'warehouse' && res.warehouse) {
-          if (scanWhTarget === 'from' && mode !== 'transfer_in') {
-            setFromWarehouseId(res.warehouse.id);
-            setFromLocationId(res.warehouse.defaultLocationId ?? undefined);
-            if (mode === 'inv_move') setToWarehouseId(res.warehouse.id);
-            scanner.setSuccessFeedback(`已设定移出仓库：${res.warehouse.code}`);
-          } else {
-            setToWarehouseId(res.warehouse.id);
-            setToLocationId(res.warehouse.defaultLocationId ?? undefined);
-            scanner.setSuccessFeedback(`已设定目标仓库：${res.warehouse.code}`);
-          }
-          return;
-        }
-
-        if (res.kind === 'location' && res.location) {
-          if (scanWhTarget === 'from' && mode !== 'transfer_in') {
-            setFromWarehouseId(res.location.warehouseId);
-            setFromLocationId(res.location.id);
-            if (mode === 'inv_move') setToWarehouseId(res.location.warehouseId);
-            scanner.setSuccessFeedback(
-              `已设置移出库位：${res.location.code}`,
-              res.location.name,
-            );
-          } else {
-            setToWarehouseId(res.location.warehouseId);
-            setToLocationId(res.location.id);
-            scanner.setSuccessFeedback(
-              `已设置目标库位：${res.location.code}`,
-              res.location.name,
-            );
-          }
-          return;
-        }
-
-        const merged = mergeScanResultIntoEntries(
-          scannedEntries,
-          res,
-          selectedTransfer?.lines,
-        );
-        if (!merged.ok) {
-          scanner.setErrorFeedback(merged.error || '扫码校验失败', {
-            errorCode: res.errorCode ?? undefined,
-            guidance: res.guidance ?? undefined,
-            rawValue: value,
-          });
-          return;
-        }
-        setScannedEntries(merged.entries);
-        scanner.setSuccessFeedback(`已加入 ${merged.addedCount} 条明细`, value);
-      } catch (err) {
-        scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码失败', {
+      if (!res.valid) {
+        scanner.setErrorFeedback(res.reason || '扫码校验失败', {
+          errorCode: res.errorCode ?? undefined,
+          guidance: res.guidance ?? undefined,
           rawValue: value,
         });
+        return;
       }
-    },
+
+      if (mode === 'transfer_in' && res.kind === 'document' && res.document) {
+        await handleSelectTransfer(res.document.recordId);
+        return;
+      }
+
+      if (res.kind === 'warehouse' && res.warehouse) {
+        if (scanWhTarget === 'from' && mode !== 'transfer_in') {
+          setFromWarehouseId(res.warehouse.id);
+          setFromLocationId(res.warehouse.defaultLocationId ?? undefined);
+          if (mode === 'inv_move') setToWarehouseId(res.warehouse.id);
+          scanner.setSuccessFeedback(`已设定移出仓库：${res.warehouse.code}`);
+        } else {
+          setToWarehouseId(res.warehouse.id);
+          setToLocationId(res.warehouse.defaultLocationId ?? undefined);
+          scanner.setSuccessFeedback(`已设定目标仓库：${res.warehouse.code}`);
+        }
+        return;
+      }
+
+      if (res.kind === 'location' && res.location) {
+        if (scanWhTarget === 'from' && mode !== 'transfer_in') {
+          setFromWarehouseId(res.location.warehouseId);
+          setFromLocationId(res.location.id);
+          if (mode === 'inv_move') setToWarehouseId(res.location.warehouseId);
+          setScanWhTarget('to');
+          scanner.setSuccessFeedback(
+            `已设置移出库位：${res.location.code}`,
+            `${res.location.name} · 已自动切换为【移入/调入目标】`,
+          );
+        } else {
+          setToWarehouseId(res.location.warehouseId);
+          setToLocationId(res.location.id);
+          scanner.setSuccessFeedback(
+            `已设置目标库位：${res.location.code}`,
+            res.location.name,
+          );
+        }
+        return;
+      }
+
+      const merged = mergeScanResultIntoEntries(
+        scannedEntries,
+        res,
+        selectedTransfer?.lines,
+      );
+      if (!merged.ok) {
+        scanner.setErrorFeedback(merged.error || '扫码校验失败', {
+          errorCode: res.errorCode ?? undefined,
+          guidance: res.guidance ?? undefined,
+          rawValue: value,
+        });
+        return;
+      }
+      setScannedEntries(merged.entries);
+      scanner.setSuccessFeedback(`已加入 ${merged.addedCount} 条明细`, value);
+    } catch (err) {
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码失败', {
+        rawValue: value,
+      });
+    }
+  };
+
+  useEffect(() => {
+    scanHandlerRef.current = handleScanValue;
   });
 
   const handleSubmit = () => {
@@ -195,7 +287,10 @@ export default function MoveTransferWorkPage() {
           },
           key,
         );
+        const docNo = extractSubmitDocNo(res) ?? activeTransfer.docNo;
         setScannedEntries([]);
+        draft.clearDraft();
+        scanner.setSuccessFeedback(`调入确认成功：${docNo}`);
         const nextList = await loadTransferTodos();
         if (!nextList.some((d) => d.id === activeTransfer.id)) {
           setSelectedTransfer(null);
@@ -207,6 +302,7 @@ export default function MoveTransferWorkPage() {
             setSelectedTransfer(null);
           }
         }
+        scanner.focusInput();
         return res;
       }, `调拨调入确认 (${activeTransfer.docNo})`);
       return;
@@ -240,7 +336,11 @@ export default function MoveTransferWorkPage() {
           },
           key,
         );
+        const docNo = extractSubmitDocNo(res);
         setScannedEntries([]);
+        draft.clearDraft();
+        scanner.setSuccessFeedback(`同仓移库提交成功${docNo ? `：${docNo}` : ''}`);
+        scanner.focusInput();
         return res;
       }, '同仓移库提交');
       return;
@@ -268,13 +368,23 @@ export default function MoveTransferWorkPage() {
         },
         key,
       );
+      const docNo = extractSubmitDocNo(res);
       setScannedEntries([]);
+      draft.clearDraft();
+      scanner.setSuccessFeedback(`调拨调出提交成功${docNo ? `：${docNo}` : ''}`);
+      scanner.focusInput();
       return res;
     }, '仓间调拨调出');
   };
 
   return (
     <PdaShell title="移库与仓间调拨">
+      <PdaDraftBanner
+        visible={draft.restoredNotice}
+        onClear={handleClearDraft}
+        onDismiss={draft.dismissNotice}
+      />
+
       <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -295,6 +405,26 @@ export default function MoveTransferWorkPage() {
           </button>
         ))}
       </div>
+
+      <PdaScanBar
+        value={scanner.inputValue}
+        onChange={scanner.setInputValue}
+        onKeyDown={scanner.handleInputKeyDown}
+        onScanClick={scanner.submitManual}
+        onCameraScan={scanner.submitCameraScan}
+        inputRef={scanner.inputRef}
+        scanning={scanner.scanning}
+        feedback={scanner.feedback}
+        errorOverlay={scanner.errorOverlay}
+        onDismissErrorOverlay={scanner.dismissErrorOverlay}
+        placeholder={
+          mode === 'transfer_in'
+            ? '扫描调拨单号、收货库位码或条码'
+            : scanWhTarget === 'from'
+              ? '请先扫描移出/源库位码，或待移条码'
+              : '请扫描移入/目标库位码，或待移条码'
+        }
+      />
 
       {mode === 'transfer_in' ? (
         <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
@@ -339,24 +469,6 @@ export default function MoveTransferWorkPage() {
         </div>
       ) : null}
 
-      <PdaScanBar
-        value={scanner.inputValue}
-        onChange={scanner.setInputValue}
-        onKeyDown={scanner.handleInputKeyDown}
-        onScanClick={scanner.submitManual}
-        onCameraScan={scanner.submitCameraScan}
-        inputRef={scanner.inputRef}
-        scanning={scanner.scanning}
-        feedback={scanner.feedback}
-        errorOverlay={scanner.errorOverlay}
-        onDismissErrorOverlay={scanner.dismissErrorOverlay}
-        placeholder={
-          mode === 'transfer_in'
-            ? '扫描调拨单号、收货库位码或条码'
-            : '扫描待移/调出条码、容器或仓库/库位'
-        }
-      />
-
       <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
         {mode !== 'transfer_in' ? (
           <div className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px]">
@@ -364,7 +476,10 @@ export default function MoveTransferWorkPage() {
             <div className="flex gap-1.5">
               <button
                 type="button"
-                onClick={() => setScanWhTarget('from')}
+                onClick={() => {
+                  setScanWhTarget('from');
+                  scanner.focusInput();
+                }}
                 className={`min-h-9 rounded-md px-3 py-1.5 font-bold ${
                   scanWhTarget === 'from'
                     ? 'bg-teal-600 text-white'
@@ -375,7 +490,10 @@ export default function MoveTransferWorkPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setScanWhTarget('to')}
+                onClick={() => {
+                  setScanWhTarget('to');
+                  scanner.focusInput();
+                }}
                 className={`min-h-9 rounded-md px-3 py-1.5 font-bold ${
                   scanWhTarget === 'to'
                     ? 'bg-teal-600 text-white'
@@ -429,6 +547,8 @@ export default function MoveTransferWorkPage() {
 
       <PdaScannedItemsList
         entries={scannedEntries}
+        onFocusScan={scanner.focusInput}
+        onBlurQtyInput={scanner.focusInputIfNotEditing}
         onQtyChange={(key, nextQty) =>
           setScannedEntries((prev) =>
             prev.map((item) => (item.key === key ? { ...item, qty: nextQty } : item)),
@@ -456,6 +576,14 @@ export default function MoveTransferWorkPage() {
         onSubmit={handleSubmit}
         onQueryResult={() => void submitState.queryResult()}
         onConfirmReset={submitState.confirmReset}
+        docNo={submitState.docNo}
+        successText={
+          mode === 'inv_move'
+            ? '同仓移库提交成功'
+            : mode === 'transfer_out'
+              ? '调拨调出提交成功'
+              : '调拨调入提交成功'
+        }
       />
     </PdaShell>
   );

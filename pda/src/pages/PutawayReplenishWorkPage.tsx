@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -7,13 +7,15 @@ import {
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
+import { PdaDraftBanner } from '@/components/PdaDraftBanner';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
-import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { usePdaDraft } from '@/core/usePdaDraft';
 import type {
   LookupLocationDto,
   LookupMaterialDto,
@@ -22,6 +24,23 @@ import type {
 } from '@/core/pdaTypes';
 
 type WorkTabMode = 'putaway' | 'replenishment';
+
+interface PutawayReplenishDraftState {
+  mode: WorkTabMode;
+  warehouseId?: string;
+  fromLocationId?: string;
+  materialId: string;
+  lotNo: string;
+  putawayQty: string;
+  recommend: PutawayRecommendResultDto | null;
+  actualLocationId: string;
+  actualLocationCode: string;
+  overrideReason: string;
+  selectedTask: ReplenishTaskDto | null;
+  fromConfirmed: boolean;
+  toConfirmed: boolean;
+  replenishQtyInput: string;
+}
 
 function formatQty(qty: number): string {
   if (!Number.isFinite(qty)) return '0';
@@ -43,33 +62,104 @@ const MATCH_TYPE_LABELS: Record<string, string> = {
 };
 
 export default function PutawayReplenishWorkPage() {
-  const [mode, setMode] = useState<WorkTabMode>('putaway');
+  const draft = usePdaDraft<PutawayReplenishDraftState>({
+    pagePath: '/work/putaway-replenish',
+    isEmpty: (d) =>
+      !d.warehouseId &&
+      !d.fromLocationId &&
+      !d.materialId &&
+      !d.lotNo &&
+      !d.recommend &&
+      !d.actualLocationId &&
+      !d.selectedTask &&
+      d.mode === 'putaway',
+  });
+
+  const [mode, setMode] = useState<WorkTabMode>(() => draft.initialDraft?.mode ?? 'putaway');
 
   // ==================== 上架推荐与确认状态 ====================
   const [materials, setMaterials] = useState<LookupMaterialDto[]>([]);
   const [locations, setLocations] = useState<LookupLocationDto[]>([]);
-  const [warehouseId, setWarehouseId] = useState<string | undefined>(undefined);
-  const [fromLocationId, setFromLocationId] = useState<string | undefined>(undefined);
-  const [materialId, setMaterialId] = useState<string>('');
-  const [lotNo, setLotNo] = useState('');
-  const [putawayQty, setPutawayQty] = useState('1');
-  const [recommend, setRecommend] = useState<PutawayRecommendResultDto | null>(null);
+  const [warehouseId, setWarehouseId] = useState<string | undefined>(
+    () => draft.initialDraft?.warehouseId,
+  );
+  const [fromLocationId, setFromLocationId] = useState<string | undefined>(
+    () => draft.initialDraft?.fromLocationId,
+  );
+  const [materialId, setMaterialId] = useState<string>(
+    () => draft.initialDraft?.materialId ?? '',
+  );
+  const [lotNo, setLotNo] = useState(() => draft.initialDraft?.lotNo ?? '');
+  const [putawayQty, setPutawayQty] = useState(() => draft.initialDraft?.putawayQty ?? '1');
+  const [recommend, setRecommend] = useState<PutawayRecommendResultDto | null>(
+    () => draft.initialDraft?.recommend ?? null,
+  );
   const [recommending, setRecommending] = useState(false);
 
-  const [actualLocationId, setActualLocationId] = useState<string>('');
-  const [actualLocationCode, setActualLocationCode] = useState<string>('');
-  const [overrideReason, setOverrideReason] = useState('');
+  const [actualLocationId, setActualLocationId] = useState<string>(
+    () => draft.initialDraft?.actualLocationId ?? '',
+  );
+  const [actualLocationCode, setActualLocationCode] = useState<string>(
+    () => draft.initialDraft?.actualLocationCode ?? '',
+  );
+  const [overrideReason, setOverrideReason] = useState(
+    () => draft.initialDraft?.overrideReason ?? '',
+  );
 
   // ==================== 补货移库状态 ====================
   const [tasks, setTasks] = useState<ReplenishTaskDto[]>([]);
-  const [selectedTask, setSelectedTask] = useState<ReplenishTaskDto | null>(null);
-  const [fromConfirmed, setFromConfirmed] = useState(false);
-  const [toConfirmed, setToConfirmed] = useState(false);
-  const [replenishQtyInput, setReplenishQtyInput] = useState('');
+  const [selectedTask, setSelectedTask] = useState<ReplenishTaskDto | null>(
+    () => draft.initialDraft?.selectedTask ?? null,
+  );
+  const [fromConfirmed, setFromConfirmed] = useState(
+    () => draft.initialDraft?.fromConfirmed ?? false,
+  );
+  const [toConfirmed, setToConfirmed] = useState(
+    () => draft.initialDraft?.toConfirmed ?? false,
+  );
+  const [replenishQtyInput, setReplenishQtyInput] = useState(
+    () => draft.initialDraft?.replenishQtyInput ?? '',
+  );
 
   const submitState = usePdaSubmit<unknown>({
     actionLabel: mode === 'putaway' ? '上架确认提交' : '补货移库过账',
   });
+
+  const saveDraft = draft.saveDraft;
+  useEffect(() => {
+    saveDraft({
+      mode,
+      warehouseId,
+      fromLocationId,
+      materialId,
+      lotNo,
+      putawayQty,
+      recommend,
+      actualLocationId,
+      actualLocationCode,
+      overrideReason,
+      selectedTask,
+      fromConfirmed,
+      toConfirmed,
+      replenishQtyInput,
+    });
+  }, [
+    actualLocationCode,
+    actualLocationId,
+    saveDraft,
+    fromConfirmed,
+    fromLocationId,
+    lotNo,
+    materialId,
+    mode,
+    overrideReason,
+    putawayQty,
+    recommend,
+    replenishQtyInput,
+    selectedTask,
+    toConfirmed,
+    warehouseId,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -157,9 +247,32 @@ export default function PutawayReplenishWorkPage() {
     setReplenishQtyInput(task ? formatQty(task.planQty) : '');
   }, []);
 
+  const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
   const scanner = usePdaScanner({
     refocusKey: `${mode}:${warehouseId ?? ''}:${selectedTask?.id ?? ''}:${fromConfirmed ? '1' : '0'}:${toConfirmed ? '1' : '0'}`,
-    onScan: async (value) => {
+    onScan: (value) => scanHandlerRef.current(value),
+  });
+
+  const handleClearDraft = () => {
+    draft.clearDraft();
+    setMode('putaway');
+    setWarehouseId(undefined);
+    setFromLocationId(undefined);
+    setMaterialId('');
+    setLotNo('');
+    setPutawayQty('1');
+    setRecommend(null);
+    setActualLocationId('');
+    setActualLocationCode('');
+    setOverrideReason('');
+    setSelectedTask(null);
+    setFromConfirmed(false);
+    setToConfirmed(false);
+    setReplenishQtyInput('');
+    scanner.focusInput();
+  };
+
+  const handleScanValue = async (value: string) => {
       if (mode === 'putaway') {
         try {
           const res = await pdaApi.checkScan({
@@ -305,7 +418,10 @@ export default function PutawayReplenishWorkPage() {
           rawValue: value,
         });
       }
-    },
+  };
+
+  useEffect(() => {
+    scanHandlerRef.current = handleScanValue;
   });
 
   const handleRecommend = async () => {
@@ -390,6 +506,8 @@ export default function PutawayReplenishWorkPage() {
       );
       setRecommend(null);
       setOverrideReason('');
+      draft.clearDraft();
+      scanner.focusInput();
       return res;
     }, '上架确认');
   };
@@ -431,19 +549,28 @@ export default function PutawayReplenishWorkPage() {
         },
         key,
       );
+      const docNo = extractSubmitDocNo(res) ?? currentTask.taskNo;
       scanner.setSuccessFeedback(
-        `补货任务 ${currentTask.taskNo} 已过账完成`,
+        `补货任务 ${docNo} 已过账完成`,
         `${currentTask.fromLocationCode} → ${currentTask.toLocationCode} (${formatQty(qty)})`,
       );
       setSelectedTask(null);
       resetTaskSteps(null);
+      draft.clearDraft();
       await loadReplenishTasks();
+      scanner.focusInput();
       return res;
     }, `补货过账 (${currentTask.taskNo})`);
   };
 
   return (
     <PdaShell title="上架与补货作业">
+      <PdaDraftBanner
+        visible={draft.restoredNotice}
+        onClear={handleClearDraft}
+        onDismiss={draft.dismissNotice}
+      />
+
       <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -457,6 +584,7 @@ export default function PutawayReplenishWorkPage() {
             onClick={() => {
               setMode(tab);
               submitState.confirmReset();
+              scanner.focusInput();
             }}
             className={`h-10 rounded-lg text-xs font-bold ${
               mode === tab ? 'bg-cyan-600 text-white' : 'bg-slate-100 text-slate-700'
@@ -545,6 +673,7 @@ export default function PutawayReplenishWorkPage() {
                   min="0"
                   value={putawayQty}
                   onChange={(e) => setPutawayQty(e.target.value)}
+                  onBlur={scanner.focusInputIfNotEditing}
                   className="h-11 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm"
                 />
               </div>
@@ -606,6 +735,7 @@ export default function PutawayReplenishWorkPage() {
                       onClick={() => {
                         setActualLocationId(c.locationId);
                         setActualLocationCode(c.locationCode);
+                        scanner.focusInput();
                       }}
                       className={`min-h-10 rounded-md border px-3 py-1.5 font-mono text-[11px] font-semibold ${
                         actualLocationId === c.locationId
@@ -680,6 +810,7 @@ export default function PutawayReplenishWorkPage() {
             onSubmit={handleConfirmPutaway}
             onQueryResult={() => void submitState.queryResult()}
             onConfirmReset={submitState.confirmReset}
+            docNo={submitState.docNo}
             successText="上架确认已完成"
           />
         </div>
@@ -710,6 +841,7 @@ export default function PutawayReplenishWorkPage() {
                       setSelectedTask(t);
                       resetTaskSteps(t);
                       submitState.confirmReset();
+                      scanner.focusInput();
                     }}
                     className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
                       selectedTask?.id === t.id
@@ -790,6 +922,7 @@ export default function PutawayReplenishWorkPage() {
                   min="0"
                   value={replenishQtyInput}
                   onChange={(e) => setReplenishQtyInput(e.target.value)}
+                  onBlur={scanner.focusInputIfNotEditing}
                   className="h-10 flex-1 rounded-lg border border-slate-300 px-3 font-mono text-sm"
                 />
                 {fromConfirmed && toConfirmed ? (
@@ -811,6 +944,7 @@ export default function PutawayReplenishWorkPage() {
                 onSubmit={handleExecuteReplenish}
                 onQueryResult={() => void submitState.queryResult()}
                 onConfirmReset={submitState.confirmReset}
+                docNo={submitState.docNo}
                 successText="补货移库已过账"
               />
             </div>

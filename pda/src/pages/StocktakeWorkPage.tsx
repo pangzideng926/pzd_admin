@@ -1,20 +1,54 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { PdaDraftBanner } from '@/components/PdaDraftBanner';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
 import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { usePdaDraft } from '@/core/usePdaDraft';
 import type { PdaDocumentDetailDto, PdaStocktakeCountItem, PdaTodoDocDto } from '@/core/pdaTypes';
 
+interface StocktakeDraftState {
+  selectedPlan: PdaDocumentDetailDto | null;
+  isRecount: boolean;
+  counts: Record<string, string>;
+  activeLineId: string | null;
+}
+
 export default function StocktakeWorkPage() {
+  const draft = usePdaDraft<StocktakeDraftState>({
+    pagePath: '/work/stocktake',
+    isEmpty: (d) =>
+      !d.selectedPlan &&
+      Object.keys(d.counts).length === 0 &&
+      !d.isRecount &&
+      !d.activeLineId,
+  });
+
   const [plans, setPlans] = useState<PdaTodoDocDto[]>([]);
-  const [selectedPlan, setSelectedPlan] = useState<PdaDocumentDetailDto | null>(null);
-  const [isRecount, setIsRecount] = useState(false);
-  const [counts, setCounts] = useState<Record<string, string>>({});
-  const [activeLineId, setActiveLineId] = useState<string | null>(null);
+  const [selectedPlan, setSelectedPlan] = useState<PdaDocumentDetailDto | null>(
+    () => draft.initialDraft?.selectedPlan ?? null,
+  );
+  const [isRecount, setIsRecount] = useState(() => draft.initialDraft?.isRecount ?? false);
+  const [counts, setCounts] = useState<Record<string, string>>(
+    () => draft.initialDraft?.counts ?? {},
+  );
+  const [activeLineId, setActiveLineId] = useState<string | null>(
+    () => draft.initialDraft?.activeLineId ?? null,
+  );
 
   const submitState = usePdaSubmit({ actionLabel: '盘点录入提交' });
+
+  const saveDraft = draft.saveDraft;
+  useEffect(() => {
+    saveDraft({
+      selectedPlan,
+      isRecount,
+      counts,
+      activeLineId,
+    });
+  }, [activeLineId, counts, saveDraft, isRecount, selectedPlan]);
 
   const loadPlans = useCallback(async (): Promise<PdaTodoDocDto[]> => {
     try {
@@ -49,6 +83,15 @@ export default function StocktakeWorkPage() {
     onScan: (value) => scanHandlerRef.current(value),
   });
 
+  const handleClearDraft = () => {
+    draft.clearDraft();
+    setSelectedPlan(null);
+    setIsRecount(false);
+    setCounts({});
+    setActiveLineId(null);
+    scanner.focusInput();
+  };
+
   const handleSelectPlan = useCallback(
     async (plan: PdaTodoDocDto) => {
       try {
@@ -63,6 +106,7 @@ export default function StocktakeWorkPage() {
         }
         setCounts(nextCounts);
         setActiveLineId(detail.lines[0]?.id ?? null);
+        scanner.focusInput();
       } catch (err) {
         scanner.setErrorFeedback(
           err instanceof Error ? err.message : '加载盘点计划失败',
@@ -151,6 +195,7 @@ export default function StocktakeWorkPage() {
       return;
     }
 
+    const submittedPlanDocNo = selectedPlan.docNo;
     void submitState.submit(async (key) => {
       const submittedPlanId = selectedPlan.id;
       const res = await pdaApi.submitStocktakeCount(
@@ -162,18 +207,44 @@ export default function StocktakeWorkPage() {
         },
         key,
       );
+      draft.clearDraft();
       const nextPlans = await loadPlans();
       if (!nextPlans.some((p) => p.id === submittedPlanId)) {
         setSelectedPlan(null);
         setCounts({});
         setActiveLineId(null);
       }
+      scanner.focusInput();
       return res;
-    }, `盘点提交 (${selectedPlan.docNo})`);
+    }, `盘点提交 (${submittedPlanDocNo})`);
   };
 
   return (
     <PdaShell title="盘点扫码录入">
+      <PdaDraftBanner
+        visible={draft.restoredNotice}
+        onClear={handleClearDraft}
+        onDismiss={draft.dismissNotice}
+      />
+
+      <PdaScanBar
+        value={scanner.inputValue}
+        onChange={scanner.setInputValue}
+        onKeyDown={scanner.handleInputKeyDown}
+        onScanClick={scanner.submitManual}
+        onCameraScan={scanner.submitCameraScan}
+        inputRef={scanner.inputRef}
+        scanning={scanner.scanning}
+        feedback={scanner.feedback}
+        errorOverlay={scanner.errorOverlay}
+        onDismissErrorOverlay={scanner.dismissErrorOverlay}
+        placeholder={
+          selectedPlan
+            ? '扫条码 / 物料 / 库位快速定位盘点行'
+            : '扫描盘点计划单号快速打开'
+        }
+      />
+
       <div className="space-y-1.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
         <div className="flex items-center justify-between text-xs font-bold text-slate-700">
           <span>已审核盘点计划单（{plans.length}）</span>
@@ -216,30 +287,15 @@ export default function StocktakeWorkPage() {
         )}
       </div>
 
-      <PdaScanBar
-        value={scanner.inputValue}
-        onChange={scanner.setInputValue}
-        onKeyDown={scanner.handleInputKeyDown}
-        onScanClick={scanner.submitManual}
-        onCameraScan={scanner.submitCameraScan}
-        inputRef={scanner.inputRef}
-        scanning={scanner.scanning}
-        feedback={scanner.feedback}
-        errorOverlay={scanner.errorOverlay}
-        onDismissErrorOverlay={scanner.dismissErrorOverlay}
-        placeholder={
-          selectedPlan
-            ? '扫条码 / 物料 / 库位快速定位盘点行'
-            : '扫描盘点计划单号快速打开'
-        }
-      />
-
       {selectedPlan ? (
         <>
           <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
             <button
               type="button"
-              onClick={() => setIsRecount(false)}
+              onClick={() => {
+                setIsRecount(false);
+                scanner.focusInput();
+              }}
               className={`h-10 rounded-lg text-xs font-bold ${
                 !isRecount ? 'bg-amber-600 text-white' : 'bg-slate-100 text-slate-700'
               }`}
@@ -248,7 +304,10 @@ export default function StocktakeWorkPage() {
             </button>
             <button
               type="button"
-              onClick={() => setIsRecount(true)}
+              onClick={() => {
+                setIsRecount(true);
+                scanner.focusInput();
+              }}
               className={`h-10 rounded-lg text-xs font-bold ${
                 isRecount ? 'bg-amber-600 text-white' : 'bg-slate-100 text-slate-700'
               }`}
@@ -295,6 +354,7 @@ export default function StocktakeWorkPage() {
                         onChange={(e) =>
                           setCounts((prev) => ({ ...prev, [line.id]: e.target.value }))
                         }
+                        onBlur={scanner.focusInputIfNotEditing}
                         placeholder="请输入实盘数量"
                         className="h-10 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-sm font-bold"
                       />
@@ -319,6 +379,7 @@ export default function StocktakeWorkPage() {
         onSubmit={handleSubmit}
         onQueryResult={() => void submitState.queryResult()}
         onConfirmReset={submitState.confirmReset}
+        docNo={submitState.docNo}
       />
     </PdaShell>
   );

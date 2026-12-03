@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -8,12 +8,14 @@ import {
   PackageCheck,
   RefreshCw,
 } from 'lucide-react';
+import { PdaDraftBanner } from '@/components/PdaDraftBanner';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
-import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { usePdaDraft } from '@/core/usePdaDraft';
 import type {
   PickListDetailDto,
   PickListLineDto,
@@ -28,6 +30,22 @@ interface ScannedPickTarget {
   materialId?: string;
   scanValue: string;
   label: string;
+}
+
+interface PickingDraftState {
+  mode: PickingTabMode;
+  selectedPick: PickListDetailDto | null;
+  selectedLineId: string | null;
+  locationConfirmed: boolean;
+  scannedTarget: ScannedPickTarget | null;
+  pickQtyInput: string;
+  verifiedLineIds: Record<string, boolean>;
+  packageNo: string;
+  carrier: string;
+  trackingNo: string;
+  boxCountInput: string;
+  weightKgInput: string;
+  packRemark: string;
 }
 
 const PICK_STATUS_LABELS: Record<string, string> = {
@@ -45,30 +63,92 @@ function formatQty(qty: number): string {
 }
 
 export default function PickingWorkPage() {
-  const [mode, setMode] = useState<PickingTabMode>('pick');
-  const [todos, setTodos] = useState<PickListSummaryDto[]>([]);
-  const [selectedPick, setSelectedPick] = useState<PickListDetailDto | null>(null);
-  const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
+  const draft = usePdaDraft<PickingDraftState>({
+    pagePath: '/work/picking',
+    isEmpty: (d) =>
+      !d.selectedPick &&
+      !d.locationConfirmed &&
+      !d.scannedTarget &&
+      d.mode === 'pick' &&
+      !d.packageNo &&
+      !d.carrier &&
+      !d.trackingNo,
+  });
 
-  const [locationConfirmed, setLocationConfirmed] = useState(false);
-  const [scannedTarget, setScannedTarget] = useState<ScannedPickTarget | null>(null);
-  const [pickQtyInput, setPickQtyInput] = useState('');
+  const [mode, setMode] = useState<PickingTabMode>(() => draft.initialDraft?.mode ?? 'pick');
+  const [todos, setTodos] = useState<PickListSummaryDto[]>([]);
+  const [selectedPick, setSelectedPick] = useState<PickListDetailDto | null>(
+    () => draft.initialDraft?.selectedPick ?? null,
+  );
+  const [selectedLineId, setSelectedLineId] = useState<string | null>(
+    () => draft.initialDraft?.selectedLineId ?? null,
+  );
+
+  const [locationConfirmed, setLocationConfirmed] = useState(
+    () => draft.initialDraft?.locationConfirmed ?? false,
+  );
+  const [scannedTarget, setScannedTarget] = useState<ScannedPickTarget | null>(
+    () => draft.initialDraft?.scannedTarget ?? null,
+  );
+  const [pickQtyInput, setPickQtyInput] = useState(
+    () => draft.initialDraft?.pickQtyInput ?? '',
+  );
 
   const [shortageOpen, setShortageOpen] = useState(false);
   const [shortQtyInput, setShortQtyInput] = useState('');
   const [shortReason, setShortReason] = useState('');
 
-  const [verifiedLineIds, setVerifiedLineIds] = useState<Record<string, boolean>>({});
-  const [packageNo, setPackageNo] = useState('');
-  const [carrier, setCarrier] = useState('');
-  const [trackingNo, setTrackingNo] = useState('');
-  const [boxCountInput, setBoxCountInput] = useState('1');
-  const [weightKgInput, setWeightKgInput] = useState('');
-  const [packRemark, setPackRemark] = useState('');
+  const [verifiedLineIds, setVerifiedLineIds] = useState<Record<string, boolean>>(
+    () => draft.initialDraft?.verifiedLineIds ?? {},
+  );
+  const [packageNo, setPackageNo] = useState(() => draft.initialDraft?.packageNo ?? '');
+  const [carrier, setCarrier] = useState(() => draft.initialDraft?.carrier ?? '');
+  const [trackingNo, setTrackingNo] = useState(() => draft.initialDraft?.trackingNo ?? '');
+  const [boxCountInput, setBoxCountInput] = useState(
+    () => draft.initialDraft?.boxCountInput ?? '1',
+  );
+  const [weightKgInput, setWeightKgInput] = useState(
+    () => draft.initialDraft?.weightKgInput ?? '',
+  );
+  const [packRemark, setPackRemark] = useState(() => draft.initialDraft?.packRemark ?? '');
 
   const submitState = usePdaSubmit<unknown>({
     actionLabel: mode === 'pack' ? '复核打包提交' : '拣货作业提交',
   });
+
+  const saveDraft = draft.saveDraft;
+  useEffect(() => {
+    saveDraft({
+      mode,
+      selectedPick,
+      selectedLineId,
+      locationConfirmed,
+      scannedTarget,
+      pickQtyInput,
+      verifiedLineIds,
+      packageNo,
+      carrier,
+      trackingNo,
+      boxCountInput,
+      weightKgInput,
+      packRemark,
+    });
+  }, [
+    boxCountInput,
+    carrier,
+    saveDraft,
+    locationConfirmed,
+    mode,
+    packRemark,
+    packageNo,
+    pickQtyInput,
+    scannedTarget,
+    selectedLineId,
+    selectedPick,
+    trackingNo,
+    verifiedLineIds,
+    weightKgInput,
+  ]);
 
   const loadTodos = useCallback(async (tab: PickingTabMode): Promise<PickListSummaryDto[]> => {
     try {
@@ -122,6 +202,12 @@ export default function PickingWorkPage() {
     setShortReason('');
   }, []);
 
+  const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
+  const scanner = usePdaScanner({
+    refocusKey: `${mode}:${selectedPick?.id ?? 'none'}:${activeLine?.id ?? 'none'}:${locationConfirmed ? 'loc' : 'noloc'}`,
+    onScan: (value) => scanHandlerRef.current(value),
+  });
+
   const handleSelectPick = async (summary: PickListSummaryDto) => {
     try {
       const detail = await pdaApi.getPickingDetail(summary.id);
@@ -135,6 +221,7 @@ export default function PickingWorkPage() {
         }
       }
       setVerifiedLineIds(verified);
+      scanner.focusInput();
     } catch (err) {
       scanner.setErrorFeedback(err instanceof Error ? err.message : '加载拣货单详情失败');
     }
@@ -145,11 +232,26 @@ export default function PickingWorkPage() {
     setSelectedPick(null);
     setSelectedLineId(null);
     resetLineScanState();
+    scanner.focusInput();
   };
 
-  const scanner = usePdaScanner({
-    refocusKey: `${mode}:${selectedPick?.id ?? 'none'}:${activeLine?.id ?? 'none'}:${locationConfirmed ? 'loc' : 'noloc'}`,
-    onScan: async (value) => {
+  const handleClearDraft = () => {
+    draft.clearDraft();
+    setMode('pick');
+    setSelectedPick(null);
+    setSelectedLineId(null);
+    resetLineScanState();
+    setVerifiedLineIds({});
+    setPackageNo('');
+    setCarrier('');
+    setTrackingNo('');
+    setBoxCountInput('1');
+    setWeightKgInput('');
+    setPackRemark('');
+    scanner.focusInput();
+  };
+
+  const handleScanValue = async (value: string) => {
       if (!selectedPick || !activeLine) {
         scanner.setErrorFeedback('请先选择待作业拣货单');
         return;
@@ -303,7 +405,10 @@ export default function PickingWorkPage() {
           rawValue: value,
         });
       }
-    },
+  };
+
+  useEffect(() => {
+    scanHandlerRef.current = handleScanValue;
   });
 
   const handleConfirmPick = () => {
@@ -360,11 +465,13 @@ export default function PickingWorkPage() {
         setSelectedPick(updated);
       }
       resetLineScanState();
+      draft.clearDraft();
       scanner.setSuccessFeedback(
         `第 ${currentLine.pickSeq} 行拣货成功 (+${formatQty(qty)})`,
         updated?.status === 'Picked' ? '全部明细已拣货完成，可切换至「复核打包」页签' : undefined,
       );
       await loadTodos(mode);
+      scanner.focusInput();
       return res;
     }, `拣货确认 (${currentPick.pickNo})`);
   };
@@ -406,11 +513,13 @@ export default function PickingWorkPage() {
         setSelectedPick(res.data);
       }
       resetLineScanState();
+      draft.clearDraft();
       scanner.setSuccessFeedback(
         `已上报缺货 ${formatQty(shortQty)}`,
         `原因：${reason}`,
       );
       await loadTodos(mode);
+      scanner.focusInput();
       return res;
     }, `缺货上报 (${currentPick.pickNo})`);
   };
@@ -464,6 +573,7 @@ export default function PickingWorkPage() {
         },
         key,
       );
+      const docNo = extractSubmitDocNo(res) ?? res.data?.packRecords?.[0]?.packageNo ?? currentPick.pickNo;
       if (res.data) {
         setSelectedPick(res.data);
       }
@@ -472,16 +582,22 @@ export default function PickingWorkPage() {
       setTrackingNo('');
       setWeightKgInput('');
       setPackRemark('');
-      scanner.setSuccessFeedback(
-        `复核打包完成：${res.data?.packRecords?.[0]?.packageNo ?? currentPick.pickNo}`,
-      );
+      draft.clearDraft();
+      scanner.setSuccessFeedback(`复核打包完成：${docNo}`);
       await loadTodos(mode);
+      scanner.focusInput();
       return res;
     }, `复核打包 (${currentPick.pickNo})`);
   };
 
   return (
     <PdaShell title="拣货与复核打包">
+      <PdaDraftBanner
+        visible={draft.restoredNotice}
+        onClear={handleClearDraft}
+        onDismiss={draft.dismissNotice}
+      />
+
       <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -501,6 +617,26 @@ export default function PickingWorkPage() {
           </button>
         ))}
       </div>
+
+      <PdaScanBar
+        value={scanner.inputValue}
+        onChange={scanner.setInputValue}
+        onKeyDown={scanner.handleInputKeyDown}
+        onScanClick={scanner.submitManual}
+        onCameraScan={scanner.submitCameraScan}
+        inputRef={scanner.inputRef}
+        scanning={scanner.scanning}
+        feedback={scanner.feedback}
+        errorOverlay={scanner.errorOverlay}
+        onDismissErrorOverlay={scanner.dismissErrorOverlay}
+        placeholder={
+          mode === 'pack'
+            ? '扫描已拣条码或物料码快速复核'
+            : !locationConfirmed
+              ? `第 1 步：请扫描库位 ${activeLine?.locationCode ?? ''}`
+              : `第 2 步：请扫描物料 ${activeLine?.materialCode ?? ''} 或条码`
+        }
+      />
 
       <div className="space-y-1.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
         <div className="flex items-center justify-between text-xs font-bold text-slate-700">
@@ -548,26 +684,6 @@ export default function PickingWorkPage() {
           )}
         </div>
       </div>
-
-      <PdaScanBar
-        value={scanner.inputValue}
-        onChange={scanner.setInputValue}
-        onKeyDown={scanner.handleInputKeyDown}
-        onScanClick={scanner.submitManual}
-        onCameraScan={scanner.submitCameraScan}
-        inputRef={scanner.inputRef}
-        scanning={scanner.scanning}
-        feedback={scanner.feedback}
-        errorOverlay={scanner.errorOverlay}
-        onDismissErrorOverlay={scanner.dismissErrorOverlay}
-        placeholder={
-          mode === 'pack'
-            ? '扫描已拣条码或物料码快速复核'
-            : !locationConfirmed
-              ? `第 1 步：请扫描库位 ${activeLine?.locationCode ?? ''}`
-              : `第 2 步：请扫描物料 ${activeLine?.materialCode ?? ''} 或条码`
-        }
-      />
 
       {selectedPick ? (
         mode === 'pick' ? (
@@ -637,6 +753,7 @@ export default function PickingWorkPage() {
                         min="0"
                         value={pickQtyInput}
                         onChange={(e) => setPickQtyInput(e.target.value)}
+                        onBlur={scanner.focusInputIfNotEditing}
                         placeholder={`最大 ${formatQty(activeLine.remainingQty)}`}
                         className="h-10 flex-1 rounded-lg border border-slate-300 px-3 font-mono text-sm"
                       />
@@ -969,6 +1086,8 @@ export default function PickingWorkPage() {
               onSubmit={handlePackSubmit}
               onQueryResult={() => void submitState.queryResult()}
               onConfirmReset={submitState.confirmReset}
+              docNo={submitState.docNo}
+              successText="复核打包提交成功"
             />
           </div>
         )

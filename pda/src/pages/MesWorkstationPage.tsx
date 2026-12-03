@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,13 +9,15 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { PdaDraftBanner } from '@/components/PdaDraftBanner';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { useOnlineStatus, usePdaAuthStore } from '@/core/pdaAuthStore';
 import { pdaHttpClient } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
-import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { usePdaDraft } from '@/core/usePdaDraft';
 import type { PdaCommandResponseDto } from '@/core/pdaTypes';
 
 export interface PdaMesDefectOptionDto {
@@ -209,6 +211,18 @@ function isBrowserOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
+interface MesWorkstationDraftState {
+  scanResult: PdaMesScanWorkOrderDto | null;
+  selectedOpId: string;
+  goodQtyInput: string;
+  ngQtyInput: string;
+  scrapQtyInput: string;
+  workMinutesInput: string;
+  defectReason: string;
+  barcodeCode: string;
+  remark: string;
+}
+
 export default function MesWorkstationPage() {
   const navigate = useNavigate();
   const storeOnline = useOnlineStatus();
@@ -216,17 +230,43 @@ export default function MesWorkstationPage() {
   const enableMes = usePdaAuthStore((s) => s.enableMes);
   const canCreateReport = usePdaAuthStore((s) => s.can('mes:report:create'));
 
-  const [scanResult, setScanResult] = useState<PdaMesScanWorkOrderDto | null>(null);
-  const [selectedOpId, setSelectedOpId] = useState<string>('');
+  const draft = usePdaDraft<MesWorkstationDraftState>({
+    pagePath: '/work/mes',
+    isEmpty: (d) =>
+      !d.scanResult &&
+      !d.selectedOpId &&
+      !d.defectReason &&
+      !d.barcodeCode &&
+      !d.remark,
+  });
+
+  const [scanResult, setScanResult] = useState<PdaMesScanWorkOrderDto | null>(
+    () => draft.initialDraft?.scanResult ?? null,
+  );
+  const [selectedOpId, setSelectedOpId] = useState<string>(
+    () => draft.initialDraft?.selectedOpId ?? '',
+  );
   const [defects, setDefects] = useState<PdaMesDefectOptionDto[]>([]);
 
-  const [goodQtyInput, setGoodQtyInput] = useState('1');
-  const [ngQtyInput, setNgQtyInput] = useState('0');
-  const [scrapQtyInput, setScrapQtyInput] = useState('0');
-  const [workMinutesInput, setWorkMinutesInput] = useState('15');
-  const [defectReason, setDefectReason] = useState('');
-  const [barcodeCode, setBarcodeCode] = useState('');
-  const [remark, setRemark] = useState('');
+  const [goodQtyInput, setGoodQtyInput] = useState(
+    () => draft.initialDraft?.goodQtyInput ?? '1',
+  );
+  const [ngQtyInput, setNgQtyInput] = useState(
+    () => draft.initialDraft?.ngQtyInput ?? '0',
+  );
+  const [scrapQtyInput, setScrapQtyInput] = useState(
+    () => draft.initialDraft?.scrapQtyInput ?? '0',
+  );
+  const [workMinutesInput, setWorkMinutesInput] = useState(
+    () => draft.initialDraft?.workMinutesInput ?? '15',
+  );
+  const [defectReason, setDefectReason] = useState(
+    () => draft.initialDraft?.defectReason ?? '',
+  );
+  const [barcodeCode, setBarcodeCode] = useState(
+    () => draft.initialDraft?.barcodeCode ?? '',
+  );
+  const [remark, setRemark] = useState(() => draft.initialDraft?.remark ?? '');
 
   const [exceptionOpen, setExceptionOpen] = useState(false);
   const [exceptionType, setExceptionType] = useState('process');
@@ -237,6 +277,32 @@ export default function MesWorkstationPage() {
   const submitState = usePdaSubmit<unknown>({
     actionLabel: '工位作业提交',
   });
+
+  const saveDraft = draft.saveDraft;
+  useEffect(() => {
+    saveDraft({
+      scanResult,
+      selectedOpId,
+      goodQtyInput,
+      ngQtyInput,
+      scrapQtyInput,
+      workMinutesInput,
+      defectReason,
+      barcodeCode,
+      remark,
+    });
+  }, [
+    barcodeCode,
+    defectReason,
+    saveDraft,
+    goodQtyInput,
+    ngQtyInput,
+    remark,
+    scanResult,
+    scrapQtyInput,
+    selectedOpId,
+    workMinutesInput,
+  ]);
 
   useEffect(() => {
     if (!enableMes) return;
@@ -290,9 +356,30 @@ export default function MesWorkstationPage() {
     }
   }, []);
 
+  const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
   const scanner = usePdaScanner({
+    enabled: enableMes,
     refocusKey: `${scanResult?.workOrder.id ?? 'none'}:${selectedOp?.woOperationId ?? 'none'}`,
-    onScan: async (value) => {
+    onScan: (value) => scanHandlerRef.current(value),
+  });
+
+  const handleClearDraft = () => {
+    draft.clearDraft();
+    setScanResult(null);
+    setSelectedOpId('');
+    setGoodQtyInput('1');
+    setNgQtyInput('0');
+    setScrapQtyInput('0');
+    setWorkMinutesInput('15');
+    setDefectReason('');
+    setBarcodeCode('');
+    setRemark('');
+    setLastReportMessage(null);
+    scanner.focusInput();
+  };
+
+  useEffect(() => {
+    scanHandlerRef.current = async (value: string) => {
       if (isBrowserOffline() || !isOnline) {
         scanner.setErrorFeedback('当前处于离线状态，无法联网校验工单或条码', {
           errorCode: 'offline',
@@ -320,7 +407,7 @@ export default function MesWorkstationPage() {
           showOverlay: true,
         });
       }
-    },
+    };
   });
 
   const refreshCurrentWorkOrder = async () => {
@@ -368,13 +455,14 @@ export default function MesWorkstationPage() {
 
     if (outcome.ok) {
       const cmdRes = outcome.data as PdaCommandResponseDto<PdaMesReportDto> | undefined;
-      const reportNo = cmdRes?.data?.reportNo ?? '';
+      const reportNo = extractSubmitDocNo(cmdRes) ?? cmdRes?.data?.reportNo ?? '';
       setLastReportMessage(`开工成功（流水号：${reportNo}）`);
       scanner.setSuccessFeedback(
         `工序 [${selectedOp.stepSeq} ${selectedOp.operationName}] 开工成功`,
         reportNo ? `报工流水 ${reportNo}` : undefined,
       );
       await refreshCurrentWorkOrder();
+      scanner.focusInput();
     } else if (!outcome.pendingConfirm && outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
         errorCode: 'gate_rejected',
@@ -441,7 +529,7 @@ export default function MesWorkstationPage() {
 
     if (outcome.ok) {
       const cmdRes = outcome.data as PdaCommandResponseDto<PdaMesReportDto> | undefined;
-      const reportNo = cmdRes?.data?.reportNo ?? '';
+      const reportNo = extractSubmitDocNo(cmdRes) ?? cmdRes?.data?.reportNo ?? '';
       setLastReportMessage(
         `报工成功：良品 ${formatQty(goodQty)} / 不良 ${formatQty(ngQty)} / 报废 ${formatQty(scrapQty)}（${reportNo}）`,
       );
@@ -453,7 +541,9 @@ export default function MesWorkstationPage() {
       setScrapQtyInput('0');
       setDefectReason('');
       setRemark('');
+      draft.clearDraft();
       await refreshCurrentWorkOrder();
+      scanner.focusInput();
     } else if (!outcome.pendingConfirm && outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
         errorCode: 'over_report',
@@ -499,6 +589,7 @@ export default function MesWorkstationPage() {
       setExceptionTitle('');
       setExceptionContent('');
       setExceptionOpen(false);
+      scanner.focusInput();
     } else if (!outcome.pendingConfirm && outcome.error) {
       scanner.setErrorFeedback(outcome.error, { showOverlay: true });
     }
@@ -536,6 +627,12 @@ export default function MesWorkstationPage() {
 
   return (
     <PdaShell title="MES 工位作业">
+      <PdaDraftBanner
+        visible={draft.restoredNotice}
+        onClear={handleClearDraft}
+        onDismiss={draft.dismissNotice}
+      />
+
       {!isOnline ? (
         <div
           role="alert"
@@ -644,6 +741,7 @@ export default function MesWorkstationPage() {
                       if (op.remainingQty > 0) {
                         setGoodQtyInput(formatQty(op.remainingQty));
                       }
+                      scanner.focusInput();
                     }}
                     className={`w-full rounded-lg border p-2.5 text-left transition ${
                       active
@@ -708,6 +806,7 @@ export default function MesWorkstationPage() {
                     step="1"
                     value={goodQtyInput}
                     onChange={(e) => setGoodQtyInput(e.target.value)}
+                    onBlur={scanner.focusInputIfNotEditing}
                     className="h-10 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 text-sm font-bold text-slate-900"
                   />
                 </div>
@@ -722,6 +821,7 @@ export default function MesWorkstationPage() {
                     step="1"
                     value={ngQtyInput}
                     onChange={(e) => setNgQtyInput(e.target.value)}
+                    onBlur={scanner.focusInputIfNotEditing}
                     className="h-10 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 text-sm font-bold text-slate-900"
                   />
                 </div>
@@ -736,6 +836,7 @@ export default function MesWorkstationPage() {
                     step="1"
                     value={scrapQtyInput}
                     onChange={(e) => setScrapQtyInput(e.target.value)}
+                    onBlur={scanner.focusInputIfNotEditing}
                     className="h-10 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 text-sm font-bold text-slate-900"
                   />
                 </div>
@@ -750,6 +851,7 @@ export default function MesWorkstationPage() {
                     step="1"
                     value={workMinutesInput}
                     onChange={(e) => setWorkMinutesInput(e.target.value)}
+                    onBlur={scanner.focusInputIfNotEditing}
                     className="h-10 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 text-sm font-bold text-slate-900"
                   />
                 </div>
@@ -829,6 +931,7 @@ export default function MesWorkstationPage() {
             onSubmit={() => void handleComplete()}
             onQueryResult={() => void submitState.queryResult()}
             onConfirmReset={submitState.confirmReset}
+            docNo={submitState.docNo}
             successText="工位作业已提交成功"
           />
         </div>

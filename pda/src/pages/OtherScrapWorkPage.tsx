@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { PdaDraftBanner } from '@/components/PdaDraftBanner';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaScannedItemsList } from '@/components/PdaScannedItemsList';
 import { PdaShell } from '@/components/PdaShell';
@@ -12,27 +13,98 @@ import {
   type ScannedEntry,
 } from '@/core/pdaScanHelpers';
 import { usePdaScanner } from '@/core/pdaScanner';
-import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { usePdaDraft } from '@/core/usePdaDraft';
 import type { PdaDocumentDetailDto, PdaTodoDocDto } from '@/core/pdaTypes';
 
 type OtherScrapMode = 'oth_in' | 'oth_out' | 'inv_scrap';
 
+interface OtherScrapDraftState {
+  mode: OtherScrapMode;
+  selectedApply: PdaDocumentDetailDto | null;
+  scannedEntries: ScannedEntry[];
+  warehouseId?: string;
+  locationId?: string;
+  toWarehouseId?: string;
+  toLocationId?: string;
+  disposalMode: 'scrap_out' | 'scrap_transfer_in';
+  scrapType: string;
+  reason: string;
+}
+
 export default function OtherScrapWorkPage() {
-  const [mode, setMode] = useState<OtherScrapMode>('oth_in');
+  const draft = usePdaDraft<OtherScrapDraftState>({
+    pagePath: '/work/other',
+    isEmpty: (d) =>
+      !d.selectedApply &&
+      d.scannedEntries.length === 0 &&
+      !d.warehouseId &&
+      !d.locationId &&
+      !d.toWarehouseId &&
+      !d.toLocationId &&
+      d.mode === 'oth_in' &&
+      !d.reason,
+  });
+
+  const [mode, setMode] = useState<OtherScrapMode>(() => draft.initialDraft?.mode ?? 'oth_in');
   const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
-  const [selectedApply, setSelectedApply] = useState<PdaDocumentDetailDto | null>(null);
-  const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>([]);
-  const [warehouseId, setWarehouseId] = useState<string | undefined>();
-  const [locationId, setLocationId] = useState<string | undefined>();
-  const [toWarehouseId, setToWarehouseId] = useState<string | undefined>();
-  const [toLocationId, setToLocationId] = useState<string | undefined>();
+  const [selectedApply, setSelectedApply] = useState<PdaDocumentDetailDto | null>(
+    () => draft.initialDraft?.selectedApply ?? null,
+  );
+  const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>(
+    () => draft.initialDraft?.scannedEntries ?? [],
+  );
+  const [warehouseId, setWarehouseId] = useState<string | undefined>(
+    () => draft.initialDraft?.warehouseId,
+  );
+  const [locationId, setLocationId] = useState<string | undefined>(
+    () => draft.initialDraft?.locationId,
+  );
+  const [toWarehouseId, setToWarehouseId] = useState<string | undefined>(
+    () => draft.initialDraft?.toWarehouseId,
+  );
+  const [toLocationId, setToLocationId] = useState<string | undefined>(
+    () => draft.initialDraft?.toLocationId,
+  );
 
   // Scrap fields
-  const [disposalMode, setDisposalMode] = useState<'scrap_out' | 'scrap_transfer_in'>('scrap_out');
-  const [scrapType, setScrapType] = useState('quality_defect');
-  const [reason, setReason] = useState('');
+  const [disposalMode, setDisposalMode] = useState<'scrap_out' | 'scrap_transfer_in'>(
+    () => draft.initialDraft?.disposalMode ?? 'scrap_out',
+  );
+  const [scrapType, setScrapType] = useState(
+    () => draft.initialDraft?.scrapType ?? 'quality_defect',
+  );
+  const [reason, setReason] = useState(() => draft.initialDraft?.reason ?? '');
 
   const submitState = usePdaSubmit({ actionLabel: '其他出入与报废提交' });
+
+  const saveDraft = draft.saveDraft;
+  useEffect(() => {
+    saveDraft({
+      mode,
+      selectedApply,
+      scannedEntries,
+      warehouseId,
+      locationId,
+      toWarehouseId,
+      toLocationId,
+      disposalMode,
+      scrapType,
+      reason,
+    });
+  }, [
+    disposalMode,
+    saveDraft,
+    locationId,
+    mode,
+    reason,
+    scannedEntries,
+    scrapType,
+    selectedApply,
+    toLocationId,
+    toWarehouseId,
+    warehouseId,
+  ]);
 
   const applyDocType =
     mode === 'oth_in' ? 'oth_in_apply' : mode === 'oth_out' ? 'oth_out_apply' : 'inv_scrap';
@@ -82,10 +154,32 @@ export default function OtherScrapWorkPage() {
     };
   }, [applyDocType]);
 
+  const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
+  const scanner = usePdaScanner({
+    refocusKey: `${mode}:${selectedApply?.id ?? 'none'}`,
+    onScan: (value) => scanHandlerRef.current(value),
+  });
+
   const handleModeSwitch = (nextMode: OtherScrapMode) => {
     setMode(nextMode);
     setSelectedApply(null);
     setScannedEntries([]);
+    scanner.focusInput();
+  };
+
+  const handleClearDraft = () => {
+    draft.clearDraft();
+    setMode('oth_in');
+    setSelectedApply(null);
+    setScannedEntries([]);
+    setWarehouseId(undefined);
+    setLocationId(undefined);
+    setToWarehouseId(undefined);
+    setToLocationId(undefined);
+    setDisposalMode('scrap_out');
+    setScrapType('quality_defect');
+    setReason('');
+    scanner.focusInput();
   };
 
   const handleSelectTodo = async (todo: PdaTodoDocDto) => {
@@ -93,77 +187,79 @@ export default function OtherScrapWorkPage() {
       const detail = await pdaApi.getDocument(todo.docType || applyDocType, todo.id);
       setSelectedApply(detail);
       if (detail.warehouseId) setWarehouseId(detail.warehouseId);
+      scanner.focusInput();
     } catch (err) {
       scanner.setErrorFeedback(err instanceof Error ? err.message : '加载单据失败');
     }
   };
 
-  const scanner = usePdaScanner({
-    refocusKey: `${mode}:${selectedApply?.id ?? 'none'}`,
-    onScan: async (value) => {
-      try {
-        const isExistingDoc = selectedApply?.docType === mode;
-        const res = await pdaApi.checkScan({
-          scanValue: value,
-          docType: mode,
-          documentId: isExistingDoc ? selectedApply?.id : undefined,
-          sourceDocType: isExistingDoc ? undefined : selectedApply?.docType,
-          sourceDocId: isExistingDoc ? undefined : selectedApply?.id,
-          warehouseId,
-          alreadyScannedContainers: getScannedContainers(scannedEntries),
-          alreadyScannedBarcodes: scannedEntries
-            .filter((e) => Boolean(e.barcodeCode))
-            .map((e) => e.barcodeCode),
-        });
+  const handleScanValue = async (value: string) => {
+    try {
+      const isExistingDoc = selectedApply?.docType === mode;
+      const res = await pdaApi.checkScan({
+        scanValue: value,
+        docType: mode,
+        documentId: isExistingDoc ? selectedApply?.id : undefined,
+        sourceDocType: isExistingDoc ? undefined : selectedApply?.docType,
+        sourceDocId: isExistingDoc ? undefined : selectedApply?.id,
+        warehouseId,
+        alreadyScannedContainers: getScannedContainers(scannedEntries),
+        alreadyScannedBarcodes: scannedEntries
+          .filter((e) => Boolean(e.barcodeCode))
+          .map((e) => e.barcodeCode),
+      });
 
-        if (!res.valid) {
-          scanner.setErrorFeedback(res.reason || '扫码校验失败', {
-            errorCode: res.errorCode ?? undefined,
-            guidance: res.guidance ?? undefined,
-            rawValue: value,
-          });
-          return;
-        }
-
-        if (res.kind === 'warehouse' && res.warehouse) {
-          setWarehouseId(res.warehouse.id);
-          setLocationId(res.warehouse.defaultLocationId ?? undefined);
-          scanner.setSuccessFeedback(
-            `已切换仓库：${res.warehouse.code} - ${res.warehouse.name}`,
-          );
-          return;
-        }
-
-        if (res.kind === 'location' && res.location) {
-          setWarehouseId(res.location.warehouseId);
-          setLocationId(res.location.id);
-          scanner.setSuccessFeedback(
-            `已切换库位：${res.location.code} (${res.location.name})`,
-          );
-          return;
-        }
-
-        const merged = mergeScanResultIntoEntries(
-          scannedEntries,
-          res,
-          selectedApply?.lines,
-        );
-        if (!merged.ok) {
-          scanner.setErrorFeedback(merged.error || '扫码校验失败', {
-            errorCode: res.errorCode ?? undefined,
-            guidance: res.guidance ?? undefined,
-            rawValue: value,
-          });
-          return;
-        }
-        setScannedEntries(merged.entries);
-        scanner.setSuccessFeedback(`已加入 ${merged.addedCount} 条明细`, value);
-      } catch (err) {
-        scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码失败', {
+      if (!res.valid) {
+        scanner.setErrorFeedback(res.reason || '扫码校验失败', {
+          errorCode: res.errorCode ?? undefined,
+          guidance: res.guidance ?? undefined,
           rawValue: value,
         });
+        return;
       }
-    },
+
+      if (res.kind === 'warehouse' && res.warehouse) {
+        setWarehouseId(res.warehouse.id);
+        setLocationId(res.warehouse.defaultLocationId ?? undefined);
+        scanner.setSuccessFeedback(
+          `已切换仓库：${res.warehouse.code} - ${res.warehouse.name}`,
+        );
+        return;
+      }
+
+      if (res.kind === 'location' && res.location) {
+        setWarehouseId(res.location.warehouseId);
+        setLocationId(res.location.id);
+        scanner.setSuccessFeedback(
+          `已切换库位：${res.location.code} (${res.location.name})`,
+        );
+        return;
+      }
+
+      const merged = mergeScanResultIntoEntries(
+        scannedEntries,
+        res,
+        selectedApply?.lines,
+      );
+      if (!merged.ok) {
+        scanner.setErrorFeedback(merged.error || '扫码校验失败', {
+          errorCode: res.errorCode ?? undefined,
+          guidance: res.guidance ?? undefined,
+          rawValue: value,
+        });
+        return;
+      }
+      setScannedEntries(merged.entries);
+      scanner.setSuccessFeedback(`已加入 ${merged.addedCount} 条明细`, value);
+    } catch (err) {
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码失败', {
+        rawValue: value,
+      });
+    }
+  };
+
+  useEffect(() => {
+    scanHandlerRef.current = handleScanValue;
   });
 
   const handleSubmit = () => {
@@ -181,7 +277,11 @@ export default function OtherScrapWorkPage() {
           },
           key,
         );
+        const docNo = extractSubmitDocNo(res) ?? activeDoc.docNo;
+        draft.clearDraft();
+        scanner.setSuccessFeedback(`报废审核成功：${docNo}`);
         await refreshActiveSelection(activeDoc, applyDocType);
+        scanner.focusInput();
         return res;
       }, `审核报废 (${activeDoc.docNo})`);
       return;
@@ -203,6 +303,7 @@ export default function OtherScrapWorkPage() {
       allowAutoGenerateUnit: mode === 'oth_in',
     });
 
+    const modeLabel = mode === 'oth_in' ? '其他入库' : mode === 'oth_out' ? '其他出库' : '报废执行';
     void submitState.submit(async (key) => {
       const res = await pdaApi.submitDocument(
         mode,
@@ -230,14 +331,24 @@ export default function OtherScrapWorkPage() {
         },
         key,
       );
+      const docNo = extractSubmitDocNo(res);
       setScannedEntries([]);
+      draft.clearDraft();
+      scanner.setSuccessFeedback(`${modeLabel}提交成功${docNo ? `：${docNo}` : ''}`);
       await refreshActiveSelection(activeDoc, applyDocType);
+      scanner.focusInput();
       return res;
-    }, mode === 'oth_in' ? '其他入库' : mode === 'oth_out' ? '其他出库' : '报废执行');
+    }, modeLabel);
   };
 
   return (
     <PdaShell title="其他出入库与报废">
+      <PdaDraftBanner
+        visible={draft.restoredNotice}
+        onClear={handleClearDraft}
+        onDismiss={draft.dismissNotice}
+      />
+
       <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -258,6 +369,19 @@ export default function OtherScrapWorkPage() {
           </button>
         ))}
       </div>
+
+      <PdaScanBar
+        value={scanner.inputValue}
+        onChange={scanner.setInputValue}
+        onKeyDown={scanner.handleInputKeyDown}
+        onScanClick={scanner.submitManual}
+        onCameraScan={scanner.submitCameraScan}
+        inputRef={scanner.inputRef}
+        scanning={scanner.scanning}
+        feedback={scanner.feedback}
+        errorOverlay={scanner.errorOverlay}
+        onDismissErrorOverlay={scanner.dismissErrorOverlay}
+      />
 
       <div className="space-y-1.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
         <div className="flex items-center justify-between text-xs font-bold text-slate-700">
@@ -295,19 +419,6 @@ export default function OtherScrapWorkPage() {
         )}
       </div>
 
-      <PdaScanBar
-        value={scanner.inputValue}
-        onChange={scanner.setInputValue}
-        onKeyDown={scanner.handleInputKeyDown}
-        onScanClick={scanner.submitManual}
-        onCameraScan={scanner.submitCameraScan}
-        inputRef={scanner.inputRef}
-        scanning={scanner.scanning}
-        feedback={scanner.feedback}
-        errorOverlay={scanner.errorOverlay}
-        onDismissErrorOverlay={scanner.dismissErrorOverlay}
-      />
-
       <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
         <PdaWarehouseLocationPicker
           warehouseId={warehouseId}
@@ -323,7 +434,10 @@ export default function OtherScrapWorkPage() {
             <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
               <button
                 type="button"
-                onClick={() => setDisposalMode('scrap_out')}
+                onClick={() => {
+                  setDisposalMode('scrap_out');
+                  scanner.focusInput();
+                }}
                 className={`h-10 rounded-lg font-bold ${
                   disposalMode === 'scrap_out'
                     ? 'bg-red-600 text-white'
@@ -334,7 +448,10 @@ export default function OtherScrapWorkPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setDisposalMode('scrap_transfer_in')}
+                onClick={() => {
+                  setDisposalMode('scrap_transfer_in');
+                  scanner.focusInput();
+                }}
                 className={`h-10 rounded-lg font-bold ${
                   disposalMode === 'scrap_transfer_in'
                     ? 'bg-red-600 text-white'
@@ -382,6 +499,8 @@ export default function OtherScrapWorkPage() {
 
       <PdaScannedItemsList
         entries={scannedEntries}
+        onFocusScan={scanner.focusInput}
+        onBlurQtyInput={scanner.focusInputIfNotEditing}
         onQtyChange={(key, nextQty) =>
           setScannedEntries((prev) =>
             prev.map((item) => (item.key === key ? { ...item, qty: nextQty } : item)),
@@ -409,6 +528,14 @@ export default function OtherScrapWorkPage() {
         onSubmit={handleSubmit}
         onQueryResult={() => void submitState.queryResult()}
         onConfirmReset={submitState.confirmReset}
+        docNo={submitState.docNo}
+        successText={
+          mode === 'oth_in'
+            ? '其他入库提交成功'
+            : mode === 'oth_out'
+              ? '其他出库提交成功'
+              : '报废执行提交成功'
+        }
       />
     </PdaShell>
   );

@@ -1,34 +1,107 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Check } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, Layers, Search, X } from 'lucide-react';
+import { PdaDraftBanner } from '@/components/PdaDraftBanner';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaScannedItemsList } from '@/components/PdaScannedItemsList';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
 import { pdaApi } from '@/core/pdaHttp';
+import { formatControlTypeLabel } from '@/core/pdaLabels';
 import {
   buildSubmitPayloadFromEntries,
   getScannedContainers,
   mergeScanResultIntoEntries,
+  upsertManualEntry,
   type ScannedEntry,
 } from '@/core/pdaScanHelpers';
 import { usePdaScanner } from '@/core/pdaScanner';
-import { usePdaSubmit } from '@/core/pdaSubmitGuard';
-import type { PdaDocumentDetailDto, PdaTodoDocDto } from '@/core/pdaTypes';
+import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { usePdaDraft } from '@/core/usePdaDraft';
+import type {
+  PdaAvailableLotDto,
+  PdaDocLineDto,
+  PdaDocumentDetailDto,
+  PdaTodoDocDto,
+} from '@/core/pdaTypes';
 
 type SalesMode = 'order_ship' | 'delivery_exec' | 'sal_return';
 
+interface SalesDraftState {
+  mode: SalesMode;
+  selectedDoc: PdaDocumentDetailDto | null;
+  scannedEntries: ScannedEntry[];
+  warehouseId?: string;
+  locationId?: string;
+  allowFifoOverride: boolean;
+  overrideReason: string;
+}
+
 export default function SalesWorkPage() {
-  const [mode, setMode] = useState<SalesMode>('order_ship');
+  const draft = usePdaDraft<SalesDraftState>({
+    pagePath: '/work/sales',
+    isEmpty: (d) =>
+      !d.selectedDoc &&
+      d.scannedEntries.length === 0 &&
+      !d.warehouseId &&
+      !d.locationId &&
+      d.mode === 'order_ship' &&
+      !d.allowFifoOverride &&
+      !d.overrideReason,
+  });
+
+  const [mode, setMode] = useState<SalesMode>(() => draft.initialDraft?.mode ?? 'order_ship');
   const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
-  const [selectedDoc, setSelectedDoc] = useState<PdaDocumentDetailDto | null>(null);
-  const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>([]);
-  const [warehouseId, setWarehouseId] = useState<string | undefined>();
-  const [locationId, setLocationId] = useState<string | undefined>();
-  const [allowFifoOverride, setAllowFifoOverride] = useState(false);
-  const [overrideReason, setOverrideReason] = useState('');
+  const [selectedDoc, setSelectedDoc] = useState<PdaDocumentDetailDto | null>(
+    () => draft.initialDraft?.selectedDoc ?? null,
+  );
+  const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>(
+    () => draft.initialDraft?.scannedEntries ?? [],
+  );
+  const [warehouseId, setWarehouseId] = useState<string | undefined>(
+    () => draft.initialDraft?.warehouseId,
+  );
+  const [locationId, setLocationId] = useState<string | undefined>(
+    () => draft.initialDraft?.locationId,
+  );
+  const [allowFifoOverride, setAllowFifoOverride] = useState(
+    () => draft.initialDraft?.allowFifoOverride ?? false,
+  );
+  const [overrideReason, setOverrideReason] = useState(
+    () => draft.initialDraft?.overrideReason ?? '',
+  );
+
+  // 批号管控物料无码选批出库弹窗/展开状态
+  const [lotPickerLine, setLotPickerLine] = useState<PdaDocLineDto | null>(null);
+  const [availableLots, setAvailableLots] = useState<PdaAvailableLotDto[]>([]);
+  const [loadingLots, setLoadingLots] = useState(false);
+  const [lotKeyword, setLotKeyword] = useState('');
+  const [selectedLot, setSelectedLot] = useState<PdaAvailableLotDto | null>(null);
+  const [lotPickQty, setLotPickQty] = useState('');
 
   const submitState = usePdaSubmit({ actionLabel: '销售仓储作业提交' });
+
+  const saveDraft = draft.saveDraft;
+  useEffect(() => {
+    saveDraft({
+      mode,
+      selectedDoc,
+      scannedEntries,
+      warehouseId,
+      locationId,
+      allowFifoOverride,
+      overrideReason,
+    });
+  }, [
+    allowFifoOverride,
+    saveDraft,
+    locationId,
+    mode,
+    overrideReason,
+    scannedEntries,
+    selectedDoc,
+    warehouseId,
+  ]);
 
   const todoDocType =
     mode === 'order_ship'
@@ -82,107 +155,296 @@ export default function SalesWorkPage() {
     };
   }, [todoDocType]);
 
+  const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
+  const scanner = usePdaScanner({
+    refocusKey: `${mode}:${selectedDoc?.id ?? 'none'}`,
+    onScan: (value) => scanHandlerRef.current(value),
+  });
+
   const handleModeSwitch = (nextMode: SalesMode) => {
     setMode(nextMode);
     setSelectedDoc(null);
     setScannedEntries([]);
+    setLotPickerLine(null);
+    setSelectedLot(null);
+    scanner.focusInput();
   };
 
-  const handleSelectTodo = async (todo: PdaTodoDocDto) => {
+  const handleClearDraft = () => {
+    draft.clearDraft();
+    setMode('order_ship');
+    setSelectedDoc(null);
+    setScannedEntries([]);
+    setWarehouseId(undefined);
+    setLocationId(undefined);
+    setAllowFifoOverride(false);
+    setOverrideReason('');
+    setLotPickerLine(null);
+    setSelectedLot(null);
+    scanner.focusInput();
+  };
+
+  const handleSelectTodo = useCallback(
+    async (todo: PdaTodoDocDto) => {
+      try {
+        const detail = await pdaApi.getDocument(todo.docType || todoDocType, todo.id);
+        setSelectedDoc(detail);
+        setScannedEntries([]);
+        setLotPickerLine(null);
+        setSelectedLot(null);
+        if (detail.warehouseId) setWarehouseId(detail.warehouseId);
+        scanner.focusInput();
+      } catch (err) {
+        scanner.setErrorFeedback(err instanceof Error ? err.message : '加载单据失败');
+      }
+    },
+    [scanner, todoDocType],
+  );
+
+  const loadLotsForLine = async (line: PdaDocLineDto, keyword?: string) => {
+    setLoadingLots(true);
     try {
-      const detail = await pdaApi.getDocument(todo.docType || todoDocType, todo.id);
-      setSelectedDoc(detail);
-      setScannedEntries([]);
-      if (detail.warehouseId) setWarehouseId(detail.warehouseId);
+      const list = await pdaApi.getAvailableLots(
+        line.materialId,
+        warehouseId ?? selectedDoc?.warehouseId ?? undefined,
+        keyword?.trim() || undefined,
+      );
+      const items = Array.isArray(list) ? list : [];
+      setAvailableLots(items);
+      if (items.length > 0) {
+        const first = items[0];
+        setSelectedLot(first);
+        const rem = line.remainingQty ?? Math.max(0, line.qty - line.executedQty);
+        const initQty = rem > 0 ? Math.min(rem, first.available) : first.available;
+        setLotPickQty(initQty > 0 ? String(initQty) : '');
+      } else {
+        setSelectedLot(null);
+        setLotPickQty('');
+      }
     } catch (err) {
-      scanner.setErrorFeedback(err instanceof Error ? err.message : '加载单据失败');
+      setAvailableLots([]);
+      setSelectedLot(null);
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '加载可用批次失败', {
+        showOverlay: false,
+      });
+    } finally {
+      setLoadingLots(false);
     }
   };
 
-  const scanner = usePdaScanner({
-    refocusKey: `${mode}:${selectedDoc?.id ?? 'none'}`,
-    onScan: async (value) => {
+  const openLotPicker = (line: PdaDocLineDto) => {
+    setLotPickerLine(line);
+    setLotKeyword('');
+    setSelectedLot(null);
+    setLotPickQty('');
+    void loadLotsForLine(line);
+  };
+
+  const confirmLotPick = () => {
+    if (!lotPickerLine || !selectedLot) {
+      scanner.setErrorFeedback('请先选择可用批次', { showOverlay: false });
+      return;
+    }
+    const qtyNum = Number(lotPickQty);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      scanner.setErrorFeedback('出库数量必须大于 0', { showOverlay: false });
+      return;
+    }
+    if (qtyNum > selectedLot.available) {
+      scanner.setErrorFeedback(
+        `出库数量 ${qtyNum} 不能超过批次「${selectedLot.lotNo}」可用量 ${selectedLot.available}`,
+        { showOverlay: false },
+      );
+      return;
+    }
+
+    const next = upsertManualEntry(scannedEntries, {
+      materialId: lotPickerLine.materialId,
+      materialCode: lotPickerLine.materialCode ?? selectedLot.materialCode,
+      materialName: lotPickerLine.materialName ?? selectedLot.materialName,
+      controlType: 'lot',
+      lotNo: selectedLot.lotNo,
+      qty: qtyNum,
+      warehouseId: selectedLot.warehouseId,
+      locationId: selectedLot.locationId,
+      sourceLineId: lotPickerLine.id,
+      mode: 'add',
+    });
+    setScannedEntries(next);
+    setWarehouseId(selectedLot.warehouseId);
+    setLocationId(selectedLot.locationId);
+    scanner.setSuccessFeedback(
+      `已加入批号出库：${selectedLot.lotNo} ×${qtyNum}`,
+      `${selectedLot.warehouseName || selectedLot.warehouseCode || ''} ${selectedLot.locationCode || ''}`.trim() ||
+        undefined,
+    );
+    setLotPickerLine(null);
+    setSelectedLot(null);
+    scanner.focusInput();
+  };
+
+  const handleScanValue = async (value: string) => {
+    // 未选定单据时：支持直接匹配待办或调用 resolveScanGet 识别 SO-/SD- 单据号
+    if (!selectedDoc) {
+      const matchedTodo = todos.find(
+        (t) => t.docNo.toLowerCase() === value.trim().toLowerCase(),
+      );
+      if (matchedTodo) {
+        await handleSelectTodo(matchedTodo);
+        scanner.setSuccessFeedback(`已打开单据 ${matchedTodo.docNo}`);
+        return;
+      }
+
       try {
-        const targetType = mode === 'sal_return' ? 'sal_return' : 'sal_delivery';
-        const res = await pdaApi.checkScan({
-          scanValue: value,
-          docType: targetType,
-          documentId:
-            mode === 'delivery_exec' && selectedDoc ? selectedDoc.id : undefined,
-          sourceDocType:
-            mode === 'delivery_exec'
-              ? undefined
-              : (selectedDoc?.docType ?? todoDocType),
-          sourceDocId: mode === 'delivery_exec' ? undefined : selectedDoc?.id,
-          warehouseId,
-          alreadyScannedContainers: getScannedContainers(scannedEntries),
-          alreadyScannedBarcodes: scannedEntries
-            .filter((e) => Boolean(e.barcodeCode))
-            .map((e) => e.barcodeCode),
-        });
-
-        if (!res.valid) {
-          scanner.setErrorFeedback(res.reason || '扫码校验失败', {
-            errorCode: res.errorCode ?? undefined,
-            guidance: res.guidance ?? undefined,
-            rawValue: value,
+        const resolveRes = await pdaApi.resolveScanGet(value);
+        if (resolveRes.kind === 'document' && resolveRes.document) {
+          const pageCode = resolveRes.document.pageCode;
+          if (pageCode === 'sal_order' && mode === 'delivery_exec') {
+            setMode('order_ship');
+          } else if (pageCode === 'sal_delivery' && mode === 'order_ship') {
+            setMode('delivery_exec');
+          }
+          await handleSelectTodo({
+            id: resolveRes.document.recordId,
+            docNo: resolveRes.document.docNo,
+            docType: pageCode,
+            docStatus: resolveRes.document.docStatus ?? 2,
+            progress: resolveRes.document.progress ?? 0,
           });
+          scanner.setSuccessFeedback(`已扫描打开单据 ${resolveRes.document.docNo}`);
           return;
         }
-
-        if (res.kind === 'warehouse' && res.warehouse) {
-          setWarehouseId(res.warehouse.id);
-          setLocationId(res.warehouse.defaultLocationId ?? undefined);
+        if (resolveRes.kind === 'warehouse' && resolveRes.warehouse) {
+          setWarehouseId(resolveRes.warehouse.id);
+          setLocationId(resolveRes.warehouse.defaultLocationId ?? undefined);
           scanner.setSuccessFeedback(
-            `已切换仓库：${res.warehouse.code} - ${res.warehouse.name}`,
-            res.warehouse.defaultLocationCode
-              ? `默认库位：${res.warehouse.defaultLocationCode}`
-              : undefined,
+            `已预设仓库：${resolveRes.warehouse.code} - ${resolveRes.warehouse.name}`,
           );
           return;
         }
-
-        if (res.kind === 'location' && res.location) {
-          setWarehouseId(res.location.warehouseId);
-          setLocationId(res.location.id);
+        if (resolveRes.kind === 'location' && resolveRes.location) {
+          setWarehouseId(resolveRes.location.warehouseId);
+          setLocationId(resolveRes.location.id);
           scanner.setSuccessFeedback(
-            `已切换库位：${res.location.code} (${res.location.name})`,
-            res.location.warehouseName ?? undefined,
+            `已预设库位：${resolveRes.location.code} (${resolveRes.location.name})`,
           );
           return;
         }
+      } catch {
+        // 走下方处理
+      }
 
-        const merged = mergeScanResultIntoEntries(
-          scannedEntries,
-          res,
-          selectedDoc?.lines,
-        );
-        if (!merged.ok) {
-          scanner.setErrorFeedback(merged.error || '扫码校验失败', {
-            errorCode: res.errorCode ?? undefined,
-            guidance: res.guidance ?? undefined,
-            rawValue: value,
-          });
-          return;
-        }
-        setScannedEntries(merged.entries);
-        scanner.setSuccessFeedback(`已加入 ${merged.addedCount} 条明细`, value);
-      } catch (err) {
-        scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码校验失败', {
+      if (mode !== 'sal_return') {
+        scanner.setErrorFeedback('请先选择待作业单据（或直接扫描单据号 SO-... / SD-...）', {
           rawValue: value,
         });
+        return;
       }
-    },
+    }
+
+    try {
+      const targetType = mode === 'sal_return' ? 'sal_return' : 'sal_delivery';
+      const res = await pdaApi.checkScan({
+        scanValue: value,
+        docType: targetType,
+        documentId:
+          mode === 'delivery_exec' && selectedDoc ? selectedDoc.id : undefined,
+        sourceDocType:
+          mode === 'delivery_exec'
+            ? undefined
+            : (selectedDoc?.docType ?? todoDocType),
+        sourceDocId: mode === 'delivery_exec' ? undefined : selectedDoc?.id,
+        warehouseId,
+        alreadyScannedContainers: getScannedContainers(scannedEntries),
+        alreadyScannedBarcodes: scannedEntries
+          .filter((e) => Boolean(e.barcodeCode))
+          .map((e) => e.barcodeCode),
+      });
+
+      if (!res.valid) {
+        scanner.setErrorFeedback(res.reason || '扫码校验失败', {
+          errorCode: res.errorCode ?? undefined,
+          guidance: res.guidance ?? undefined,
+          rawValue: value,
+        });
+        return;
+      }
+
+      if (res.kind === 'warehouse' && res.warehouse) {
+        setWarehouseId(res.warehouse.id);
+        setLocationId(res.warehouse.defaultLocationId ?? undefined);
+        scanner.setSuccessFeedback(
+          `已切换仓库：${res.warehouse.code} - ${res.warehouse.name}`,
+          res.warehouse.defaultLocationCode
+            ? `默认库位：${res.warehouse.defaultLocationCode}`
+            : undefined,
+        );
+        return;
+      }
+
+      if (res.kind === 'location' && res.location) {
+        setWarehouseId(res.location.warehouseId);
+        setLocationId(res.location.id);
+        scanner.setSuccessFeedback(
+          `已切换库位：${res.location.code} (${res.location.name})`,
+          res.location.warehouseName ?? undefined,
+        );
+        return;
+      }
+
+      const merged = mergeScanResultIntoEntries(
+        scannedEntries,
+        res,
+        selectedDoc?.lines,
+      );
+      if (!merged.ok) {
+        scanner.setErrorFeedback(merged.error || '扫码校验失败', {
+          errorCode: res.errorCode ?? undefined,
+          guidance: res.guidance ?? undefined,
+          rawValue: value,
+        });
+        return;
+      }
+
+      if (res.kind === 'lot' && res.lot) {
+        setWarehouseId(res.lot.warehouseId);
+        setLocationId(res.lot.locationId);
+        setScannedEntries(merged.entries);
+        scanner.setSuccessFeedback(
+          `已加入批号 ${res.lot.lotNo}（${res.lot.locationCode || res.lot.warehouseName || ''}）`,
+          `可用量 ${res.lot.available}`,
+        );
+        return;
+      }
+
+      setScannedEntries(merged.entries);
+      scanner.setSuccessFeedback(`已加入 ${merged.addedCount} 条明细`, value);
+    } catch (err) {
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '扫码校验失败', {
+        rawValue: value,
+      });
+    }
+  };
+
+  useEffect(() => {
+    scanHandlerRef.current = handleScanValue;
   });
 
   const handleSubmit = () => {
     if (scannedEntries.length === 0 && mode !== 'delivery_exec') {
-      scanner.setErrorFeedback('请先扫描出库/退货条码');
+      scanner.setErrorFeedback('请先扫描出库/退货条码或批号');
       return;
     }
 
     if (mode === 'delivery_exec' && selectedDoc) {
       const activeDoc = selectedDoc;
+      const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
+        warehouseId,
+        locationId,
+        sourcePage: activeDoc.docType,
+        sourceId: activeDoc.id,
+        preferItemLocation: true,
+      });
       void submitState.submit(async (key) => {
         const res = await pdaApi.executeDocumentAction(
           'sal_delivery',
@@ -195,18 +457,19 @@ export default function SalesWorkPage() {
             payload:
               scannedEntries.length > 0
                 ? {
-                    barcodes: scannedEntries.map((e) => ({
-                      barcodeId: e.barcodeId,
-                      barcodeCode: e.barcodeCode,
-                      qty: e.qty,
-                    })),
+                    barcodes: barcodes.length > 0 ? barcodes : undefined,
+                    lines: lines.length > 0 ? lines : undefined,
                   }
                 : undefined,
           },
           key,
         );
+        const docNo = extractSubmitDocNo(res) ?? activeDoc.docNo;
         setScannedEntries([]);
+        draft.clearDraft();
+        scanner.setSuccessFeedback(`发货单审核出库成功：${docNo}`);
         await refreshActiveSelection(activeDoc, todoDocType);
+        scanner.focusInput();
         return res;
       }, `发货单审核出库 (${activeDoc.docNo})`);
       return;
@@ -220,6 +483,7 @@ export default function SalesWorkPage() {
       sourcePage: activeDoc?.docType ?? undefined,
       sourceId: activeDoc?.id,
       allowAutoGenerateUnit: mode === 'sal_return',
+      preferItemLocation: mode !== 'sal_return',
     });
 
     void submitState.submit(async (key) => {
@@ -239,14 +503,26 @@ export default function SalesWorkPage() {
         },
         key,
       );
+      const docNo = extractSubmitDocNo(res);
       setScannedEntries([]);
+      draft.clearDraft();
+      scanner.setSuccessFeedback(
+        `${mode === 'sal_return' ? '销售退货' : '销售出库'}提交成功${docNo ? `：${docNo}` : ''}`,
+      );
       await refreshActiveSelection(activeDoc, todoDocType);
+      scanner.focusInput();
       return res;
     }, mode === 'sal_return' ? '销售退货入库' : '按单直接发货');
   };
 
   return (
     <PdaShell title="销售发货与退货">
+      <PdaDraftBanner
+        visible={draft.restoredNotice}
+        onClear={handleClearDraft}
+        onDismiss={draft.dismissNotice}
+      />
+
       <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -267,6 +543,24 @@ export default function SalesWorkPage() {
           </button>
         ))}
       </div>
+
+      <PdaScanBar
+        value={scanner.inputValue}
+        onChange={scanner.setInputValue}
+        onKeyDown={scanner.handleInputKeyDown}
+        onScanClick={scanner.submitManual}
+        onCameraScan={scanner.submitCameraScan}
+        inputRef={scanner.inputRef}
+        scanning={scanner.scanning}
+        feedback={scanner.feedback}
+        errorOverlay={scanner.errorOverlay}
+        onDismissErrorOverlay={scanner.dismissErrorOverlay}
+        placeholder={
+          selectedDoc
+            ? '请扫描条码 / 批号 / 箱码 / 库位码'
+            : '请扫描销售单号（SO-...）或条码 / 库位码'
+        }
+      />
 
       <div className="space-y-1.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
         <div className="flex items-center justify-between text-xs font-bold text-slate-700">
@@ -316,18 +610,181 @@ export default function SalesWorkPage() {
         </div>
       </div>
 
-      <PdaScanBar
-        value={scanner.inputValue}
-        onChange={scanner.setInputValue}
-        onKeyDown={scanner.handleInputKeyDown}
-        onScanClick={scanner.submitManual}
-        onCameraScan={scanner.submitCameraScan}
-        inputRef={scanner.inputRef}
-        scanning={scanner.scanning}
-        feedback={scanner.feedback}
-        errorOverlay={scanner.errorOverlay}
-        onDismissErrorOverlay={scanner.dismissErrorOverlay}
-      />
+      {selectedDoc && selectedDoc.lines.length > 0 ? (
+        <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
+          <div className="font-bold text-slate-900">
+            当前单据：{selectedDoc.docNo}（{selectedDoc.lines.length} 行）
+          </div>
+          <div className="space-y-1.5">
+            {selectedDoc.lines.map((line) => {
+              const remaining = line.remainingQty ?? Math.max(0, line.qty - line.executedQty);
+              const isLotCtrl = line.controlType?.toLowerCase() === 'lot';
+              return (
+                <div
+                  key={line.id}
+                  className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-semibold text-slate-900">
+                        {line.materialCode || `#${line.materialId}`} ·{' '}
+                        {line.materialName || '物料'}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                        <span className="rounded bg-white px-1.5 py-0.5 font-semibold text-slate-700">
+                          {formatControlTypeLabel(line.controlType)}
+                        </span>
+                        {line.lotNo ? <span>指定批号 {line.lotNo}</span> : null}
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono font-bold tabular-nums text-indigo-700">
+                      待发 {remaining}
+                    </span>
+                  </div>
+
+                  {isLotCtrl && mode !== 'sal_return' && remaining > 0 ? (
+                    <div className="pt-0.5">
+                      <button
+                        type="button"
+                        data-testid={`sales-pick-lot-btn-${line.id}`}
+                        onClick={() => openLotPicker(line)}
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-900 active:bg-indigo-100"
+                      >
+                        <Layers className="h-3.5 w-3.5" />
+                        选批出库
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+
+          {lotPickerLine ? (
+            <div
+              data-testid="sales-lot-picker-panel"
+              className="space-y-2.5 rounded-xl border-2 border-indigo-500 bg-indigo-50/60 p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-bold text-indigo-950">
+                  选批出库：{lotPickerLine.materialCode || lotPickerLine.materialId} ·{' '}
+                  {lotPickerLine.materialName}
+                </div>
+                <button
+                  type="button"
+                  aria-label="关闭选批面板"
+                  onClick={() => {
+                    setLotPickerLine(null);
+                    setSelectedLot(null);
+                    scanner.focusInput();
+                  }}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-600 hover:bg-indigo-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={lotKeyword}
+                  onChange={(e) => setLotKeyword(e.target.value)}
+                  placeholder="筛选批号/库位关键字"
+                  className="h-9 flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => void loadLotsForLine(lotPickerLine, lotKeyword)}
+                  className="inline-flex h-9 items-center gap-1 rounded-lg bg-indigo-600 px-3 text-xs font-bold text-white"
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  查询
+                </button>
+              </div>
+
+              {loadingLots ? (
+                <div className="py-3 text-center text-xs text-slate-500">加载可用批次中...</div>
+              ) : availableLots.length === 0 ? (
+                <div className="py-3 text-center text-xs text-slate-500">暂无在库可用批次</div>
+              ) : (
+                <div className="max-h-48 space-y-1.5 overflow-y-auto">
+                  {availableLots.map((lot) => {
+                    const active =
+                      selectedLot?.lotNo === lot.lotNo &&
+                      selectedLot?.locationId === lot.locationId;
+                    return (
+                      <button
+                        key={`${lot.warehouseId}::${lot.locationId}::${lot.lotNo}`}
+                        type="button"
+                        onClick={() => {
+                          setSelectedLot(lot);
+                          const rem =
+                            lotPickerLine.remainingQty ??
+                            Math.max(0, lotPickerLine.qty - lotPickerLine.executedQty);
+                          const q = rem > 0 ? Math.min(rem, lot.available) : lot.available;
+                          setLotPickQty(q > 0 ? String(q) : '');
+                        }}
+                        className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-2.5 py-2 text-left text-xs ${
+                          active
+                            ? 'border-indigo-600 bg-white ring-1 ring-indigo-600'
+                            : 'border-indigo-200 bg-white/80'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-mono font-bold text-slate-900">
+                            {lot.lotNo}
+                          </div>
+                          <div className="text-[11px] text-slate-600">
+                            {lot.warehouseName || lot.warehouseCode || '-'} /{' '}
+                            {lot.locationCode || lot.locationName || '-'}
+                            {lot.expireDate ? ` · 效期 ${lot.expireDate.slice(0, 10)}` : ''}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right font-mono">
+                          <div className="font-bold text-emerald-700">可用 {lot.available}</div>
+                          <div className="text-[10px] text-slate-500">在库 {lot.onHand}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {selectedLot ? (
+                <div className="space-y-2 border-t border-indigo-200 pt-2">
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="sales-lot-pick-qty"
+                      className="shrink-0 text-xs font-bold text-slate-700"
+                    >
+                      发货数量
+                    </label>
+                    <input
+                      id="sales-lot-pick-qty"
+                      aria-label="选批出库数量"
+                      type="number"
+                      min={0.0001}
+                      max={selectedLot.available}
+                      step="any"
+                      value={lotPickQty}
+                      onChange={(e) => setLotPickQty(e.target.value)}
+                      onBlur={scanner.focusInputIfNotEditing}
+                      className="h-10 flex-1 rounded-lg border border-indigo-300 bg-white px-2.5 font-mono text-sm font-bold"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={confirmLotPick}
+                    className="h-10 w-full rounded-lg bg-indigo-600 font-bold text-white active:bg-indigo-700"
+                  >
+                    确认加入批号明细
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
         <PdaWarehouseLocationPicker
@@ -346,7 +803,10 @@ export default function SalesWorkPage() {
               role="checkbox"
               aria-checked={allowFifoOverride}
               data-testid="sales-fifo-override-label"
-              onClick={() => setAllowFifoOverride((prev) => !prev)}
+              onClick={() => {
+                setAllowFifoOverride((prev) => !prev);
+                scanner.focusInput();
+              }}
               className={`flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-left font-semibold transition ${
                 allowFifoOverride
                   ? 'border-indigo-600 bg-indigo-50 text-indigo-900'
@@ -380,6 +840,8 @@ export default function SalesWorkPage() {
 
       <PdaScannedItemsList
         entries={scannedEntries}
+        onFocusScan={scanner.focusInput}
+        onBlurQtyInput={scanner.focusInputIfNotEditing}
         onQtyChange={(key, nextQty) =>
           setScannedEntries((prev) =>
             prev.map((item) => (item.key === key ? { ...item, qty: nextQty } : item)),
@@ -408,6 +870,8 @@ export default function SalesWorkPage() {
         onSubmit={handleSubmit}
         onQueryResult={() => void submitState.queryResult()}
         onConfirmReset={submitState.confirmReset}
+        docNo={submitState.docNo}
+        successText={mode === 'sal_return' ? '销售退货提交成功' : '销售出库提交成功'}
       />
     </PdaShell>
   );
