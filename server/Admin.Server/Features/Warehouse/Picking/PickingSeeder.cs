@@ -146,7 +146,7 @@ public static class PickingSeeder
             path: "/work/picking",
             component: "PickingWorkPage",
             icon: "ShoppingCartOutlined",
-            permissionCode: PickingPermissions.PickSelect,
+            permissionCode: null,
             sort: 3,
             visible: true,
             client: MenuClient.Mobile,

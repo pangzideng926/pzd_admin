@@ -388,7 +388,8 @@ public sealed class InventoryCenterIntegrationTests
                     "/inventory/locks",
                     "/inventory/fifo-violations",
                     "/inventory/checks",
-                    "/inventory/trace"
+                    "/inventory/trace",
+                    "/inventory/reports"
                 ]);
 
                 var defaultTenant = await db.Queryable<SysTenant>()
