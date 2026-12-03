@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Rocket,
+  RotateCcw,
   Search,
   Square,
   XCircle,
@@ -22,6 +23,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   Dialog,
   DialogContent,
@@ -146,6 +148,10 @@ export function WorkOrdersPage() {
   const [detailWoId, setDetailWoId] = useState<string | null>(null);
   const [kitWo, setKitWo] = useState<{ id: string; woNo: string } | null>(null);
   const [kitWarehouseId, setKitWarehouseId] = useState('');
+  const [reopenTarget, setReopenTarget] = useState<{
+    id: string;
+    woNo: string;
+  } | null>(null);
 
   const pageQuery = useQuery({
     queryKey: [
@@ -264,7 +270,7 @@ export function WorkOrdersPage() {
   const transitionMutation = useMutation({
     mutationFn: async (args: {
       id: string;
-      action: 'release' | 'pause' | 'resume' | 'close' | 'cancel';
+      action: 'release' | 'pause' | 'resume' | 'close' | 'reopen' | 'cancel';
     }) => {
       switch (args.action) {
         case 'release':
@@ -275,6 +281,8 @@ export function WorkOrdersPage() {
           return mesWorkOrderApi.resume(args.id);
         case 'close':
           return mesWorkOrderApi.close(args.id);
+        case 'reopen':
+          return mesWorkOrderApi.reopen(args.id);
         case 'cancel':
           return mesWorkOrderApi.cancel(args.id);
       }
@@ -285,6 +293,7 @@ export function WorkOrdersPage() {
         pause: '暂停',
         resume: '恢复',
         close: '关闭',
+        reopen: '重开',
         cancel: '取消',
       };
       toast.success(`工单「${updated.woNo}」已${actionLabels[vars.action]}`);
@@ -380,6 +389,19 @@ export function WorkOrdersPage() {
           >
             <Square className="mr-1 h-3.5 w-3.5" />
             关闭
+          </Button>
+        ) : null}
+
+        {wo.status === 'Closed' && canClose ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => setReopenTarget({ id: wo.id, woNo: wo.woNo })}
+          >
+            <RotateCcw className="mr-1 h-3.5 w-3.5" />
+            重开工单
           </Button>
         ) : null}
 
@@ -540,7 +562,9 @@ export function WorkOrdersPage() {
                     <TableRow>
                       <TableHead>工单号</TableHead>
                       <TableHead>产品物料</TableHead>
-                      <TableHead className="text-right">计划 / 良品</TableHead>
+                      <TableHead className="text-right">
+                        计划 / 报工良品 / 已入库
+                      </TableHead>
                       <TableHead>BOM / 工艺版本</TableHead>
                       <TableHead>工作中心 / 线边仓</TableHead>
                       <TableHead>来源单据</TableHead>
@@ -575,14 +599,25 @@ export function WorkOrdersPage() {
                             </div>
                           </TableCell>
                           <TableCell className="text-right tabular-nums text-xs">
-                            <span className="font-semibold">
-                              {formatQty(row.planQty)}
-                            </span>
-                            {' / '}
-                            <span className="text-emerald-600 dark:text-emerald-400">
-                              {formatQty(row.goodQty)}
-                            </span>
-                            {row.uomName ? ` ${row.uomName}` : ''}
+                            <div>
+                              <span title="计划量" className="font-semibold">
+                                {formatQty(row.planQty)}
+                              </span>
+                              {' / '}
+                              <span
+                                title="报工良品"
+                                className="text-emerald-600 dark:text-emerald-400"
+                              >
+                                {formatQty(row.goodQty)}
+                              </span>
+                              {row.uomName ? ` ${row.uomName}` : ''}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground">
+                              已入库{' '}
+                              <span className="font-semibold text-blue-600 dark:text-blue-400">
+                                {formatQty(row.receiptedQty ?? 0)}
+                              </span>
+                            </div>
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
                             <div>BOM: {row.bomVersion || '-'} ({row.materialCount}项)</div>
@@ -1036,7 +1071,7 @@ export function WorkOrdersPage() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3 rounded-lg border p-3 text-xs sm:grid-cols-4">
+                  <div className="grid grid-cols-2 gap-3 rounded-lg border p-3 text-xs sm:grid-cols-5">
                     <div>
                       <div className="text-muted-foreground">BOM 版本</div>
                       <div className="mt-0.5 font-medium">
@@ -1059,7 +1094,16 @@ export function WorkOrdersPage() {
                       </div>
                     </div>
                     <div>
-                      <div className="text-muted-foreground">完工 / 良品 / 不良 / 报废</div>
+                      <div className="text-muted-foreground">已入库数量</div>
+                      <div className="mt-0.5 font-semibold tabular-nums text-blue-600 dark:text-blue-400">
+                        {formatQty(detail.receiptedQty ?? 0)}
+                        {detail.uomName ? ` ${detail.uomName}` : ''}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-muted-foreground">
+                        完工 / 报工良品 / 不良 / 报废
+                      </div>
                       <div className="mt-0.5 font-medium tabular-nums">
                         {formatQty(detail.completedQty)} / {formatQty(detail.goodQty)} /{' '}
                         {formatQty(detail.ngQty)} / {formatQty(detail.scrapQty)}
@@ -1387,6 +1431,29 @@ export function WorkOrdersPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(reopenTarget)}
+        onOpenChange={(open) => {
+          if (!open) setReopenTarget(null);
+        }}
+        title="确认重开工单"
+        description={
+          reopenTarget
+            ? `确定要重开已关闭工单「${reopenTarget.woNo}」吗？系统将按实际完工与报工/领料进度恢复为对应执行状态。`
+            : ''
+        }
+        confirmText="确认重开"
+        variant="default"
+        loading={transitionMutation.isPending}
+        onConfirm={async () => {
+          if (!reopenTarget) return;
+          await transitionMutation.mutateAsync({
+            id: reopenTarget.id,
+            action: 'reopen',
+          });
+        }}
+      />
     </div>
   );
 }

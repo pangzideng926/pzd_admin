@@ -113,6 +113,13 @@ export const mesWorkOrderApi = {
     );
   },
 
+  reopen(id: string): Promise<WorkOrderDetailDto> {
+    return http.post<WorkOrderDetailDto>(
+      `/mes/work-orders/${encodeURIComponent(id)}/reopen`,
+      {},
+    );
+  },
+
   cancel(id: string): Promise<WorkOrderDetailDto> {
     return http.post<WorkOrderDetailDto>(
       `/mes/work-orders/${encodeURIComponent(id)}/cancel`,

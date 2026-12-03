@@ -8,6 +8,7 @@ using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.MasterData.Services;
+using Admin.Server.Features.Mes.Completion.Entities;
 using Admin.Server.Features.Mes.Entities;
 using Admin.Server.Features.Mes.WorkOrders.Entities;
 using Admin.Server.Features.System.SerialRules;
@@ -585,6 +586,71 @@ public sealed class MesWorkOrderService(
         wo.ClosedBy = userId;
         wo.ClosedAt = now;
         wo.ActualEndAt ??= now;
+        wo.Version += 1;
+        wo.UpdatedBy = userId;
+        wo.UpdatedAt = now;
+
+        await db.Updateable(wo)
+            .UpdateColumns(x => new
+            {
+                x.Status,
+                x.ClosedBy,
+                x.ClosedAt,
+                x.ActualEndAt,
+                x.Version,
+                x.UpdatedBy,
+                x.UpdatedAt
+            })
+            .EnableDiffLogEvent()
+            .ExecuteCommandAsync(ct);
+
+        return await GetWorkOrderByIdAsync(wo.Id, ct);
+    }
+
+    public async Task<WorkOrderDetailDto> ReopenAsync(long id, CancellationToken ct = default)
+    {
+        var tenantId = ResolveTenantId();
+        await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
+
+        var wo = await RequireWorkOrderAsync(tenantId, id, ct);
+        if (wo.Status != MesWorkOrderStatuses.Closed)
+        {
+            throw new BizException(
+                $"当前工单状态为 {wo.Status}，仅已关闭（Closed）状态的工单允许重开",
+                StatusCodes.Status422UnprocessableEntity,
+                StatusCodes.Status422UnprocessableEntity);
+        }
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var userId = currentUser.UserId ?? 0;
+
+        if (wo.PlanQty > 0m && wo.CompletedQty >= wo.PlanQty)
+        {
+            wo.Status = MesWorkOrderStatuses.Completed;
+            wo.ActualEndAt ??= now;
+        }
+        else
+        {
+            var ops = await db.Queryable<MesWorkOrderOperation>()
+                .Where(o => o.TenantId == tenantId && o.WorkOrderId == wo.Id && !o.IsDeleted)
+                .ToListAsync(ct);
+
+            var mats = await db.Queryable<MesWorkOrderMaterial>()
+                .Where(m => m.TenantId == tenantId && m.WorkOrderId == wo.Id && !m.IsDeleted)
+                .ToListAsync(ct);
+
+            var hasProgress = wo.GoodQty > 0m
+                || wo.CompletedQty > 0m
+                || ops.Any(o => o.InQty > 0m || o.GoodQty > 0m || o.NgQty > 0m || o.ScrapQty > 0m
+                                || o.Status is MesWorkOrderOperationStatuses.InProgress or MesWorkOrderOperationStatuses.Paused or MesWorkOrderOperationStatuses.Completed)
+                || mats.Any(m => m.IssuedQty > 0m || m.BackflushQty > 0m);
+
+            wo.Status = hasProgress ? MesWorkOrderStatuses.InProgress : MesWorkOrderStatuses.Released;
+            wo.ActualEndAt = null;
+        }
+
+        wo.ClosedBy = null;
+        wo.ClosedAt = null;
         wo.Version += 1;
         wo.UpdatedBy = userId;
         wo.UpdatedAt = now;
@@ -1601,6 +1667,18 @@ public sealed class MesWorkOrderService(
             .GroupBy(id => id)
             .ToDictionary(g => g.Key, g => g.Count());
 
+        var receiptedQtyMap = db.DbMaintenance.IsAnyTable("mes_completion_receipt", false)
+            ? (await db.Queryable<MesCompletionReceipt>()
+                    .Where(r => r.TenantId == tenantId
+                                && !r.IsDeleted
+                                && woIds.Contains(r.WorkOrderId)
+                                && r.DocStatus == MesCompletionDocStatuses.Audited)
+                    .Select(r => new { r.WorkOrderId, r.Qty })
+                    .ToListAsync(ct))
+                .GroupBy(r => r.WorkOrderId)
+                .ToDictionary(g => g.Key, g => Math.Round(g.Sum(x => x.Qty), 6, MidpointRounding.AwayFromZero))
+            : new Dictionary<long, decimal>();
+
         return rows.Select(wo =>
         {
             materialMap.TryGetValue(wo.MaterialId, out var mat);
@@ -1621,6 +1699,7 @@ public sealed class MesWorkOrderService(
                 UomName = uom?.Name ?? string.Empty,
                 PlanQty = wo.PlanQty,
                 CompletedQty = wo.CompletedQty,
+                ReceiptedQty = receiptedQtyMap.GetValueOrDefault(wo.Id, 0m),
                 GoodQty = wo.GoodQty,
                 NgQty = wo.NgQty,
                 ScrapQty = wo.ScrapQty,
@@ -1793,6 +1872,18 @@ public sealed class MesWorkOrderService(
             };
         }).ToList();
 
+        var receiptedQty = db.DbMaintenance.IsAnyTable("mes_completion_receipt", false)
+            ? Math.Round(
+                await db.Queryable<MesCompletionReceipt>()
+                    .Where(r => r.TenantId == tenantId
+                                && !r.IsDeleted
+                                && r.WorkOrderId == wo.Id
+                                && r.DocStatus == MesCompletionDocStatuses.Audited)
+                    .SumAsync(r => r.Qty),
+                6,
+                MidpointRounding.AwayFromZero)
+            : 0m;
+
         return new WorkOrderDetailDto
         {
             Id = wo.Id,
@@ -1806,6 +1897,7 @@ public sealed class MesWorkOrderService(
             UomName = headerUom?.Name ?? string.Empty,
             PlanQty = wo.PlanQty,
             CompletedQty = wo.CompletedQty,
+            ReceiptedQty = receiptedQty,
             GoodQty = wo.GoodQty,
             NgQty = wo.NgQty,
             ScrapQty = wo.ScrapQty,

@@ -138,6 +138,7 @@ export interface WorkOrderListItemDto {
   uomName: string;
   planQty: number;
   completedQty: number;
+  receiptedQty: number;
   goodQty: number;
   ngQty: number;
   scrapQty: number;

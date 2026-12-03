@@ -155,6 +155,7 @@ public sealed class WorkOrderListItemDto
     public string UomName { get; set; } = string.Empty;
     public decimal PlanQty { get; set; }
     public decimal CompletedQty { get; set; }
+    public decimal ReceiptedQty { get; set; }
     public decimal GoodQty { get; set; }
     public decimal NgQty { get; set; }
     public decimal ScrapQty { get; set; }
@@ -202,6 +203,7 @@ public sealed class WorkOrderDetailDto
     public string UomName { get; set; } = string.Empty;
     public decimal PlanQty { get; set; }
     public decimal CompletedQty { get; set; }
+    public decimal ReceiptedQty { get; set; }
     public decimal GoodQty { get; set; }
     public decimal NgQty { get; set; }
     public decimal ScrapQty { get; set; }
@@ -304,6 +306,7 @@ public interface IMesWorkOrderService
     Task<WorkOrderDetailDto> PauseAsync(long id, CancellationToken ct = default);
     Task<WorkOrderDetailDto> ResumeAsync(long id, CancellationToken ct = default);
     Task<WorkOrderDetailDto> CloseAsync(long id, CancellationToken ct = default);
+    Task<WorkOrderDetailDto> ReopenAsync(long id, CancellationToken ct = default);
     Task<WorkOrderDetailDto> CancelAsync(long id, CancellationToken ct = default);
 
     Task<WorkOrderKitCheckDto> CheckKitAsync(long id, long? warehouseId = null, CancellationToken ct = default);

@@ -27,6 +27,7 @@ const mockWorkOrderApi = vi.hoisted(() => ({
   pause: vi.fn(),
   resume: vi.fn(),
   close: vi.fn(),
+  reopen: vi.fn(),
   cancel: vi.fn(),
   kitCheck: vi.fn(),
   getSalesOrderCandidates: vi.fn(),
@@ -85,6 +86,7 @@ describe('MES Frontend Pages', () => {
     uomName: '台',
     planQty: 10,
     completedQty: 0,
+    receiptedQty: 0,
     goodQty: 0,
     ngQty: 0,
     scrapQty: 0,
@@ -374,6 +376,58 @@ describe('MES Frontend Pages', () => {
     await user.click(screen.getByRole('button', { name: '关闭' }));
     await waitFor(() => {
       expect(mockWorkOrderApi.close).toHaveBeenCalledWith('1001');
+    });
+  });
+
+  it('displays receiptedQty separately from plan/goodQty and supports reopening a closed work order with confirmation', async () => {
+    const closedWo: WorkOrderListItemDto = {
+      ...draftWoItem,
+      status: 'Closed',
+      planQty: 10,
+      goodQty: 8,
+      completedQty: 8,
+      receiptedQty: 5,
+    };
+    const closedDetail: WorkOrderDetailDto = {
+      ...detailWo,
+      status: 'Closed',
+      planQty: 10,
+      goodQty: 8,
+      completedQty: 8,
+      receiptedQty: 5,
+    };
+
+    mockWorkOrderApi.getPage.mockResolvedValue({
+      items: [closedWo],
+      total: 1,
+      page: 1,
+      pageSize: 15,
+    });
+    mockWorkOrderApi.getById.mockResolvedValue(closedDetail);
+    mockWorkOrderApi.reopen.mockResolvedValue({
+      ...closedDetail,
+      status: 'InProgress',
+    });
+
+    const user = userEvent.setup();
+    renderWithProviders(<WorkOrdersPage />);
+
+    expect(await screen.findByText('WO-20261203-0001')).toBeInTheDocument();
+    expect(screen.getByText('计划 / 报工良品 / 已入库')).toBeInTheDocument();
+    expect(screen.getAllByText(/已入库/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('5')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '详情' }));
+    expect(await screen.findByText(/工单详情 · WO-20261203-0001/)).toBeInTheDocument();
+    expect(screen.getByText('已入库数量')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '关闭抽屉' }));
+
+    await user.click(screen.getByRole('button', { name: '重开工单' }));
+    expect(await screen.findByText(/确认重开工单/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认重开' }));
+
+    await waitFor(() => {
+      expect(mockWorkOrderApi.reopen).toHaveBeenCalledWith('1001');
     });
   });
 

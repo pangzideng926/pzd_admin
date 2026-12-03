@@ -91,6 +91,13 @@ public sealed class MesWorkOrdersController(IMesWorkOrderService service) : Cont
     public async Task<ApiResult<WorkOrderDetailDto>> Close(long id, CancellationToken ct)
         => ApiResult.Ok(await service.CloseAsync(id, ct));
 
+    /// <summary>重开已关闭的生产工单；权限复用关闭工单权限（mes:work_order:close），兼容存量角色授权。</summary>
+    [HttpPost("{id:long}/reopen")]
+    [Permission(MesWorkOrderPermissions.Close)]
+    [OpLog("重开生产工单", "生产制造")]
+    public async Task<ApiResult<WorkOrderDetailDto>> Reopen(long id, CancellationToken ct)
+        => ApiResult.Ok(await service.ReopenAsync(id, ct));
+
     [HttpPost("{id:long}/cancel")]
     [Permission(MesWorkOrderPermissions.Update)]
     [OpLog("取消生产工单", "生产制造")]
