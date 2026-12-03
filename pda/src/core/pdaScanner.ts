@@ -63,6 +63,68 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
+function isFormInputOrTextarea(
+  target: EventTarget | null,
+): target is HTMLInputElement | HTMLTextAreaElement {
+  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+}
+
+function isNumberInput(target: HTMLInputElement | HTMLTextAreaElement): boolean {
+  return target instanceof HTMLInputElement && target.type.toLowerCase() === 'number';
+}
+
+function isLegalNumberChar(
+  key: string,
+  currentValue: string,
+  withinBurst: boolean,
+): boolean {
+  if (/^[0-9]$/.test(key)) {
+    return true;
+  }
+  if (key === '.') {
+    return !withinBurst && !currentValue.includes('.');
+  }
+  if (key === '-') {
+    return !withinBurst && currentValue === '';
+  }
+  return false;
+}
+
+function restoreInputValue(
+  el: HTMLInputElement | HTMLTextAreaElement,
+  preBurstValue: string,
+) {
+  const proto =
+    el instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+  const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+  if (nativeSetter) {
+    nativeSetter.call(el, preBurstValue);
+  } else {
+    el.value = preBurstValue;
+  }
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+const MODIFIER_ONLY_KEYS = new Set([
+  'Shift',
+  'Control',
+  'Alt',
+  'Meta',
+  'CapsLock',
+  'NumLock',
+  'ScrollLock',
+]);
+
+interface InputBurstState {
+  target: HTMLInputElement | HTMLTextAreaElement | null;
+  preBurstValue: string;
+  chars: string;
+  lastKeyAt: number;
+  interceptedNonNumeric: boolean;
+}
+
 /**
  * 统一 PDA 扫码 Hook：
  * 1) 作业页挂载与交互后自动聚焦扫码框，保持扫码枪随时录入；
@@ -91,6 +153,13 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
 
   const lastScanRef = useRef<{ value: string; time: number }>({ value: '', time: 0 });
   const hidBufferRef = useRef<{ chars: string; lastKeyAt: number }>({ chars: '', lastKeyAt: 0 });
+  const inputBurstRef = useRef<InputBurstState>({
+    target: null,
+    preBurstValue: '',
+    chars: '',
+    lastKeyAt: 0,
+    interceptedNonNumeric: false,
+  });
 
   const focusInput = useCallback(() => {
     if (!enabled || !autoFocus) {
@@ -98,7 +167,7 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
     }
     const focusNow = () => {
       const el = inputRef.current;
-      if (el && !el.disabled) {
+      if (el && !el.disabled && el.isConnected) {
         try {
           el.focus({ preventScroll: true });
         } catch {
@@ -110,6 +179,26 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
     if (typeof window !== 'undefined') {
       window.setTimeout(focusNow, 0);
     }
+  }, [autoFocus, enabled]);
+
+  const focusInputIfNotEditing = useCallback(() => {
+    if (!enabled || !autoFocus || typeof window === 'undefined') {
+      return;
+    }
+    window.setTimeout(() => {
+      const active = document.activeElement;
+      if (active && active !== inputRef.current && isEditableTarget(active)) {
+        return;
+      }
+      const el = inputRef.current;
+      if (el && !el.disabled && el.isConnected) {
+        try {
+          el.focus({ preventScroll: true });
+        } catch {
+          el.focus();
+        }
+      }
+    }, 0);
   }, [autoFocus, enabled]);
 
   useEffect(() => {
@@ -180,16 +269,109 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
       if (evt.ctrlKey || evt.altKey || evt.metaKey) {
         return;
       }
-      if (isEditableTarget(evt.target)) {
+
+      if (MODIFIER_ONLY_KEYS.has(evt.key)) {
+        return;
+      }
+
+      if (evt.target === inputRef.current) {
         return;
       }
 
       const now = Date.now();
+
+      if (isFormInputOrTextarea(evt.target)) {
+        const target = evt.target;
+        if (target.readOnly || target.disabled) {
+          return;
+        }
+        const state = inputBurstRef.current;
+
+        if (evt.key === 'Enter') {
+          const withinEnterWindow =
+            state.target === target &&
+            state.chars.length > 0 &&
+            now - state.lastKeyAt <= 80;
+          const isHidBurst =
+            withinEnterWindow &&
+            (state.chars.length >= 4 ||
+              (state.interceptedNonNumeric && state.chars.length >= 2));
+          const code = state.chars.trim();
+          const preBurstValue = state.preBurstValue;
+          inputBurstRef.current = {
+            target: null,
+            preBurstValue: '',
+            chars: '',
+            lastKeyAt: 0,
+            interceptedNonNumeric: false,
+          };
+
+          if (isHidBurst && code) {
+            evt.preventDefault();
+            evt.stopPropagation();
+            restoreInputValue(target, preBurstValue);
+            target.blur();
+            void triggerScan(code, 'hid');
+            return;
+          }
+
+          if (isNumberInput(target)) {
+            evt.preventDefault();
+            target.blur();
+            focusInput();
+          }
+          return;
+        }
+
+        if (evt.key.length === 1) {
+          const isFreshStart =
+            state.target !== target ||
+            state.chars.length === 0 ||
+            now - state.lastKeyAt > 80 ||
+            now - state.lastKeyAt > 55;
+          if (isFreshStart) {
+            state.target = target;
+            state.preBurstValue = target.value;
+            state.chars = '';
+            state.interceptedNonNumeric = false;
+          }
+          const withinBurst = !isFreshStart;
+
+          if (isNumberInput(target)) {
+            if (
+              state.interceptedNonNumeric ||
+              !isLegalNumberChar(evt.key, target.value, withinBurst)
+            ) {
+              evt.preventDefault();
+              state.interceptedNonNumeric = true;
+            }
+          }
+
+          state.chars += evt.key;
+          state.lastKeyAt = now;
+          return;
+        }
+
+        inputBurstRef.current = {
+          target: null,
+          preBurstValue: '',
+          chars: '',
+          lastKeyAt: 0,
+          interceptedNonNumeric: false,
+        };
+        return;
+      }
+
+      if (isEditableTarget(evt.target)) {
+        return;
+      }
+
       if (evt.key === 'Enter') {
         const buffered = hidBufferRef.current.chars.trim();
         hidBufferRef.current = { chars: '', lastKeyAt: 0 };
         if (buffered.length >= 2) {
           evt.preventDefault();
+          evt.stopPropagation();
           void triggerScan(buffered, 'hid');
         }
         return;
@@ -205,19 +387,19 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
     };
 
     window.addEventListener('pda-scan', handleCustomEvent);
-    window.addEventListener('keydown', handleWindowKeyDown);
+    window.addEventListener('keydown', handleWindowKeyDown, true);
 
     return () => {
       activeScanListeners.delete(broadcastHandler);
       window.removeEventListener('pda-scan', handleCustomEvent);
-      window.removeEventListener('keydown', handleWindowKeyDown);
+      window.removeEventListener('keydown', handleWindowKeyDown, true);
       if (activeScanListeners.size === 0) {
         delete window.__pdaTriggerScan;
       } else {
         installGlobalBridge();
       }
     };
-  }, [enabled, triggerScan]);
+  }, [enabled, focusInput, triggerScan]);
 
   const handleInputKeyDown = useCallback(
     (evt: KeyboardEvent<HTMLInputElement>) => {
@@ -314,6 +496,7 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
     dismissErrorOverlay,
     clearFeedback,
     focusInput,
+    focusInputIfNotEditing,
     handleInputKeyDown,
     submitManual,
     submitCameraScan,

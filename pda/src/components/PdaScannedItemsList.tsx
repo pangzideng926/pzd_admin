@@ -6,6 +6,8 @@ interface PdaScannedItemsListProps {
   onRemove?: (key: string) => void;
   onQtyChange?: (key: string, nextQty: number) => void;
   onReprintEntry?: (entry: ScannedEntry) => void;
+  onFocusScan?: () => void;
+  onBlurQtyInput?: () => void;
   emptyText?: string;
 }
 
@@ -14,6 +16,8 @@ export function PdaScannedItemsList({
   onRemove,
   onQtyChange,
   onReprintEntry,
+  onFocusScan,
+  onBlurQtyInput,
   emptyText = '尚未扫描条码或容器',
 }: PdaScannedItemsListProps) {
   if (entries.length === 0) {
@@ -88,6 +92,18 @@ export function PdaScannedItemsList({
                         onQtyChange(entry.key, val);
                       }
                     }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                        onFocusScan?.();
+                      }
+                    }}
+                    onBlur={() => {
+                      if (onBlurQtyInput) {
+                        onBlurQtyInput();
+                      }
+                    }}
                     className="h-10 w-20 rounded-md border border-amber-300 bg-amber-50 px-2 text-right font-mono text-xs font-bold tabular-nums text-slate-900"
                   />
                 ) : (
@@ -112,7 +128,10 @@ export function PdaScannedItemsList({
                   <button
                     type="button"
                     aria-label={`移除 ${entry.barcodeCode || entry.materialCode || entry.materialId}`}
-                    onClick={() => onRemove(entry.key)}
+                    onClick={() => {
+                      onRemove(entry.key);
+                      onFocusScan?.();
+                    }}
                     className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
                   >
                     <Trash2 className="h-4 w-4" />

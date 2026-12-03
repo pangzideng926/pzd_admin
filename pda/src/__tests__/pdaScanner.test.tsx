@@ -1,6 +1,9 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { PdaScanBar } from '@/components/PdaScanBar';
+import { PdaScannedItemsList } from '@/components/PdaScannedItemsList';
 import {
   buildSubmitPayloadFromEntries,
   mergeScanResultIntoEntries,
@@ -320,5 +323,102 @@ describe('pdaScanner & scan validation helpers', () => {
       locationId: '2',
     });
     expect(outboundPayload.lines[0].autoGenerateUnitBarcodes).toBeUndefined();
+  });
+
+  it('intercepts HID barcode scan inside number qty input without polluting qty and restores focus (#103/#115)', async () => {
+    const onScan = vi.fn();
+
+    function QtyAndRemarkHarness() {
+      const [entries, setEntries] = useState<ScannedEntry[]>([
+        {
+          key: 'manual::101::::',
+          entryMode: 'manual',
+          controlType: 'item',
+          barcodeCode: '',
+          materialId: '101',
+          materialCode: 'M-001',
+          materialName: '紧固螺栓',
+          qty: 10,
+        },
+      ]);
+      const [remark, setRemark] = useState('');
+      const scanner = usePdaScanner({ onScan, debounceMs: 0 });
+      return (
+        <div>
+          <PdaScanBar
+            value={scanner.inputValue}
+            onChange={scanner.setInputValue}
+            onKeyDown={scanner.handleInputKeyDown}
+            onScanClick={scanner.submitManual}
+            onCameraScan={scanner.submitCameraScan}
+            inputRef={scanner.inputRef}
+            scanning={scanner.scanning}
+            feedback={scanner.feedback}
+            errorOverlay={scanner.errorOverlay}
+            onDismissErrorOverlay={scanner.dismissErrorOverlay}
+          />
+          <PdaScannedItemsList
+            entries={entries}
+            onFocusScan={scanner.focusInput}
+            onBlurQtyInput={scanner.focusInputIfNotEditing}
+            onQtyChange={(key, nextQty) =>
+              setEntries((prev) =>
+                prev.map((item) => (item.key === key ? { ...item, qty: nextQty } : item)),
+              )
+            }
+          />
+          <input
+            type="text"
+            aria-label="作业备注"
+            value={remark}
+            onChange={(e) => setRemark(e.target.value)}
+          />
+        </div>
+      );
+    }
+
+    const user = userEvent.setup({ delay: null });
+    render(<QtyAndRemarkHarness />);
+
+    const scanInput = screen.getByLabelText(/扫码输入/);
+    const qtyInput = screen.getByLabelText('修改数量 M-001') as HTMLInputElement;
+    const remarkInput = screen.getByLabelText('作业备注') as HTMLInputElement;
+
+    // 1. Focus qty input, scan alphanumeric barcode 'BC-101' + Enter -> qty stays 10, scan fires, focus returns
+    qtyInput.focus();
+    expect(document.activeElement).toBe(qtyInput);
+    await user.keyboard('BC-101{Enter}');
+
+    expect(qtyInput.value).toBe('10');
+    expect(onScan).toHaveBeenNthCalledWith(1, 'BC-101', 'hid');
+    expect(document.activeElement).toBe(scanInput);
+
+    // 2. Focus qty input, scan numeric-only high-speed burst '690123' + Enter -> preBurstValue '10' restored
+    qtyInput.focus();
+    await user.keyboard('690123{Enter}');
+
+    expect(qtyInput.value).toBe('10');
+    expect(onScan).toHaveBeenNthCalledWith(2, '690123', 'hid');
+    expect(document.activeElement).toBe(scanInput);
+
+    // 3. Slow manual qty edit + Enter -> updates qty and returns focus to scan bar
+    qtyInput.focus();
+    fireEvent.change(qtyInput, { target: { value: '25' } });
+    fireEvent.keyDown(qtyInput, { key: 'Enter' });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    expect(qtyInput.value).toBe('25');
+    expect(onScan).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(scanInput);
+
+    // 4. Blur from qty input into remark text input -> does NOT steal focus from remark text input
+    qtyInput.focus();
+    await user.click(remarkInput);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(document.activeElement).toBe(remarkInput);
   });
 });
