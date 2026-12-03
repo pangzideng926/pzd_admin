@@ -214,6 +214,7 @@ public sealed class MesCompletionService(
         var id = SnowFlakeSingle.Instance.NextId();
         var autoGenBarcodes = request.AutoGenerateBarcodes
             || string.Equals(controlType, MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase);
+        var alreadyReceiptedQty = await GetAuditedReceiptedQtyAsync(tenantId, wo.Id, excludeReceiptId: null, ct);
 
         var entity = new MesCompletionReceipt
         {
@@ -232,7 +233,7 @@ public sealed class MesCompletionService(
             Qty = qty,
             AutoGenerateBarcodes = autoGenBarcodes,
             GeneratedBarcodesJson = null,
-            IsOverProduce = request.IsOverProduce || (wo.CompletedQty + qty > wo.PlanQty),
+            IsOverProduce = request.IsOverProduce || (alreadyReceiptedQty + qty > wo.PlanQty),
             OverProduceAuthorizedBy = request.OverProduceAuthorizedBy,
             OverProduceReason = MesCompletionHelper.NormalizeOptional(request.OverProduceReason),
             FqcInspectionId = request.FqcInspectionId is > 0 ? request.FqcInspectionId : null,
@@ -315,9 +316,10 @@ public sealed class MesCompletionService(
         receipt.ProduceDate = produceDate;
         receipt.ExpireDate = expireDate;
         receipt.Qty = qty;
+        var alreadyReceiptedQty = await GetAuditedReceiptedQtyAsync(tenantId, wo.Id, excludeReceiptId: receipt.Id, ct);
         receipt.AutoGenerateBarcodes = request.AutoGenerateBarcodes
             || string.Equals(controlType, MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase);
-        receipt.IsOverProduce = request.IsOverProduce || (wo.CompletedQty + qty > wo.PlanQty);
+        receipt.IsOverProduce = request.IsOverProduce || (alreadyReceiptedQty + qty > wo.PlanQty);
         receipt.OverProduceAuthorizedBy = request.OverProduceAuthorizedBy;
         receipt.OverProduceReason = MesCompletionHelper.NormalizeOptional(request.OverProduceReason);
         receipt.FqcInspectionId = request.FqcInspectionId is > 0 ? request.FqcInspectionId : null;
@@ -468,9 +470,10 @@ public sealed class MesCompletionService(
                     StatusCodes.Status422UnprocessableEntity);
             }
 
-            // 2. 超产授权校验
-            var newCompletedQty = Math.Round(wo.CompletedQty + receipt.Qty, 6, MidpointRounding.AwayFromZero);
-            var isOverProduce = receipt.IsOverProduce || newCompletedQty > wo.PlanQty;
+            // 2. 超产授权校验（按已审核完工入库单累计量口径判定，避免与工序报工写入的 wo.CompletedQty 重复累加）
+            var alreadyReceiptedQty = await GetAuditedReceiptedQtyAsync(tenantId, wo.Id, excludeReceiptId: receipt.Id, ct);
+            var newReceiptedQty = Math.Round(alreadyReceiptedQty + receipt.Qty, 6, MidpointRounding.AwayFromZero);
+            var isOverProduce = receipt.IsOverProduce || newReceiptedQty > wo.PlanQty;
             var effectiveOverReason = MesCompletionHelper.NormalizeOptional(request?.OverProduceReason) ?? receipt.OverProduceReason;
             var effectiveAuthBy = request?.OverProduceAuthorizedBy ?? receipt.OverProduceAuthorizedBy;
 
@@ -479,7 +482,7 @@ public sealed class MesCompletionService(
                 if (string.IsNullOrWhiteSpace(effectiveOverReason))
                 {
                     throw new BizException(
-                        $"累计完工量 {newCompletedQty:0.####} 超出工单计划量 {wo.PlanQty:0.####}，必须填写超产原因",
+                        $"累计完工入库量 {newReceiptedQty:0.####} 超出工单计划量 {wo.PlanQty:0.####}，必须填写超产原因",
                         StatusCodes.Status422UnprocessableEntity,
                         StatusCodes.Status422UnprocessableEntity);
                 }
@@ -539,10 +542,10 @@ public sealed class MesCompletionService(
 
             // 4. 倒扣料结算（对尚未完成倒扣的 backflush 子件按需调用 IMesBackflushService）
             var backflushTriggered = await ExecutePendingBackflushAsync(
-                tenantId, wo, receipt, newCompletedQty, ct);
+                tenantId, wo, receipt, newReceiptedQty, ct);
 
             // 5. 消耗 WIP 在制余额（扣减在制保持 WIP 平衡）
-            await ConsumeWipForCompletionAsync(tenantId, wo, receipt, ct);
+            await ConsumeWipForCompletionAsync(tenantId, wo, receipt, alreadyReceiptedQty, ct);
 
             // 6. 调用统一库存过账内核执行成品入库过账
             var barcodeSpecs = generatedBarcodes
@@ -581,7 +584,7 @@ public sealed class MesCompletionService(
             }, ct);
 
             // 7. 回写工单完工数量与状态
-            wo.CompletedQty = newCompletedQty;
+            wo.CompletedQty = Math.Round(Math.Max(wo.GoodQty, newReceiptedQty), 6, MidpointRounding.AwayFromZero);
             if (wo.CompletedQty >= wo.PlanQty)
             {
                 wo.Status = MesWorkOrderStatuses.Completed;
@@ -714,7 +717,8 @@ public sealed class MesCompletionService(
             }
 
             // 4. 回冲工单完工数量与状态
-            wo.CompletedQty = Math.Max(0m, Math.Round(wo.CompletedQty - receipt.Qty, 6, MidpointRounding.AwayFromZero));
+            var remainingReceiptedQty = await GetAuditedReceiptedQtyAsync(tenantId, wo.Id, excludeReceiptId: receipt.Id, ct);
+            wo.CompletedQty = Math.Round(Math.Max(wo.GoodQty, remainingReceiptedQty), 6, MidpointRounding.AwayFromZero);
             if (wo.Status == MesWorkOrderStatuses.Completed && wo.CompletedQty < wo.PlanQty)
             {
                 var hasAnyActivity = wo.CompletedQty > 0m || wo.GoodQty > 0m
@@ -894,6 +898,7 @@ public sealed class MesCompletionService(
         long tenantId,
         MesWorkOrder wo,
         MesCompletionReceipt receipt,
+        decimal alreadyReceiptedQty,
         CancellationToken ct)
     {
         if (!db.DbMaintenance.IsAnyTable("mes_wip_balance", false))
@@ -930,7 +935,7 @@ public sealed class MesCompletionService(
             else
             {
                 var matTotalWip = balances.Where(b => b.MaterialId == matId).Sum(b => b.WipQty);
-                var remainingPlan = Math.Max(receipt.Qty, wo.PlanQty - wo.CompletedQty);
+                var remainingPlan = Math.Max(receipt.Qty, wo.PlanQty - alreadyReceiptedQty);
                 var ratio = Math.Min(1m, receipt.Qty / remainingPlan);
                 remainingNeedByMat[matId] = Math.Round(matTotalWip * ratio, 6, MidpointRounding.AwayFromZero);
             }
@@ -1088,6 +1093,29 @@ public sealed class MesCompletionService(
                .Where(w => w.Id == workOrderId && w.TenantId == tenantId && !w.IsDeleted)
                .FirstAsync(ct)
            ?? throw new BizException("关联生产工单不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+    /// <summary>统计工单已审核生效的完工入库单累计数量（不含已取消/草稿与指定排除单据）。</summary>
+    private async Task<decimal> GetAuditedReceiptedQtyAsync(
+        long tenantId,
+        long workOrderId,
+        long? excludeReceiptId,
+        CancellationToken ct)
+    {
+        var q = db.Queryable<MesCompletionReceipt>()
+            .Where(r => r.TenantId == tenantId
+                        && !r.IsDeleted
+                        && r.WorkOrderId == workOrderId
+                        && r.DocStatus == MesCompletionDocStatuses.Audited);
+
+        if (excludeReceiptId is > 0)
+        {
+            var exId = excludeReceiptId.Value;
+            q = q.Where(r => r.Id != exId);
+        }
+
+        var sum = await q.SumAsync(r => r.Qty);
+        return Math.Round(sum, 6, MidpointRounding.AwayFromZero);
+    }
 
     private static void ValidateWorkOrderAcceptsCompletion(MesWorkOrder wo)
     {
