@@ -377,6 +377,11 @@ public sealed class PutawayStrategyService(
             .OrderBy(r => r.Id)
             .ToListAsync(ct);
 
+        var disqualifiedLocationIds = new HashSet<long>();
+        var enforceNoMixedMaterial = false;
+        var enforceNoMixedLot = false;
+        var rejectedTargetRules = new List<(WmsPutawayRule Rule, MdLocation TargetLoc)>();
+
         foreach (var rule in rules)
         {
             if (rule.MaterialId.HasValue && rule.MaterialId.Value != material.Id)
@@ -392,14 +397,33 @@ public sealed class PutawayStrategyService(
                 continue;
             }
 
-            var ruleCandidates = FilterRuleLocations(rule, usableLocations, zoneCodeMap)
-                .Where(loc => SatisfiesRuleConstraints(
-                    rule,
-                    loc,
-                    balancesByLocation.GetValueOrDefault(loc.Id),
-                    material.Id,
-                    lotNo,
-                    qty))
+            if (!rule.AllowMixedMaterial)
+            {
+                enforceNoMixedMaterial = true;
+            }
+            if (!rule.AllowMixedLot)
+            {
+                enforceNoMixedLot = true;
+            }
+
+            var scopedLocations = FilterRuleLocations(rule, usableLocations, zoneCodeMap);
+            var ruleCandidates = new List<MdLocation>();
+            foreach (var loc in scopedLocations)
+            {
+                var locBalances = balancesByLocation.GetValueOrDefault(loc.Id);
+                if (SatisfiesRuleConstraints(rule, loc, locBalances, material.Id, lotNo, qty)
+                    && !disqualifiedLocationIds.Contains(loc.Id)
+                    && SatisfiesAggregateMixingConstraints(locBalances, material.Id, lotNo, enforceNoMixedMaterial, enforceNoMixedLot))
+                {
+                    ruleCandidates.Add(loc);
+                }
+                else if (!rule.AllowMixedMaterial || !rule.AllowMixedLot || rule.MaxCapacityQty > 0m)
+                {
+                    disqualifiedLocationIds.Add(loc.Id);
+                }
+            }
+
+            ruleCandidates = ruleCandidates
                 .OrderBy(loc => loc.IsDefault ? 1 : 0)
                 .ThenBy(loc => IsEmptyLocation(balancesByLocation.GetValueOrDefault(loc.Id)) ? 0 : 1)
                 .ThenBy(loc => loc.Code, StringComparer.Ordinal)
@@ -407,6 +431,14 @@ public sealed class PutawayStrategyService(
 
             if (ruleCandidates.Count == 0)
             {
+                if (rule.TargetLocationId is > 0)
+                {
+                    var targetLoc = locations.FirstOrDefault(l => l.Id == rule.TargetLocationId.Value);
+                    if (targetLoc is not null)
+                    {
+                        rejectedTargetRules.Add((rule, targetLoc));
+                    }
+                }
                 continue;
             }
 
@@ -424,8 +456,52 @@ public sealed class PutawayStrategyService(
                 zoneCodeMap: zoneCodeMap);
         }
 
-        // 无命中规则：回退物料默认库位 / 物料入库场景默认库位 / 空库位 / 仓内兜底库位
-        var locById = usableLocations.ToDictionary(l => l.Id);
+        // 若规则指定了 TargetLocationId 但因混放/容量被拒绝，优先在同库区/同仓寻找其他满足约束的空闲/同料库位
+        foreach (var (rule, targetLoc) in rejectedTargetRules)
+        {
+            var altCandidates = usableLocations
+                .Where(loc => !disqualifiedLocationIds.Contains(loc.Id)
+                              && SatisfiesRuleConstraints(rule, loc, balancesByLocation.GetValueOrDefault(loc.Id), material.Id, lotNo, qty)
+                              && SatisfiesAggregateMixingConstraints(
+                                  balancesByLocation.GetValueOrDefault(loc.Id),
+                                  material.Id,
+                                  lotNo,
+                                  enforceNoMixedMaterial,
+                                  enforceNoMixedLot))
+                .OrderBy(loc => IsSameZone(targetLoc, loc, zoneCodeMap) ? 0 : 1)
+                .ThenBy(loc => IsEmptyLocation(balancesByLocation.GetValueOrDefault(loc.Id)) ? 0 : 1)
+                .ThenBy(loc => loc.IsDefault ? 1 : 0)
+                .ThenBy(loc => loc.Code, StringComparer.Ordinal)
+                .ToList();
+
+            if (altCandidates.Count > 0)
+            {
+                return BuildRecommendResult(
+                    warehouse,
+                    material,
+                    lotNo,
+                    qty,
+                    matchedRule: rule,
+                    matchType: "rule",
+                    primary: altCandidates[0],
+                    candidates: altCandidates,
+                    balancesByLocation: balancesByLocation,
+                    zoneCodeMap: zoneCodeMap);
+            }
+        }
+
+        // 无命中规则：回退物料默认库位 / 物料入库场景默认库位 / 空库位 / 仓内兜底库位（严格遵守禁混放与排除集）
+        bool IsFallbackEligible(MdLocation loc)
+            => !disqualifiedLocationIds.Contains(loc.Id)
+               && SatisfiesAggregateMixingConstraints(
+                   balancesByLocation.GetValueOrDefault(loc.Id),
+                   material.Id,
+                   lotNo,
+                   enforceNoMixedMaterial,
+                   enforceNoMixedLot);
+
+        var eligibleFallbackLocations = usableLocations.Where(IsFallbackEligible).ToList();
+        var locById = eligibleFallbackLocations.ToDictionary(l => l.Id);
 
         if (material.DefaultLocationId is > 0
             && (!material.DefaultWarehouseId.HasValue || material.DefaultWarehouseId.Value == warehouse.Id)
@@ -439,7 +515,7 @@ public sealed class PutawayStrategyService(
                 matchedRule: null,
                 matchType: "material_default",
                 primary: defaultLoc,
-                candidates: OrderFallbackCandidates(defaultLoc, usableLocations, balancesByLocation),
+                candidates: OrderFallbackCandidates(defaultLoc, eligibleFallbackLocations, balancesByLocation),
                 balancesByLocation: balancesByLocation,
                 zoneCodeMap: zoneCodeMap);
         }
@@ -465,13 +541,13 @@ public sealed class PutawayStrategyService(
                     matchedRule: null,
                     matchType: "material_default",
                     primary: sceneLoc,
-                    candidates: OrderFallbackCandidates(sceneLoc, usableLocations, balancesByLocation),
+                    candidates: OrderFallbackCandidates(sceneLoc, eligibleFallbackLocations, balancesByLocation),
                     balancesByLocation: balancesByLocation,
                     zoneCodeMap: zoneCodeMap);
             }
         }
 
-        var emptyLocations = usableLocations
+        var emptyLocations = eligibleFallbackLocations
             .Where(l => IsEmptyLocation(balancesByLocation.GetValueOrDefault(l.Id)))
             .OrderBy(l => l.IsDefault ? 1 : 0)
             .ThenBy(l => l.Code, StringComparer.Ordinal)
@@ -488,12 +564,17 @@ public sealed class PutawayStrategyService(
                 matchedRule: null,
                 matchType: "empty_location",
                 primary: chosen,
-                candidates: OrderFallbackCandidates(chosen, usableLocations, balancesByLocation),
+                candidates: OrderFallbackCandidates(chosen, eligibleFallbackLocations, balancesByLocation),
                 balancesByLocation: balancesByLocation,
                 zoneCodeMap: zoneCodeMap);
         }
 
-        var fallback = usableLocations
+        if (eligibleFallbackLocations.Count == 0)
+        {
+            throw new BizException("目标库位及同仓均无满足禁混放策略的可用库位", 422, 422);
+        }
+
+        var fallback = eligibleFallbackLocations
             .OrderBy(l => l.IsDefault ? 1 : 0)
             .ThenBy(l => l.Code, StringComparer.Ordinal)
             .First();
@@ -506,7 +587,7 @@ public sealed class PutawayStrategyService(
             matchedRule: null,
             matchType: "warehouse_fallback",
             primary: fallback,
-            candidates: OrderFallbackCandidates(fallback, usableLocations, balancesByLocation),
+            candidates: OrderFallbackCandidates(fallback, eligibleFallbackLocations, balancesByLocation),
             balancesByLocation: balancesByLocation,
             zoneCodeMap: zoneCodeMap);
     }
@@ -806,6 +887,51 @@ public sealed class PutawayStrategyService(
 
         // 当禁止混料且禁止混批时，也不允许在同库位混放不同物料的批号（已在 AllowMixedMaterial 处理）
         return true;
+    }
+
+    private static bool SatisfiesAggregateMixingConstraints(
+        IReadOnlyList<InvBalance>? existingBalances,
+        long targetMaterialId,
+        string targetLotNo,
+        bool enforceNoMixedMaterial,
+        bool enforceNoMixedLot)
+    {
+        var balances = existingBalances ?? [];
+        if (enforceNoMixedMaterial && balances.Any(b => b.MaterialId != targetMaterialId))
+        {
+            return false;
+        }
+
+        if (enforceNoMixedLot
+            && balances.Any(b => b.MaterialId == targetMaterialId
+                                 && !string.Equals(b.LotNo, targetLotNo, StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsSameZone(
+        MdLocation target,
+        MdLocation candidate,
+        IReadOnlyDictionary<long, string> zoneCodeMap)
+    {
+        if (target.ZoneId.HasValue && candidate.ZoneId.HasValue)
+        {
+            return target.ZoneId.Value == candidate.ZoneId.Value;
+        }
+
+        var targetZone = !string.IsNullOrWhiteSpace(target.Zone)
+            ? target.Zone.Trim()
+            : target.ZoneId.HasValue && zoneCodeMap.TryGetValue(target.ZoneId.Value, out var tz) ? tz : null;
+        var candidateZone = !string.IsNullOrWhiteSpace(candidate.Zone)
+            ? candidate.Zone.Trim()
+            : candidate.ZoneId.HasValue && zoneCodeMap.TryGetValue(candidate.ZoneId.Value, out var cz) ? cz : null;
+
+        return !string.IsNullOrWhiteSpace(targetZone)
+            && !string.IsNullOrWhiteSpace(candidateZone)
+            && string.Equals(targetZone, candidateZone, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsEmptyLocation(IReadOnlyList<InvBalance>? balances)

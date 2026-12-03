@@ -585,6 +585,78 @@ public sealed class PutawayAndReplenishmentTests
     }
 
     [Fact]
+    public async Task PutawayStrategy_NoMixedMaterialRule_ShouldNotBeBypassedByMaterialDefault()
+    {
+        using var app = new PutawayReplenishAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedMasterFixtureAsync(app);
+
+        // 1. 将 MatRaw 默认库位设置为 LocA1Id（A-01-01），并在 A-01-01 放入异物料 MatOther（复现 QA #89）
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                await db.Updateable<MdMaterial>()
+                    .SetColumns(m => new MdMaterial { DefaultWarehouseId = fx.Wh1Id, DefaultLocationId = fx.LocA1Id })
+                    .Where(m => m.Id == fx.MatRawId)
+                    .ExecuteCommandAsync();
+            }
+        }
+        await InboundAsync(app, fx, fx.Wh1Id, fx.LocA1Id, fx.MatOtherId, "LOT-OTHER", 10m);
+
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        // 2. 配置针对 MatRaw 的上架规则 QA-PA-RM4（目标 A-01-01，AllowMixedMaterial = false）
+        var ruleRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/wms/putaway/rules", token, new
+        {
+            ruleCode = $"QA-PA-RM4-{Guid.NewGuid():N}"[..16],
+            ruleName = "原料禁混放规则",
+            priority = 1,
+            warehouseId = fx.Wh1Id,
+            materialId = fx.MatRawId,
+            targetLocationId = fx.LocA1Id,
+            allowMixedMaterial = false,
+            allowMixedLot = true,
+            enabled = true
+        }));
+        ruleRes.StatusCode.Should().Be(HttpStatusCode.OK, await ruleRes.Content.ReadAsStringAsync());
+
+        // 3. 请求推荐：A-01-01 已被异物料占用，绝不能通过 material_default 绕回 A-01-01，应推荐同仓同区空闲库位 A-01-02
+        var recRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/wms/putaway/recommend", token, new
+        {
+            warehouseId = fx.Wh1Id,
+            materialId = fx.MatRawId,
+            lotNo = "LOT-R9",
+            qty = 10m,
+            excludeLocationId = fx.StageLocId
+        }));
+        var recRaw = await recRes.Content.ReadAsStringAsync();
+        recRes.StatusCode.Should().Be(HttpStatusCode.OK, recRaw);
+        var recData = JsonSerializer.Deserialize<JsonElement>(recRaw, JsonOptions).GetProperty("data");
+        ReadLong(recData.GetProperty("recommendedLocationId")).Should().Be(fx.LocA2Id);
+        recData.GetProperty("recommendedLocationCode").GetString().Should().Be("A-01-02");
+
+        // 4. 若全仓剩余可用库位全部被异物料占用，应明确返回 422 提示无满足禁混放策略的可用库位
+        await InboundAsync(app, fx, fx.Wh1Id, fx.LocA2Id, fx.MatOtherId, "LOT-OTHER", 5m);
+        await InboundAsync(app, fx, fx.Wh1Id, fx.LocPick1Id, fx.MatOtherId, "LOT-OTHER", 5m);
+        await InboundAsync(app, fx, fx.Wh1Id, fx.LocBulk1Id, fx.MatOtherId, "LOT-OTHER", 5m);
+        await InboundAsync(app, fx, fx.Wh1Id, fx.LocBulk2Id, fx.MatOtherId, "LOT-OTHER", 5m);
+
+        var blockedRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/wms/putaway/recommend", token, new
+        {
+            warehouseId = fx.Wh1Id,
+            materialId = fx.MatRawId,
+            lotNo = "LOT-R9",
+            qty = 10m,
+            excludeLocationId = fx.StageLocId
+        }));
+        blockedRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await blockedRes.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task Replenishment_ScanIdempotent_AndPdaExecute_ShouldPostMoveLedgersAndConserveStock()
     {
         using var app = new PutawayReplenishAppFactory();
