@@ -66,6 +66,7 @@ public static class PurchaseTables
 public static class PurchaseGateCodes
 {
     public const string OrderAuditedReadonly = "gate.pur_order_audited_readonly";
+    public const string OrderSupplierNotSuspended = "gate.pur_order_supplier_not_suspended";
     public const string OverReceiptCheck = "gate.pur_over_receipt_check";
     public const string InspectModePath = "gate.pur_inspect_mode_path";
     public const string ReceiptLimitAndPool = "gate.pur_receipt_limit_and_pool";

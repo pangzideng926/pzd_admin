@@ -18,6 +18,7 @@ public static class PurchaseServiceExtensions
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IDocTypeDefinitionProvider, PurchaseDocTypeProvider>());
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentGate, OrderAuditedReadonlyGate>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentGate, OrderSupplierNotSuspendedGate>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentGate, OverReceiptCheckGate>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentGate, InspectModePathGate>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentGate, ReceiptLimitAndPoolGate>());

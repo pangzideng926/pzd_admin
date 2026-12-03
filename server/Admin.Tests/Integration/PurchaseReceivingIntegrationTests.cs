@@ -1226,6 +1226,64 @@ public sealed class PurchaseReceivingIntegrationTests
         detail.GetProperty("total_amount").GetDecimal().Should().Be(250m);
     }
 
+    [Fact]
+    public async Task PurchaseOrder_Audit_ShouldBeBlockedWhenSupplierSuspended_AndAllowedWhenResumed()
+    {
+        using var app = new PurchaseAppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedTestMasterDataAsync(app);
+        using var client = app.CreateClient();
+        var token = await LoginAsync(client);
+
+        var (orderId, _) = await CreateDocAsync(client, token, PurchaseDocTypes.Order, new
+        {
+            partner_id = fx.SupplierId.ToString(CultureInfo.InvariantCulture),
+            warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+            order_date = DateTime.UtcNow.ToString("O"),
+            lines = new[]
+            {
+                new
+                {
+                    material_id = fx.ExemptMaterialId.ToString(CultureInfo.InvariantCulture),
+                    uom_id = fx.UomId.ToString(CultureInfo.InvariantCulture),
+                    qty = 10m,
+                    warehouse_id = fx.WarehouseId.ToString(CultureInfo.InvariantCulture),
+                    location_id = fx.LocationId.ToString(CultureInfo.InvariantCulture)
+                }
+            }
+        });
+
+        // 确认采购订单
+        (await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Order}/status", token, new { ids = new[] { orderId }, to = 1 })))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 1. 暂停供应商准入
+        var suspendRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/qms/supplier-quality/partners/{fx.SupplierId}/suspension",
+            token,
+            new { suspended = true, reason = "来料质量不达标，暂停供货准入" }));
+        suspendRes.StatusCode.Should().Be(HttpStatusCode.OK, await suspendRes.Content.ReadAsStringAsync());
+
+        // 2. 采购订单审核应被 422 拦截
+        var blockedAuditRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Order}/status", token, new { ids = new[] { orderId }, to = 2 }));
+        var blockedRaw = await blockedAuditRes.Content.ReadAsStringAsync();
+        blockedAuditRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, blockedRaw);
+        JsonSerializer.Deserialize<JsonElement>(blockedRaw, JsonOptions)
+            .GetProperty("message").GetString().Should().Contain("暂停准入");
+
+        // 3. 恢复供应商准入后，采购订单审核 200 通过
+        var resumeRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/qms/supplier-quality/partners/{fx.SupplierId}/suspension",
+            token,
+            new { suspended = false, reason = "供应商整改验证通过" }));
+        resumeRes.StatusCode.Should().Be(HttpStatusCode.OK, await resumeRes.Content.ReadAsStringAsync());
+
+        var passAuditRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/{PurchaseDocTypes.Order}/status", token, new { ids = new[] { orderId }, to = 2 }));
+        passAuditRes.StatusCode.Should().Be(HttpStatusCode.OK, await passAuditRes.Content.ReadAsStringAsync());
+    }
+
     private static async Task<string> CreateUserWithReturnAuditWithoutNoSourceAsync(PurchaseAppFactory app, long tenantId, long orgId, long warehouseId)
     {
         await using var scope = app.Factory.Services.CreateAsyncScope();

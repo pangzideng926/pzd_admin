@@ -68,7 +68,8 @@ public sealed class PurchaseDocTypeProvider : IDocTypeDefinitionProvider
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.LinesNotEmpty),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.MaterialEnabled),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.UomPrecision),
-                new GateBinding(DocGateStage.Audit, DocumentGateCodes.LocationBelongsToWarehouse)
+                new GateBinding(DocGateStage.Audit, DocumentGateCodes.LocationBelongsToWarehouse),
+                new GateBinding(DocGateStage.Audit, PurchaseGateCodes.OrderSupplierNotSuspended)
             ],
             Extensions: [],
             AutoAuditParam: null,

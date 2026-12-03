@@ -5,6 +5,7 @@ using Admin.Framework.Persistence;
 using Admin.Framework.Web;
 using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.Quality.ClosedLoop.Services;
 using Admin.Server.Features.System.Params;
 using Admin.Server.Features.Warehouse.Purchase.Entities;
 using SqlSugar;
@@ -536,6 +537,34 @@ public sealed class OrderAuditedReadonlyGate : IDocumentGate
                     throw new BizException(ReadonlyMessage, 422, 422);
                 }
             }
+        }
+    }
+}
+
+/// <summary>
+/// 门禁 8：供应商被质量管理暂停准入时禁止审核采购订单（<c>gate.pur_order_supplier_not_suspended</c>）。
+/// </summary>
+public sealed class OrderSupplierNotSuspendedGate(
+    ISupplierQualityService? supplierQualityService = null) : IDocumentGate
+{
+    public string Code => PurchaseGateCodes.OrderSupplierNotSuspended;
+
+    public async Task EvaluateAsync(DocumentGateContext context, CancellationToken ct = default)
+    {
+        if (supplierQualityService is null || context.Stage != DocGateStage.Audit)
+        {
+            return;
+        }
+
+        var partnerId = context.Document.PartnerId;
+        if (partnerId is not > 0 || !context.Db.DbMaintenance.IsAnyTable("qm_supplier_quality", false))
+        {
+            return;
+        }
+
+        if (await supplierQualityService.IsSupplierSuspendedAsync(context.TenantId, partnerId.Value, ct))
+        {
+            throw new BizException("该供应商已被质量管理暂停准入，禁止审核采购订单", 422, 422);
         }
     }
 }
