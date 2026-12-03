@@ -12,6 +12,7 @@ import {
   ScanSearch,
   Search,
   Truck,
+  Wrench,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { hasPermission } from '@shared/auth/permissions';
@@ -313,9 +314,28 @@ export default function HomePage() {
               已启用 MES
             </span>
           </div>
-          <div className="rounded-lg border border-indigo-100 bg-white p-3 text-xs text-slate-600">
-            当前租户已开启 MES 生产制造模块，生产工位领料、报工与完工入库作业入口已就绪。
-          </div>
+          {permissions.length === 0 || hasPermission(permissions, 'mes:report:select') ? (
+            <button
+              type="button"
+              data-testid="pda-mes-workstation-btn"
+              onClick={() => navigate('/work/mes')}
+              className="flex w-full items-center gap-3 rounded-xl border border-indigo-200 bg-white p-3 text-left shadow-xs transition active:scale-[0.98]"
+            >
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
+                <Wrench className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold text-slate-900">工位报工</div>
+                <div className="mt-0.5 text-[11px] leading-tight text-slate-500">
+                  扫码定位工单/工序 · 一键开工 · 完工报工 · 异常上报
+                </div>
+              </div>
+            </button>
+          ) : (
+            <div className="rounded-lg border border-indigo-100 bg-white p-3 text-xs text-slate-600">
+              当前租户已开启 MES 生产制造模块，生产工位领料、报工与完工入库作业入口已就绪。
+            </div>
+          )}
         </section>
       ) : null}
     </PdaShell>

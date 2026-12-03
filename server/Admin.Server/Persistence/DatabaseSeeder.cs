@@ -7,9 +7,12 @@ using Admin.Server.Features.LowCode.Ddl;
 using Admin.Server.Features.LowCode.Transitions;
 using Admin.Server.Features.MasterData;
 using Admin.Server.Features.Mes;
+using Admin.Server.Features.Mes.Execution;
+using Admin.Server.Features.Mes.Materials;
 using Admin.Server.Features.Mes.WorkOrders;
 using Admin.Server.Features.Print;
 using Admin.Server.Features.Quality;
+using Admin.Server.Features.Quality.ClosedLoop;
 using Admin.Server.Features.Quality.Engine;
 using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Dicts.Entities;
@@ -23,6 +26,7 @@ using Admin.Server.Features.Warehouse.Opening;
 using Admin.Server.Features.Warehouse.OtherScrap;
 using Admin.Server.Features.Warehouse.Picking;
 using Admin.Server.Features.Warehouse.Purchase;
+using Admin.Server.Features.Warehouse.PutawayReplenish;
 using Admin.Server.Features.Warehouse.Sales;
 using Admin.Server.Features.Warehouse.Stocktake;
 using Admin.Server.Features.Warehouse.Stocktake.CycleCount;
@@ -92,11 +96,15 @@ public static class DatabaseSeeder
             await TransferSeeder.SeedAsync(db, cancellationToken);
             await StocktakeSeeder.SeedAsync(db, cancellationToken);
             await CycleCountSeeder.SeedAsync(db, cancellationToken);
+            await PutawayReplenishSeeder.SeedAsync(db, cancellationToken);
             await OpeningSeeder.SeedAsync(db, cancellationToken);
             await QualitySeeder.SeedAsync(db, cancellationToken);
             await QmsEngineSeeder.SeedAsync(db, cancellationToken);
+            await QmsClosedLoopSeeder.SeedAsync(db, cancellationToken);
             await MesSeeder.SeedAsync(db, cancellationToken);
             await MesWorkOrderSeeder.SeedAsync(db, cancellationToken);
+            await MesMaterialSeeder.SeedAsync(db, cancellationToken);
+            await MesExecutionSeeder.SeedAsync(db, cancellationToken);
             await PageLookupEnhancementMigrator.MigrateAsync(db, cancellationToken);
         }
     }

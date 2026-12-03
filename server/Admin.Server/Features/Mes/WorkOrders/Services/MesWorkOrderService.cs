@@ -1534,6 +1534,12 @@ public sealed class MesWorkOrderService(
 
     private async Task ExecuteInTransactionAsync(Func<Task> action)
     {
+        if (db.Ado.Transaction is not null)
+        {
+            await action();
+            return;
+        }
+
         var result = await db.Ado.UseTranAsync(action);
         if (!result.IsSuccess)
         {

@@ -36,13 +36,39 @@ export const ROUTE_COMPONENTS: Record<string, LazyPageComponent> = {
   'warehouse/picking/pick-lists': lazy(() => import('@/features/warehouse/picking/PickListsPage')),
   'warehouse/picking/waves': lazy(() => import('@/features/warehouse/picking/WavesPage')),
   'warehouse/cycle-count': lazy(() => import('@/features/warehouse/cycle-count')),
+  'warehouse/putaway-replenish/putaway-rules': lazy(() => import('@/features/warehouse/putaway-replenish/PutawayRulesPage')),
+  'warehouse/putaway-replenish/replenishment': lazy(() => import('@/features/warehouse/putaway-replenish/ReplenishmentPage')),
   'mes/work-centers': lazy(() => import('@/features/mes/WorkCentersPage')),
   'mes/shifts': lazy(() => import('@/features/mes/WorkCentersPage')),
   'mes/work-orders': lazy(() => import('@/features/mes/WorkOrdersPage')),
   'mes/bom-explode': lazy(() => import('@/features/mes/BomExplodePage')),
+  'mes/materials': lazy(() =>
+    import('@/features/mes/materials').then((m) => ({ default: m.MesMaterialsPage })),
+  ),
+  'mes/wip': lazy(() =>
+    import('@/features/mes/materials').then((m) => ({ default: m.MesWipPage })),
+  ),
+  'mes/execution/DispatchPage': lazy(() =>
+    import('@/features/mes/execution/DispatchPage').then((m) => ({ default: m.DispatchPage })),
+  ),
+  'mes/execution/ReportsPage': lazy(() =>
+    import('@/features/mes/execution/ReportsPage').then((m) => ({ default: m.ReportsPage })),
+  ),
+  'mes/execution/ProductionBoardPage': lazy(() =>
+    import('@/features/mes/execution/ProductionBoardPage').then((m) => ({
+      default: m.ProductionBoardPage,
+    })),
+  ),
   'quality/nonconforming': lazy(() => import('@/features/quality/nonconforming')),
   'quality/plans/InspectPlansPage': lazy(() => import('@/features/quality/plans/InspectPlansPage')),
   'quality/plans/GateLogsPage': lazy(() => import('@/features/quality/plans/GateLogsPage')),
+  'quality/closed-loop/NcCapaPage': lazy(() => import('@/features/quality/closed-loop/NcCapaPage')),
+  'quality/closed-loop/SupplierQualityPage': lazy(
+    () => import('@/features/quality/closed-loop/SupplierQualityPage'),
+  ),
+  'quality/closed-loop/QualityReportsPage': lazy(
+    () => import('@/features/quality/closed-loop/QualityReportsPage'),
+  ),
 };
 
 export interface KnownStaticRoute {
@@ -83,12 +109,22 @@ export const KNOWN_STATIC_ROUTES: ReadonlyArray<KnownStaticRoute> = [
   { path: '/wms/pick-lists', componentKey: 'warehouse/picking/pick-lists', permissionCode: 'wms:pick:select' },
   { path: '/wms/waves', componentKey: 'warehouse/picking/waves', permissionCode: 'wms:wave:select' },
   { path: '/wms/cycle-count', componentKey: 'warehouse/cycle-count', permissionCode: 'wms:cycle_count:select' },
+  { path: '/wms/putaway-rules', componentKey: 'warehouse/putaway-replenish/putaway-rules', permissionCode: 'wms:putaway:select' },
+  { path: '/wms/replenishment', componentKey: 'warehouse/putaway-replenish/replenishment', permissionCode: 'wms:replenish:select' },
   { path: '/mes/work-centers', componentKey: 'mes/work-centers', permissionCode: 'mes:work_center:select' },
   { path: '/mes/shifts', componentKey: 'mes/shifts', permissionCode: 'mes:shift:select' },
   { path: '/mes/work-orders', componentKey: 'mes/work-orders', permissionCode: 'mes:work_order:select' },
+  { path: '/mes/materials', componentKey: 'mes/materials', permissionCode: 'mes:issue:select' },
+  { path: '/mes/wip', componentKey: 'mes/wip', permissionCode: 'mes:wip:select' },
+  { path: '/mes/dispatch', componentKey: 'mes/execution/DispatchPage', permissionCode: 'mes:dispatch:select' },
+  { path: '/mes/reports', componentKey: 'mes/execution/ReportsPage', permissionCode: 'mes:report:select' },
+  { path: '/mes/board', componentKey: 'mes/execution/ProductionBoardPage', permissionCode: 'mes:board:select' },
   { path: '/quality/nonconforming', componentKey: 'quality/nonconforming', permissionCode: 'qm:review:select' },
   { path: '/qms/inspect-plans', componentKey: 'quality/plans/InspectPlansPage', permissionCode: 'qm:plan:select' },
   { path: '/qms/gate-logs', componentKey: 'quality/plans/GateLogsPage', permissionCode: 'qm:gate:select' },
+  { path: '/qms/nc-capa', componentKey: 'quality/closed-loop/NcCapaPage', permissionCode: 'qm:nc:select' },
+  { path: '/qms/supplier-quality', componentKey: 'quality/closed-loop/SupplierQualityPage', permissionCode: 'qm:supplier_quality:select' },
+  { path: '/qms/reports', componentKey: 'quality/closed-loop/QualityReportsPage', permissionCode: 'qm:report:select' },
 ];
 
 export interface DynamicRouteItem {

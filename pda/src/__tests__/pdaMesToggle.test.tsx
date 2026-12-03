@@ -1,5 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MenuClient, MenuType } from '@shared/api/types';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
@@ -135,5 +135,37 @@ describe('PDA MES tenant toggle gating', () => {
     });
 
     expect(screen.getByText('MES 工位作业入口')).toBeInTheDocument();
+  });
+
+  it('navigates to /work/mes from HomePage MES workstation card when enableMes is true and mes:report:select is granted', async () => {
+    vi.spyOn(pdaApi, 'bootstrap').mockResolvedValue({
+      user: {
+        id: '3',
+        tenantId: '20',
+        account: 'mes_worker',
+        name: 'MES工位员',
+        status: 1,
+        isSuperAdmin: false,
+        isTenantAdmin: false,
+      },
+      permissions: ['mes:report:select', 'mes:report:create'],
+      menus: [],
+      enableMes: true,
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/work/mes" element={<div data-testid="mes-workstation-route">MES工位路由已打开</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const btn = await screen.findByTestId('pda-mes-workstation-btn');
+    expect(btn).toHaveTextContent('工位报工');
+    fireEvent.click(btn);
+
+    expect(await screen.findByTestId('mes-workstation-route')).toBeInTheDocument();
   });
 });

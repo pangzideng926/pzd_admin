@@ -4,8 +4,11 @@ using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.Mes.Entities;
+using Admin.Server.Features.Mes.Execution.Entities;
+using Admin.Server.Features.Mes.Materials.Entities;
 using Admin.Server.Features.Mes.WorkOrders.Entities;
 using Admin.Server.Features.Print.Entities;
+using Admin.Server.Features.Quality.ClosedLoop.Entities;
 using Admin.Server.Features.Quality.Engine.Entities;
 using Admin.Server.Features.Quality.Entities;
 using Admin.Server.Features.System.Actions.Entities;
@@ -28,6 +31,7 @@ using Admin.Server.Features.Warehouse.Opening.Entities;
 using Admin.Server.Features.Warehouse.OtherScrap.Entities;
 using Admin.Server.Features.Warehouse.Picking.Entities;
 using Admin.Server.Features.Warehouse.Purchase.Entities;
+using Admin.Server.Features.Warehouse.PutawayReplenish.Entities;
 using Admin.Server.Features.Warehouse.Sales.Entities;
 using Admin.Server.Features.Warehouse.Stocktake.CycleCount;
 using Admin.Server.Features.Warehouse.Stocktake.Entities;
@@ -120,11 +124,15 @@ public static class DatabaseInitializer
         TransferSchemaMigrator.InitializeTables(db);
         StocktakeSchemaMigrator.InitializeTables(db);
         CycleCountSchemaMigrator.InitializeTables(db);
+        PutawayReplenishSchemaMigrator.InitializeTables(db);
         OpeningSchemaMigrator.InitializeTables(db);
         QualitySchemaMigrator.InitializeTables(db);
         QmsEngineSchemaMigrator.InitializeTables(db);
+        QmsClosedLoopSchemaMigrator.InitializeTables(db);
         MesSchemaMigrator.InitializeTables(db);
         MesWorkOrderSchemaMigrator.InitializeTables(db);
+        MesMaterialSchemaMigrator.InitializeTables(db);
+        MesExecutionSchemaMigrator.InitializeTables(db);
     }
 
     private static void EnsureLegacyColumnsBeforeInitTables(ISqlSugarClient db)

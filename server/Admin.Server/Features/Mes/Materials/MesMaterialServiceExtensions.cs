@@ -1,3 +1,4 @@
+using Admin.Server.Features.Mes.Execution.Services;
 using Admin.Server.Features.Mes.Materials.Services;
 using Admin.Server.Features.System.Params;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,6 +19,7 @@ public static class MesMaterialServiceExtensions
         services.AddScoped<IMesWipService, MesWipService>();
         services.AddScoped<IMesMaterialService, MesMaterialService>();
         services.AddScoped<IMesBackflushService, MesBackflushService>();
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IMesReportHook, MesReportBackflushHook>());
 
         return services;
     }

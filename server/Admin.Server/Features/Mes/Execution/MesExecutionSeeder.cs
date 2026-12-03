@@ -42,7 +42,7 @@ public static class MesExecutionSeeder
                 component: DispatchMenuComponent,
                 icon: "ScheduleOutlined",
                 permissionCode: MesExecutionPermissions.DispatchSelect,
-                sort: 16,
+                sort: 18,
                 buttons:
                 [
                     ("新增派工", MesExecutionPermissions.DispatchCreate, 1),
@@ -62,7 +62,7 @@ public static class MesExecutionSeeder
                 component: ReportsMenuComponent,
                 icon: "CheckSquareOutlined",
                 permissionCode: MesExecutionPermissions.ReportSelect,
-                sort: 17,
+                sort: 19,
                 buttons:
                 [
                     ("开工/完工报工", MesExecutionPermissions.ReportCreate, 1),
@@ -81,7 +81,7 @@ public static class MesExecutionSeeder
                 component: BoardMenuComponent,
                 icon: "DashboardOutlined",
                 permissionCode: MesExecutionPermissions.BoardSelect,
-                sort: 18,
+                sort: 20,
                 buttons: [],
                 now: now,
                 ct: ct);

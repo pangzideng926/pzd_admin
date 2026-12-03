@@ -1123,4 +1123,104 @@ public sealed class MesMaterialAndWipTests
         sum.GetProperty("totalWipQty").GetDecimal().Should().Be(2.5m);
         sum.GetProperty("operationWip").GetArrayLength().Should().Be(1);
     }
+
+    [Fact]
+    public async Task ReportComplete_AndReverse_ShouldAutoTriggerAndReverseBackflushViaHook()
+    {
+        using var app = new MaterialTestAppFactory();
+        await app.InitializeAsync();
+        var client = app.CreateClient();
+        await app.SetTenantMesEnabledAsync(true);
+        var token = await LoginAsync(client);
+
+        var fx = await SeedAndReleaseWorkOrderAsync(app, client, token);
+
+        // RM_BACKFLUSH: UnitQty=3, ScrapRate=0.1 -> GoodQty=4 => Expected=13.2
+        await SeedStockAsync(app, fx.TenantId, fx.RmBackflushId, fx.WhLineSideId, fx.LocLineSideId, 20m, "LOT-HOOK-01", DateTime.UtcNow.AddDays(-2));
+
+        // 1. 通过 S5 完工报工接口报工 4 件 -> 应通过 MesReportBackflushHook 自动触发 S4 倒扣 13.2
+        var completeRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/complete", token, new
+        {
+            workOrderId = fx.WorkOrderId,
+            stepSeq = 10,
+            goodQty = 4m,
+            ngQty = 0m,
+            scrapQty = 0m,
+            workMinutes = 30m
+        }));
+        var completeRaw = await completeRes.Content.ReadAsStringAsync();
+        completeRes.StatusCode.Should().Be(HttpStatusCode.OK, completeRaw);
+        var reportId = ReadLong(JsonSerializer.Deserialize<JsonElement>(completeRaw, JsonOptions).GetProperty("data").GetProperty("id"));
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var bal = await db.Queryable<InvBalance>()
+                    .Where(b => b.TenantId == fx.TenantId && b.MaterialId == fx.RmBackflushId && b.LotNo == "LOT-HOOK-01")
+                    .FirstAsync();
+                bal.OnHand.Should().Be(6.8m);
+
+                var bfLog = await db.Queryable<MesBackflushLog>()
+                    .Where(l => l.TenantId == fx.TenantId && l.WorkOrderId == fx.WorkOrderId && l.ReportId == reportId && !l.IsReversed)
+                    .FirstAsync();
+                bfLog.Should().NotBeNull();
+                bfLog.TriggerType.Should().Be(MesBackflushTriggerTypes.Report);
+                bfLog.ExpectedQty.Should().Be(13.2m);
+                bfLog.DeductedQty.Should().Be(13.2m);
+
+                var woMat = await db.Queryable<MesWorkOrderMaterial>().Where(m => m.Id == fx.WoMatBackflushId).FirstAsync();
+                woMat.BackflushQty.Should().Be(13.2m);
+
+                var wipBal = await db.Queryable<MesWipBalance>()
+                    .Where(w => w.TenantId == fx.TenantId && w.WorkOrderId == fx.WorkOrderId && w.MaterialId == fx.RmBackflushId)
+                    .FirstAsync();
+                wipBal.BackflushQty.Should().Be(13.2m);
+                wipBal.WipQty.Should().Be(13.2m);
+            }
+        }
+
+        // 2. 通过 S5 报工撤销接口冲回 -> 应自动冲回本次报工产生的倒扣记录与库存/WIP
+        var reverseRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/reports/{reportId}/reverse", token, new
+        {
+            reason = "跨模块联调撤销报工"
+        }));
+        var reverseRaw = await reverseRes.Content.ReadAsStringAsync();
+        reverseRes.StatusCode.Should().Be(HttpStatusCode.OK, reverseRaw);
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var bal = await db.Queryable<InvBalance>()
+                    .Where(b => b.TenantId == fx.TenantId && b.MaterialId == fx.RmBackflushId && b.LotNo == "LOT-HOOK-01")
+                    .FirstAsync();
+                bal.OnHand.Should().Be(20m);
+
+                var origLog = await db.Queryable<MesBackflushLog>()
+                    .Where(l => l.TenantId == fx.TenantId && l.ReportId == reportId && l.ReversalOfId == null)
+                    .FirstAsync();
+                origLog.IsReversed.Should().BeTrue();
+
+                var revLog = await db.Queryable<MesBackflushLog>()
+                    .Where(l => l.TenantId == fx.TenantId && l.ReportId == reportId && l.ReversalOfId == origLog.Id)
+                    .FirstAsync();
+                revLog.Should().NotBeNull();
+                revLog.DeductedQty.Should().Be(-13.2m);
+
+                var woMat = await db.Queryable<MesWorkOrderMaterial>().Where(m => m.Id == fx.WoMatBackflushId).FirstAsync();
+                woMat.BackflushQty.Should().Be(0m);
+
+                var wipBal = await db.Queryable<MesWipBalance>()
+                    .Where(w => w.TenantId == fx.TenantId && w.WorkOrderId == fx.WorkOrderId && w.MaterialId == fx.RmBackflushId)
+                    .FirstAsync();
+                wipBal.BackflushQty.Should().Be(0m);
+                wipBal.WipQty.Should().Be(0m);
+            }
+        }
+    }
 }
