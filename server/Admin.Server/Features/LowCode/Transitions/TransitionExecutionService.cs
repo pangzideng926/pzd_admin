@@ -12,6 +12,9 @@ using Admin.Server.Features.LowCode.Rules;
 using Admin.Server.Features.LowCode.Runtime;
 using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.System.Params;
+using Admin.Server.Features.Warehouse.Purchase;
+using Admin.Server.Features.Warehouse.Purchase.Entities;
+using Admin.Server.Features.Warehouse.Purchase.Gates;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using SqlSugar;
@@ -175,6 +178,8 @@ public sealed class TransitionExecutionService(
 
                         var effective = await quantityEngine.ComputeSourceLineRemainingAsync(
                             rule, srcPage, srcId, srcLineId, typedLine, srcFields, ct);
+                        effective = await ApplyPurchaseCrossPathRemainingAsync(
+                            rule, srcPage, srcLineId, effective, tenantId, ct);
                         if (effective.EffectiveRemaining <= 0m)
                             continue;
 
@@ -529,6 +534,8 @@ public sealed class TransitionExecutionService(
 
                 var eff = await quantityEngine.ComputeSourceLineRemainingAsync(
                     rule, sourcePageCode, srcId, sel.SourceLineId, typedLine, srcFields, ct);
+                eff = await ApplyPurchaseCrossPathRemainingAsync(
+                    rule, sourcePageCode, sel.SourceLineId, eff, tenantId, ct);
                 candidateLines.Add((srcId, sel.SourceLineId, rowNo, docNo, typedHdr, typedLine, eff, sel.Qty));
             }
         }
@@ -550,6 +557,8 @@ public sealed class TransitionExecutionService(
 
                 var eff = await quantityEngine.ComputeSourceLineRemainingAsync(
                     rule, sourcePageCode, primarySourceId, lineId, row, srcFields, ct);
+                eff = await ApplyPurchaseCrossPathRemainingAsync(
+                    rule, sourcePageCode, lineId, eff, tenantId, ct);
                 if (eff.EffectiveRemaining <= 0m)
                     continue;
 
@@ -1151,5 +1160,48 @@ public sealed class TransitionExecutionService(
         {
             throw new BizException($"没有操作权限 lc:{pageCode}:{action}", StatusCodes.Status403Forbidden, StatusCodes.Status403Forbidden);
         }
+    }
+
+    private async Task<EffectiveRemainingResult> ApplyPurchaseCrossPathRemainingAsync(
+        TransitionRuleConfig rule,
+        string srcPage,
+        long? srcLineId,
+        EffectiveRemainingResult current,
+        long tenantId,
+        CancellationToken ct)
+    {
+        if (srcLineId is not > 0 || string.IsNullOrWhiteSpace(srcPage))
+        {
+            return current;
+        }
+
+        var sp = srcPage.Trim().ToLowerInvariant();
+        var tp = rule.Target?.Page?.Trim().ToLowerInvariant() ?? string.Empty;
+
+        decimal? customRemaining = sp switch
+        {
+            PurchaseDocTypes.Iqc when tp == PurchaseDocTypes.Receipt
+                => await PurchaseGateHelper.ComputeIqcLinePullRemainingAsync(db, tenantId, srcLineId.Value, ct),
+            PurchaseDocTypes.Order when tp is PurchaseDocTypes.Delivery or PurchaseDocTypes.Receive or PurchaseDocTypes.Receipt
+                => await PurchaseGateHelper.ComputeOrderLinePullRemainingAsync(db, tenantId, srcLineId.Value, ct),
+            PurchaseDocTypes.Delivery when tp is PurchaseDocTypes.Receive or PurchaseDocTypes.Receipt
+                => await PurchaseGateHelper.ComputeDeliveryLinePullRemainingAsync(db, tenantId, srcLineId.Value, ct),
+            PurchaseDocTypes.Receive when tp is PurchaseDocTypes.TempReceipt or PurchaseDocTypes.Receipt
+                => await PurchaseGateHelper.ComputeReceiveLinePullRemainingAsync(db, tenantId, srcLineId.Value, ct),
+            _ => null
+        };
+
+        if (!customRemaining.HasValue)
+        {
+            return current;
+        }
+
+        var remaining = Math.Max(0m, customRemaining.Value);
+        var effectiveRemaining = current.LimitValues.Count > 0
+            ? Math.Max(0m, Math.Min(remaining, current.LimitValues.Min()))
+            : remaining;
+
+        var calc = current.SourceCalculation with { Remaining = remaining };
+        return new EffectiveRemainingResult(calc, current.LimitValues, effectiveRemaining);
     }
 }

@@ -4,6 +4,7 @@ using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
 using Admin.Framework.Web;
 using Admin.Server.Features.Documents.Abstractions;
+using Admin.Server.Features.Documents.Gates;
 using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.Quality.ClosedLoop.Services;
 using Admin.Server.Features.System.Params;
@@ -356,7 +357,7 @@ internal static class PurchaseGateHelper
                           && !l.IsDeleted
                           && !h.IsDeleted
                           && h.DocStatus != DocStatuses.Closed
-                          && h.ReceiptPath != "concession"
+                          && (h.ReceiptPath == null || h.ReceiptPath != "concession")
                           && !l.ChainWrittenBack
                           && l.SourcePage == PurchaseDocTypes.Iqc
                           && l.SourceLineId == iqcLine.Id
@@ -366,6 +367,142 @@ internal static class PurchaseGateHelper
 
         var pending = pendingReceipts.Sum();
         return Math.Max(0m, iqcLine.QualifiedQty - iqcLine.ExecutedQty - pending);
+    }
+
+    /// <summary>
+    /// 拉单候选专用的采购订单行跨路径剩余数量计算（扣除跨路径送货/暂收/入库占用，不含超收上浮，已收满返回 0）。
+    /// </summary>
+    public static async Task<decimal?> ComputeOrderLinePullRemainingAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        long orderLineId,
+        CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable(PurchaseTables.OrderLine, false))
+        {
+            return null;
+        }
+
+        var orderLine = await db.Queryable<WmsPurOrderLine>()
+            .Where(l => l.Id == orderLineId && l.TenantId == tenantId && !l.IsDeleted)
+            .FirstAsync(ct);
+        if (orderLine is null)
+        {
+            return null;
+        }
+
+        var siblingDeliveryOccupied = await SumDirectOccupiedAsync<WmsPurDeliveryLine, WmsPurDeliveryHeader>(
+            db, tenantId, PurchaseDocTypes.Order, orderLine.Id, excludeHeaderId: 0L, ct);
+        var siblingReceiveOccupied = await SumDirectOccupiedAsync<WmsPurReceiveLine, WmsPurReceiveHeader>(
+            db, tenantId, PurchaseDocTypes.Order, orderLine.Id, excludeHeaderId: 0L, ct);
+        var siblingReceiptOccupied = await SumDirectOccupiedAsync<WmsPurReceiptLine, WmsPurReceiptHeader>(
+            db, tenantId, PurchaseDocTypes.Order, orderLine.Id, excludeHeaderId: 0L, ct);
+
+        var occupiedTotal = Math.Max(
+            orderLine.ExecutedQty,
+            siblingDeliveryOccupied + siblingReceiveOccupied + siblingReceiptOccupied);
+        return Math.Max(0m, orderLine.Qty - occupiedTotal);
+    }
+
+    /// <summary>
+    /// 拉单候选专用的采购送货单行跨路径剩余数量计算（扣除跨路径暂收/入库占用，不含超收上浮，已收满返回 0）。
+    /// </summary>
+    public static async Task<decimal?> ComputeDeliveryLinePullRemainingAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        long deliveryLineId,
+        CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable(PurchaseTables.DeliveryLine, false))
+        {
+            return null;
+        }
+
+        var deliveryLine = await db.Queryable<WmsPurDeliveryLine>()
+            .Where(l => l.Id == deliveryLineId && l.TenantId == tenantId && !l.IsDeleted)
+            .FirstAsync(ct);
+        if (deliveryLine is null)
+        {
+            return null;
+        }
+
+        var siblingReceiveOccupied = await SumDirectOccupiedAsync<WmsPurReceiveLine, WmsPurReceiveHeader>(
+            db, tenantId, PurchaseDocTypes.Delivery, deliveryLine.Id, excludeHeaderId: 0L, ct);
+        var siblingReceiptOccupied = await SumDirectOccupiedAsync<WmsPurReceiptLine, WmsPurReceiptHeader>(
+            db, tenantId, PurchaseDocTypes.Delivery, deliveryLine.Id, excludeHeaderId: 0L, ct);
+
+        var occupiedTotal = Math.Max(deliveryLine.ExecutedQty, siblingReceiveOccupied + siblingReceiptOccupied);
+        return Math.Max(0m, deliveryLine.Qty - occupiedTotal);
+    }
+
+    /// <summary>
+    /// 拉单候选专用的采购暂收单行共享池实时剩余数量计算。
+    /// </summary>
+    public static async Task<decimal?> ComputeReceiveLinePullRemainingAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        long receiveLineId,
+        CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable(PurchaseTables.ReceiveLine, false))
+        {
+            return null;
+        }
+
+        var receiveLine = await db.Queryable<WmsPurReceiveLine>()
+            .Where(l => l.Id == receiveLineId && l.TenantId == tenantId && !l.IsDeleted)
+            .FirstAsync(ct);
+        if (receiveLine is null)
+        {
+            return null;
+        }
+
+        return await ComputeReceiveLinePoolRemainingAsync(
+            db, tenantId, receiveLine, string.Empty, currentDocId: 0L, ct);
+    }
+
+    /// <summary>
+    /// 拉单候选与下推专用的来料检验单行剩余可入数量计算：严格以合格数量 <c>QualifiedQty</c> 为上限并叠加暂收共享池剩余约束。
+    /// </summary>
+    public static async Task<decimal?> ComputeIqcLinePullRemainingAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        long iqcLineId,
+        CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable(PurchaseTables.IqcLine, false))
+        {
+            return null;
+        }
+
+        var iqcLine = await db.Queryable<WmsPurIqcLine>()
+            .Where(l => l.Id == iqcLineId && l.TenantId == tenantId && !l.IsDeleted)
+            .FirstAsync(ct);
+        if (iqcLine is null)
+        {
+            return null;
+        }
+
+        var remaining = await ComputeIqcLineRemainingAsync(db, tenantId, iqcLine, excludeReceiptHeaderId: 0L, ct);
+        var receiveLineId = iqcLine.ReceiveLineId
+            ?? (string.Equals(iqcLine.SourcePage, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase)
+                ? iqcLine.SourceLineId
+                : null);
+
+        if (receiveLineId is > 0 && db.DbMaintenance.IsAnyTable(PurchaseTables.ReceiveLine, false))
+        {
+            var receiveLine = await db.Queryable<WmsPurReceiveLine>()
+                .Where(r => r.Id == receiveLineId.Value && r.TenantId == tenantId && !r.IsDeleted)
+                .FirstAsync(ct);
+            if (receiveLine is not null)
+            {
+                var poolRem = await ComputeReceiveLinePoolRemainingAsync(
+                    db, tenantId, receiveLine, PurchaseDocTypes.Receipt, currentDocId: 0L, ct);
+                remaining = Math.Min(remaining, poolRem);
+            }
+        }
+
+        return Math.Max(0m, remaining);
     }
 
     public static async Task<decimal> ComputeIqcConcessionRemainingAsync(
@@ -989,52 +1126,104 @@ public sealed class ReceiptLimitAndPoolGate(
 }
 
 /// <summary>
-/// 门禁 5：已生成来料检验单的暂收行禁止走暂收入库（<c>gate.pur_temp_receipt_no_iqc</c>）。
+/// 门禁 5：已生成来料检验单的暂收行及需检/严检物料禁止走暂收入库（<c>gate.pur_temp_receipt_no_iqc</c>）。
 /// </summary>
 public sealed class TempReceiptNoIqcGate : IDocumentGate
 {
-    private const string BlockedMessage = "已生成来料检验单的暂收行只能走检验入库，不能走暂收入库";
-
     public string Code => PurchaseGateCodes.TempReceiptNoIqc;
 
     public async Task EvaluateAsync(DocumentGateContext context, CancellationToken ct = default)
     {
         var doc = context.Document;
-        var receiveLineIds = doc.Lines
-            .Select(l => PurchaseGateHelper.ReadLong(l.ExtraFields, "receive_line_id")
-                         ?? (string.Equals(l.SourcePage?.Trim(), PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase)
-                             ? l.SourceLineId
-                             : null))
+        var matMap = await DocumentGateHelper.LoadMaterialsByLinesAsync(context.Db, doc, null, ct);
+
+        var lineReceiveIds = new long?[doc.Lines.Count];
+        for (var i = 0; i < doc.Lines.Count; i++)
+        {
+            var l = doc.Lines[i];
+            lineReceiveIds[i] = PurchaseGateHelper.ReadLong(l.ExtraFields, "receive_line_id")
+                                ?? (string.Equals(l.SourcePage?.Trim(), PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase)
+                                    ? l.SourceLineId
+                                    : null);
+        }
+
+        var receiveLineIds = lineReceiveIds
             .Where(id => id is > 0)
             .Select(id => id!.Value)
             .Distinct()
             .ToList();
 
-        if (receiveLineIds.Count == 0)
+        var receiveLineMap = receiveLineIds.Count == 0
+            ? new Dictionary<long, WmsPurReceiveLine>()
+            : (await context.Db.Queryable<WmsPurReceiveLine>()
+                    .Where(r => receiveLineIds.Contains(r.Id) && r.TenantId == context.TenantId && !r.IsDeleted)
+                    .ToListAsync(ct))
+                .ToDictionary(r => r.Id);
+
+        var activeIqcReceiveLineIds = new HashSet<long>();
+        if (receiveLineIds.Count > 0)
         {
-            return;
+            var iqcLinks = await context.Db.Queryable<WmsPurIqcLine, WmsPurIqcHeader>((q, h) => q.HeaderId == h.Id)
+                .Where((q, h) => q.TenantId == context.TenantId
+                              && !q.IsDeleted
+                              && !h.IsDeleted
+                              && ((q.ReceiveLineId != null && receiveLineIds.Contains(q.ReceiveLineId.Value))
+                                  || (q.SourcePage == PurchaseDocTypes.Receive && q.SourceLineId != null && receiveLineIds.Contains(q.SourceLineId.Value))))
+                .Select((q, h) => new { q.ReceiveLineId, q.SourcePage, q.SourceLineId })
+                .ToListAsync(ct);
+
+            foreach (var link in iqcLinks)
+            {
+                if (link.ReceiveLineId is > 0)
+                {
+                    activeIqcReceiveLineIds.Add(link.ReceiveLineId.Value);
+                }
+                if (string.Equals(link.SourcePage, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase) && link.SourceLineId is > 0)
+                {
+                    activeIqcReceiveLineIds.Add(link.SourceLineId.Value);
+                }
+            }
         }
 
-        var receiveLines = await context.Db.Queryable<WmsPurReceiveLine>()
-            .Where(r => receiveLineIds.Contains(r.Id) && r.TenantId == context.TenantId && !r.IsDeleted)
-            .ToListAsync(ct);
-
-        if (receiveLines.Any(r => r.HasIqc || r.IqcId is > 0 || r.IqcLineId is > 0))
+        for (var i = 0; i < doc.Lines.Count; i++)
         {
-            throw new BizException(BlockedMessage, 422, 422);
-        }
+            var line = doc.Lines[i];
+            var rowNo = i + 1;
+            matMap.TryGetValue(line.MaterialId, out var mat);
+            var matLabel = mat is not null ? $"「{mat.Code} {mat.Name}」" : $"（ID: {line.MaterialId}）";
 
-        var hasActiveIqcLine = await context.Db.Queryable<WmsPurIqcLine, WmsPurIqcHeader>((q, h) => q.HeaderId == h.Id)
-            .Where((q, h) => q.TenantId == context.TenantId
-                          && !q.IsDeleted
-                          && !h.IsDeleted
-                          && ((q.ReceiveLineId != null && receiveLineIds.Contains(q.ReceiveLineId.Value))
-                              || (q.SourcePage == PurchaseDocTypes.Receive && q.SourceLineId != null && receiveLineIds.Contains(q.SourceLineId.Value))))
-            .AnyAsync(ct);
+            var recLineId = lineReceiveIds[i];
+            var hasIqc = false;
+            if (recLineId is > 0)
+            {
+                if (receiveLineMap.TryGetValue(recLineId.Value, out var recLine)
+                    && (recLine.HasIqc || recLine.IqcId is > 0 || recLine.IqcLineId is > 0))
+                {
+                    hasIqc = true;
+                }
+                else if (activeIqcReceiveLineIds.Contains(recLineId.Value))
+                {
+                    hasIqc = true;
+                }
+            }
 
-        if (hasActiveIqcLine)
-        {
-            throw new BizException(BlockedMessage, 422, 422);
+            if (hasIqc)
+            {
+                throw new BizException(
+                    $"第 {rowNo} 行物料{matLabel}已生成来料检验单的暂收行只能走检验入库，不能走暂收入库（为需检物料，不允许暂收入库，请先完成来料检验(IQC)）",
+                    422,
+                    422);
+            }
+
+            if (mat is not null
+                && (string.Equals(mat.InspectMode, MaterialInspectModes.Required, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(mat.InspectMode, MaterialInspectModes.Strict, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new BizException(
+                    $"第 {rowNo} 行物料{matLabel}为需检物料，不允许暂收入库，请先完成来料检验(IQC)",
+                    422,
+                    422);
+            }
         }
     }
 }
