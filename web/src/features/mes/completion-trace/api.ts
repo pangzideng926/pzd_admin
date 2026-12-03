@@ -1,5 +1,5 @@
 import { http } from '@/app/http';
-import { lowcodeRuntimeApi } from '@/features/lowcode/runtime/api';
+import { lowcodeRuntimeApi } from '@/features/lowcode/api';
 import type { PagedResult } from '@/shared/api/types';
 import type {
   AuditCompletionReceiptRequest,

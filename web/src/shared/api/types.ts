@@ -83,6 +83,8 @@ export interface UserProfile {
   status: number;
   isSuperAdmin: boolean;
   isTenantAdmin: boolean;
+  tenantName?: string | null;
+  tenantCode?: string | null;
 }
 
 export interface MenuTreeNode {
@@ -107,6 +109,9 @@ export interface MeResponse {
   user: UserProfile;
   menus: MenuTreeNode[];
   permissions: string[];
+  enableMes?: boolean;
+  tenantName?: string | null;
+  tenantCode?: string | null;
 }
 
 export interface TenantDto {

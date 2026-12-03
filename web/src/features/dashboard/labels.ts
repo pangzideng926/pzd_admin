@@ -29,6 +29,18 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   stk_diff: '盘点差异单',
   stk_adjust: '盘点调整单',
   inv_opening: '期初库存单',
+  wms_pick_list: '拣货单',
+  wms_wave: '波次单',
+  wms_replenish_task: '补货任务',
+  wms_cycle_count: '循环盘点单',
+  mes_work_order: '生产工单',
+  mes_prod_issue: '生产领料单',
+  mes_prod_return: '生产退料单',
+  mes_completion_receipt: '完工入库单',
+  mes_andon_call: '安灯呼叫',
+  qm_stage_inspection: '阶段检验单',
+  qm_nc: '质量异常单',
+  qm_capa: '纠正预防措施单',
   qm_nonconforming_review: '不合格品评审',
   sys_task: '协作任务',
   qc_follow: '质检跟进',
@@ -56,6 +68,14 @@ const STATUS_LABELS: Record<string, string> = {
   normal: '正常',
   warning: '预警',
   danger: '紧急',
+  released: '已下达',
+  paused: '已暂停',
+  cancelled: '已取消',
+  disposed: '已处置',
+  under_review: '评审中',
+  acknowledged: '处理中',
+  escalated: '已升级',
+  resolved: '已解决',
 };
 
 const CHANGE_TYPE_LABELS: Record<string, string> = {
@@ -76,6 +96,10 @@ const CHANGE_TYPE_LABELS: Record<string, string> = {
   stocktake_gain: '盘盈入库',
   stocktake_loss: '盘亏出库',
   opening_inbound: '期初入库',
+  mes_issue_outbound: '生产领料出库',
+  mes_return_inbound: '生产退料入库',
+  mes_backflush_outbound: '生产倒扣出库',
+  mes_completion_inbound: '完工入库',
 };
 
 const CONCLUSION_LABELS: Record<string, string> = {
@@ -83,6 +107,8 @@ const CONCLUSION_LABELS: Record<string, string> = {
   qualified: '合格',
   partial_qualified: '部分合格',
   unqualified: '不合格',
+  pass: '合格',
+  fail: '不合格',
 };
 
 function isRawCodeToken(value: string): boolean {

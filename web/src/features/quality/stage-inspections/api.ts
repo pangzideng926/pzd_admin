@@ -1,6 +1,6 @@
 import { http } from '@/app/http';
 import { barcodeMasterDataApi } from '@/features/barcode/api';
-import { lowcodeRuntimeApi } from '@/features/lowcode/runtime/api';
+import { lowcodeRuntimeApi } from '@/features/lowcode/api';
 import type { PagedResult } from '@/shared/api/types';
 import type {
   CreateStageInspectionRequest,
@@ -108,11 +108,14 @@ export const stageInspectionMasterDataApi = {
         page: 1,
         pageSize: 100,
       });
-      return (res.items ?? []).map((row) => ({
-        id: String(row.id ?? ''),
-        docNo: String(row.doc_no ?? row.docNo ?? row.id ?? ''),
-        partnerId: row.partner_id ? String(row.partner_id) : null,
-      }));
+      return (res.items ?? []).map((row) => {
+        const pid = row.partner_id ?? row.partnerId;
+        return {
+          id: String(row.id ?? ''),
+          docNo: String(row.doc_no ?? row.docNo ?? row.id ?? ''),
+          partnerId: pid ? String(pid) : null,
+        };
+      });
     } catch {
       return [];
     }

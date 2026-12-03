@@ -322,6 +322,13 @@ public sealed class AuthService(
                 .FirstAsync(cancellationToken)
                 ?? throw new BizException("用户不存在", StatusCodes.Status401Unauthorized, StatusCodes.Status401Unauthorized);
 
+            var effectiveTenantId = activeTenantId > 0 ? activeTenantId : user.TenantId;
+            var tenant = effectiveTenantId > 0
+                ? await db.Queryable<SysTenant>()
+                    .Where(t => t.Id == effectiveTenantId && !t.IsDeleted)
+                    .FirstAsync(cancellationToken)
+                : null;
+
             var enableMes = await MesFeatureGuard.IsTenantMesEnabledAsync(db, activeTenantId, cancellationToken);
             var permissionsSet = await permissionProvider.GetPermissionsAsync(user.Id, activeTenantId, cancellationToken);
             var permissions = permissionsSet.OrderBy(p => p, StringComparer.Ordinal).ToArray();
@@ -338,9 +345,11 @@ public sealed class AuthService(
                 user.Email,
                 user.Status,
                 user.IsSuperAdmin,
-                user.IsTenantAdmin);
+                user.IsTenantAdmin,
+                tenant?.Name,
+                tenant?.Code);
 
-            return new MeResponseDto(profile, menus, permissions, enableMes);
+            return new MeResponseDto(profile, menus, permissions, enableMes, tenant?.Name, tenant?.Code);
         }
     }
 
@@ -487,6 +496,10 @@ public sealed class AuthService(
 
         var clientScopedMenus = allNavMenus
             .Where(m => (m.Client == targetClient || m.Client == MenuClient.All)
+                        && !(targetClient == MenuClient.Web
+                             && m.Type == MenuType.Menu
+                             && !string.IsNullOrWhiteSpace(m.Path)
+                             && m.Path.Trim().StartsWith("/work/", StringComparison.OrdinalIgnoreCase))
                         && (tenantMenuIds is null || tenantMenuIds.Contains(m.Id)))
             .ToList();
 

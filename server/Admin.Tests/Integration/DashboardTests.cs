@@ -17,8 +17,10 @@ using Admin.Server.Features.System.Tasks;
 using Admin.Server.Features.System.Tasks.Entities;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Features.Warehouse.Picking;
 using Admin.Server.Features.Warehouse.Purchase;
 using Admin.Server.Features.Warehouse.Purchase.Entities;
+using Admin.Server.Features.Warehouse.PutawayReplenish;
 using Admin.Server.Features.Warehouse.Sales;
 using Admin.Server.Features.Warehouse.Sales.Entities;
 using Admin.Server.Features.Warehouse.Stocktake;
@@ -796,5 +798,105 @@ public sealed class DashboardTests
         reports.OtherOutRatioPercent.Should().Be(25m);
         reports.WarehouseBreakdown.Should().Contain(w => w.WarehouseName == "报表主仓" && w.InQty == 100m && w.OutQty == 40m);
         reports.ChangeTypeBreakdown.Should().Contain(c => c.ChangeType == InventoryChangeTypes.OtherInbound && c.RatioPercent == 20m);
+    }
+
+    private static List<JsonElement> FlattenMenuNodes(JsonElement nodes)
+    {
+        var list = new List<JsonElement>();
+        if (nodes.ValueKind != JsonValueKind.Array)
+        {
+            return list;
+        }
+        foreach (var item in nodes.EnumerateArray())
+        {
+            list.Add(item);
+            if (item.TryGetProperty("children", out var children) && children.ValueKind == JsonValueKind.Array)
+            {
+                list.AddRange(FlattenMenuNodes(children));
+            }
+        }
+        return list;
+    }
+
+    [Fact]
+    public async Task AuthMe_ShouldReturnTenantName_FixSeederClient_AndExcludeMobileWorkMenusFromWeb()
+    {
+        using var app = new DashboardAppFactory();
+        await app.InitializeAsync();
+        var client = app.CreateClient();
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                await PickingSeeder.SeedAsync(db);
+                await PutawayReplenishSeeder.SeedAsync(db);
+
+                // 模拟存量旧库中被错误标为 All / Web 的移动端 /work/* 菜单
+                await db.Updateable<SysMenu>()
+                    .SetColumns(m => new SysMenu { Client = MenuClient.All })
+                    .Where(m => m.Path == "/work/picking" && !m.IsDeleted)
+                    .ExecuteCommandAsync();
+                await db.Updateable<SysMenu>()
+                    .SetColumns(m => new SysMenu { Client = MenuClient.Web })
+                    .Where(m => m.Path == "/work/putaway-replenish" && !m.IsDeleted)
+                    .ExecuteCommandAsync();
+
+                // 再次运行 Seeder 必须幂等纠正为 MenuClient.Mobile
+                await PickingSeeder.SeedAsync(db);
+                await PutawayReplenishSeeder.SeedAsync(db);
+
+                var pickPda = await db.Queryable<SysMenu>()
+                    .Where(m => m.Path == "/work/picking" && !m.IsDeleted)
+                    .FirstAsync();
+                var putawayPda = await db.Queryable<SysMenu>()
+                    .Where(m => m.Path == "/work/putaway-replenish" && !m.IsDeleted)
+                    .FirstAsync();
+                pickPda.Client.Should().Be(MenuClient.Mobile);
+                putawayPda.Client.Should().Be(MenuClient.Mobile);
+            }
+        }
+
+        // Web 端调用 /api/v1/auth/me：返回真实租户名称且不含任何 /work/* 移动端菜单
+        var webToken = await LoginAsync(client, "admin", "Admin@123");
+        var webMeRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/auth/me", webToken));
+        var webMeRaw = await webMeRes.Content.ReadAsStringAsync();
+        webMeRes.StatusCode.Should().Be(HttpStatusCode.OK, webMeRaw);
+
+        var webData = JsonSerializer.Deserialize<JsonElement>(webMeRaw, JsonOptions).GetProperty("data");
+        webData.GetProperty("tenantName").GetString().Should().Be("默认租户");
+        webData.GetProperty("tenantCode").GetString().Should().Be("default");
+        webData.GetProperty("user").GetProperty("tenantName").GetString().Should().Be("默认租户");
+        webData.GetProperty("user").GetProperty("tenantCode").GetString().Should().Be("default");
+
+        var webMenus = FlattenMenuNodes(webData.GetProperty("menus"));
+        webMenus.Should().NotContain(m => m.GetProperty("path").GetString() == "/work/picking");
+        webMenus.Should().NotContain(m => m.GetProperty("path").GetString() == "/work/putaway-replenish");
+        webMenus.Should().NotContain(m => (m.GetProperty("path").GetString() ?? string.Empty).StartsWith("/work/", StringComparison.OrdinalIgnoreCase));
+        webMenus.Should().Contain(m => m.GetProperty("path").GetString() == "/wms/pick-lists");
+        webMenus.Should().Contain(m => m.GetProperty("path").GetString() == "/wms/putaway-rules");
+
+        // App 端调用 /api/v1/auth/me 仍正常返回移动端 /work/* 菜单
+        var appLoginRes = await client.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            tenantCode = "default",
+            account = "admin",
+            password = "Admin@123",
+            client = "app"
+        });
+        var appLoginRaw = await appLoginRes.Content.ReadAsStringAsync();
+        appLoginRes.StatusCode.Should().Be(HttpStatusCode.OK, appLoginRaw);
+        var appToken = JsonSerializer.Deserialize<JsonElement>(appLoginRaw, JsonOptions)
+            .GetProperty("data").GetProperty("accessToken").GetString()!;
+
+        var appMeRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/auth/me", appToken));
+        var appMeRaw = await appMeRes.Content.ReadAsStringAsync();
+        appMeRes.StatusCode.Should().Be(HttpStatusCode.OK, appMeRaw);
+        var appMenus = FlattenMenuNodes(JsonSerializer.Deserialize<JsonElement>(appMeRaw, JsonOptions)
+            .GetProperty("data").GetProperty("menus"));
+        appMenus.Should().Contain(m => m.GetProperty("path").GetString() == "/work/picking");
+        appMenus.Should().Contain(m => m.GetProperty("path").GetString() == "/work/putaway-replenish");
     }
 }

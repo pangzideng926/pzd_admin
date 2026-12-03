@@ -722,6 +722,15 @@ describe('PDA pages integration flows', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '发货单出库' }));
 
+    const fifoLabel = screen.getByTestId('sales-fifo-override-label');
+    expect(fifoLabel).toHaveClass('min-h-11');
+    const fifoCheckbox = screen.getByRole('checkbox', { name: '允许先进先出越序出库' });
+    expect(fifoCheckbox).toHaveClass('h-5', 'w-5');
+    fireEvent.click(fifoCheckbox);
+    const reasonInput = screen.getByPlaceholderText('请输入越序原因（FIFO 警告/授权必填）');
+    expect(reasonInput).toHaveClass('h-10');
+    fireEvent.click(fifoCheckbox);
+
     await waitFor(() => {
       expect(screen.getByText('SD-20261202-0001')).toBeInTheDocument();
     });

@@ -8,6 +8,7 @@ import {
   WifiOff,
   Wrench,
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
@@ -209,8 +210,10 @@ function isBrowserOffline(): boolean {
 }
 
 export default function MesWorkstationPage() {
+  const navigate = useNavigate();
   const storeOnline = useOnlineStatus();
   const isOnline = storeOnline && !isBrowserOffline();
+  const enableMes = usePdaAuthStore((s) => s.enableMes);
   const canCreateReport = usePdaAuthStore((s) => s.can('mes:report:create'));
 
   const [scanResult, setScanResult] = useState<PdaMesScanWorkOrderDto | null>(null);
@@ -236,6 +239,7 @@ export default function MesWorkstationPage() {
   });
 
   useEffect(() => {
+    if (!enableMes) return;
     let cancelled = false;
     pdaMesApi
       .getDefects()
@@ -252,7 +256,7 @@ export default function MesWorkstationPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [enableMes]);
 
   const selectedOp = useMemo<PdaMesOperationTaskDto | null>(() => {
     if (!scanResult || scanResult.operations.length === 0) return null;
@@ -502,6 +506,34 @@ export default function MesWorkstationPage() {
 
   const disabledSubmit = !isOnline || submitState.isLocked || !canCreateReport;
 
+  if (!enableMes) {
+    return (
+      <PdaShell title="MES 工位作业">
+        <div
+          role="alert"
+          data-testid="mes-disabled-notice"
+          className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-5 text-center shadow-xs"
+        >
+          <Wrench className="mx-auto h-8 w-8 text-amber-600" />
+          <div className="text-sm font-bold text-amber-900">
+            当前租户未开启 MES 生产制造功能
+          </div>
+          <p className="text-xs text-amber-800">
+            如需使用工位扫码、开工与完工报工，请联系管理员在租户配置中开启 MES 模块。
+          </p>
+          <button
+            type="button"
+            data-testid="mes-disabled-back-home"
+            onClick={() => navigate('/')}
+            className="inline-flex min-h-10 items-center justify-center rounded-lg bg-slate-900 px-4 text-xs font-bold text-white active:bg-slate-800"
+          >
+            返回首页
+          </button>
+        </div>
+      </PdaShell>
+    );
+  }
+
   return (
     <PdaShell title="MES 工位作业">
       {!isOnline ? (
@@ -563,7 +595,7 @@ export default function MesWorkstationPage() {
                 aria-label="刷新工单状态"
                 onClick={() => void refreshCurrentWorkOrder()}
                 disabled={!isOnline}
-                className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 active:bg-slate-100 disabled:opacity-50"
+                className="inline-flex h-10 items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-700 active:bg-slate-100 disabled:opacity-50"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 刷新
@@ -748,7 +780,7 @@ export default function MesWorkstationPage() {
                         key={d.id}
                         type="button"
                         onClick={() => setDefectReason(`${d.code} ${d.name}`)}
-                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                        className={`min-h-10 rounded-full border px-3 py-1.5 text-xs font-semibold ${
                           defectReason.includes(d.code)
                             ? 'border-amber-600 bg-amber-100 text-amber-900'
                             : 'border-slate-300 bg-slate-100 text-slate-700'
@@ -813,7 +845,7 @@ export default function MesWorkstationPage() {
           type="button"
           data-testid="mes-toggle-exception-btn"
           onClick={() => setExceptionOpen((prev) => !prev)}
-          className="flex w-full items-center justify-between text-xs font-bold text-amber-800"
+          className="flex min-h-10 w-full items-center justify-between rounded-lg px-2 py-2 text-xs font-bold text-amber-800 active:bg-amber-50"
         >
           <span className="inline-flex items-center gap-1.5">
             <AlertTriangle className="h-4 w-4 text-amber-600" />

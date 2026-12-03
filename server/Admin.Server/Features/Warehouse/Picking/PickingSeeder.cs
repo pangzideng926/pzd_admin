@@ -178,6 +178,14 @@ public static class PickingSeeder
 
         if (existing is not null)
         {
+            if (existing.Client != client)
+            {
+                existing.Client = client;
+                existing.UpdatedAt = now;
+                await db.Updateable(existing)
+                    .UpdateColumns(m => new { m.Client, m.UpdatedAt })
+                    .ExecuteCommandAsync(ct);
+            }
             return existing;
         }
 

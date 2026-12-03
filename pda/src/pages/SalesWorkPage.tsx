@@ -294,7 +294,7 @@ export default function SalesWorkPage() {
                 key={doc.id}
                 type="button"
                 onClick={() => void handleSelectTodo(doc)}
-                className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
+                className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2.5 text-left text-xs ${
                   selectedDoc?.id === doc.id
                     ? 'border-indigo-600 bg-indigo-50'
                     : 'border-slate-200 bg-slate-50'
@@ -339,13 +339,16 @@ export default function SalesWorkPage() {
         />
 
         {mode !== 'sal_return' ? (
-          <div className="space-y-1.5 pt-1 text-xs">
-            <label className="flex items-center gap-2 font-semibold text-slate-700">
+          <div className="space-y-2 pt-1 text-xs">
+            <label
+              data-testid="sales-fifo-override-label"
+              className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-semibold text-slate-700"
+            >
               <input
                 type="checkbox"
                 checked={allowFifoOverride}
                 onChange={(e) => setAllowFifoOverride(e.target.checked)}
-                className="h-4 w-4"
+                className="h-5 w-5 shrink-0 accent-indigo-600"
               />
               允许先进先出越序出库
             </label>
@@ -355,7 +358,7 @@ export default function SalesWorkPage() {
                 value={overrideReason}
                 onChange={(e) => setOverrideReason(e.target.value)}
                 placeholder="请输入越序原因（FIFO 警告/授权必填）"
-                className="h-9 w-full rounded-lg border border-slate-300 px-2.5 text-xs"
+                className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm"
               />
             ) : null}
           </div>

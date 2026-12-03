@@ -85,10 +85,14 @@ public sealed record UserProfileDto(
     string? Email,
     int Status,
     bool IsSuperAdmin,
-    bool IsTenantAdmin);
+    bool IsTenantAdmin,
+    string? TenantName = null,
+    string? TenantCode = null);
 
 public sealed record MeResponseDto(
     UserProfileDto User,
     IReadOnlyList<MenuTreeNodeDto> Menus,
     IReadOnlyList<string> Permissions,
-    bool EnableMes = false);
+    bool EnableMes = false,
+    string? TenantName = null,
+    string? TenantCode = null);

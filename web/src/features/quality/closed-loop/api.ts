@@ -1,6 +1,6 @@
 import { http } from '@/app/http';
 import { barcodeMasterDataApi } from '@/features/barcode/api';
-import { lowcodeRuntimeApi } from '@/features/lowcode/runtime/api';
+import { lowcodeRuntimeApi } from '@/features/lowcode/api';
 import type { PagedResult, UserDto } from '@/shared/api/types';
 import type {
   AdvanceCapaStageRequest,

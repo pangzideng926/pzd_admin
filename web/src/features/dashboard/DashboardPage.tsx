@@ -370,8 +370,14 @@ export default function DashboardPage() {
               <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-medium text-indigo-50">
                 {displayRoleSummary}
               </span>
-              <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-xs text-indigo-100">
-                租户 #{activeTenantId || user?.tenantId || '-'}
+              <span
+                data-testid="dashboard-tenant-badge"
+                className="rounded-full bg-white/10 px-2.5 py-0.5 text-xs text-indigo-100"
+              >
+                {user?.tenantName ||
+                  (user?.tenantCode
+                    ? `租户 ${user.tenantCode}`
+                    : `租户 #${activeTenantId || user?.tenantId || '-'}`)}
               </span>
             </div>
             <h1 className="text-2xl font-bold tracking-tight">

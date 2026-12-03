@@ -204,14 +204,16 @@ describe('DashboardPage', () => {
     useAuthStore.setState({
       user: {
         id: '1',
-        tenantId: '1',
+        tenantId: '2127998525924052992',
+        tenantName: '默认租户',
+        tenantCode: 'default',
         account: 'wh_mgr',
         name: '李主管',
         status: 1,
         isSuperAdmin: false,
         isTenantAdmin: false,
       },
-      activeTenantId: '1',
+      activeTenantId: '2127998525924052992',
       permissions: [
         'inv:balance:select',
         'inv:ledger:select',
@@ -231,6 +233,8 @@ describe('DashboardPage', () => {
     renderDashboard();
 
     expect(await screen.findByText('欢迎回来，李主管')).toBeInTheDocument();
+    expect(screen.getByTestId('dashboard-tenant-badge')).toHaveTextContent('默认租户');
+    expect(screen.queryByText(/2127998525924052992/)).not.toBeInTheDocument();
     expect((await screen.findAllByText('仓库主管')).length).toBeGreaterThan(0);
 
     // 今日待办卡片与预览项
