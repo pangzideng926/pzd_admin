@@ -35,7 +35,14 @@ public static class DatabaseInitializer
 {
     public static void Initialize(ISqlSugarClient db)
     {
+        ArgumentNullException.ThrowIfNull(db);
+
         db.DbMaintenance.CreateDatabase();
+
+        // 必须在 CodeFirst.InitTables 之前补齐存量表的新增非空列（带 DEFAULT），
+        // 避免 SqlSugar CodeFirst 在旧 SQLite 表上添加无 DEFAULT 的列导致失败或遗留 NULL 值。
+        EnsureLegacyColumnsBeforeInitTables(db);
+
         db.CodeFirst.InitTables(
             typeof(SysTenant),
             typeof(SysTenantMenu),
@@ -95,38 +102,8 @@ public static class DatabaseInitializer
             typeof(PrintTemplate),
             typeof(PrintRequest));
 
-        if (db.CurrentConnectionConfig.DbType == DbType.Sqlite)
-        {
-            var tenantCols = db.DbMaintenance.GetColumnInfosByTableName("sys_tenant", false);
-            if (!tenantCols.Any(c => string.Equals(c.DbColumnName, "enable_mes", StringComparison.OrdinalIgnoreCase)))
-            {
-                db.Ado.ExecuteCommand("ALTER TABLE \"sys_tenant\" ADD COLUMN \"enable_mes\" INTEGER NOT NULL DEFAULT 0");
-            }
-            db.Ado.ExecuteCommand(
-                "CREATE UNIQUE INDEX IF NOT EXISTS \"uq_print_request_tenant_request_id\" ON \"print_request\" (\"tenant_id\", \"request_id\") WHERE \"is_deleted\" = 0");
-            db.Ado.ExecuteCommand(
-                "CREATE UNIQUE INDEX IF NOT EXISTS \"uq_sys_user_warehouse_tenant_user_wh\" ON \"sys_user_warehouse\" (\"tenant_id\", \"user_id\", \"warehouse_id\") WHERE \"is_deleted\" = 0");
-        }
-        else
-        {
-            if (!db.DbMaintenance.IsAnyIndex("uq_print_request_tenant_request_id"))
-            {
-                db.DbMaintenance.CreateIndex(
-                    "print_request",
-                    ["tenant_id", "request_id"],
-                    "uq_print_request_tenant_request_id",
-                    isUnique: true);
-            }
-
-            if (!db.DbMaintenance.IsAnyIndex("uq_sys_user_warehouse_tenant_user_wh"))
-            {
-                db.DbMaintenance.CreateIndex(
-                    "sys_user_warehouse",
-                    ["tenant_id", "user_id", "warehouse_id"],
-                    "uq_sys_user_warehouse_tenant_user_wh",
-                    isUnique: true);
-            }
-        }
+        BackfillLegacyNullDefaults(db);
+        EnsureUniqueIndexes(db);
 
         MasterDataSchemaMigrator.InitializeTables(db);
         BarcodeSchemaMigrator.InitializeTables(db);
@@ -138,5 +115,161 @@ public static class DatabaseInitializer
         StocktakeSchemaMigrator.InitializeTables(db);
         OpeningSchemaMigrator.InitializeTables(db);
         QualitySchemaMigrator.InitializeTables(db);
+    }
+
+    private static void EnsureLegacyColumnsBeforeInitTables(ISqlSugarClient db)
+    {
+        EnsureColumnIfTableExists(
+            db,
+            tableName: "sys_tenant",
+            columnName: "enable_mes",
+            sqliteAddColumnSql: "ALTER TABLE \"sys_tenant\" ADD COLUMN \"enable_mes\" INTEGER NOT NULL DEFAULT 0",
+            nonSqliteColumn: new DbColumnInfo
+            {
+                DbColumnName = "enable_mes",
+                PropertyName = nameof(SysTenant.EnableMes),
+                DataType = "bit",
+                DefaultValue = "0",
+                IsNullable = false,
+                PropertyType = typeof(bool)
+            });
+
+        EnsureColumnIfTableExists(
+            db,
+            tableName: "lc_doc_link",
+            columnName: "is_superseded",
+            sqliteAddColumnSql: "ALTER TABLE \"lc_doc_link\" ADD COLUMN \"is_superseded\" INTEGER NOT NULL DEFAULT 0",
+            nonSqliteColumn: new DbColumnInfo
+            {
+                DbColumnName = "is_superseded",
+                PropertyName = nameof(LcDocLink.IsSuperseded),
+                DataType = "bit",
+                DefaultValue = "0",
+                IsNullable = false,
+                PropertyType = typeof(bool)
+            });
+
+        EnsureColumnIfTableExists(
+            db,
+            tableName: "lc_doc_link",
+            columnName: "superseded_by_id",
+            sqliteAddColumnSql: "ALTER TABLE \"lc_doc_link\" ADD COLUMN \"superseded_by_id\" INTEGER NULL",
+            nonSqliteColumn: new DbColumnInfo
+            {
+                DbColumnName = "superseded_by_id",
+                PropertyName = nameof(LcDocLink.SupersededById),
+                DataType = "bigint",
+                IsNullable = true,
+                PropertyType = typeof(long?)
+            });
+
+        EnsureColumnIfTableExists(
+            db,
+            tableName: "print_template",
+            columnName: "template_type",
+            sqliteAddColumnSql: $"ALTER TABLE \"print_template\" ADD COLUMN \"template_type\" VARCHAR(32) NOT NULL DEFAULT '{PrintTemplateTypes.Document}'",
+            nonSqliteColumn: new DbColumnInfo
+            {
+                DbColumnName = "template_type",
+                PropertyName = nameof(PrintTemplate.TemplateType),
+                DataType = "varchar",
+                Length = 32,
+                DefaultValue = $"'{PrintTemplateTypes.Document}'",
+                IsNullable = false,
+                PropertyType = typeof(string)
+            });
+
+        EnsureColumnIfTableExists(
+            db,
+            tableName: "print_template",
+            columnName: "required_fields_json",
+            sqliteAddColumnSql: "ALTER TABLE \"print_template\" ADD COLUMN \"required_fields_json\" TEXT NULL",
+            nonSqliteColumn: new DbColumnInfo
+            {
+                DbColumnName = "required_fields_json",
+                PropertyName = nameof(PrintTemplate.RequiredFieldsJson),
+                DataType = "text",
+                IsNullable = true,
+                PropertyType = typeof(string)
+            });
+    }
+
+    private static void EnsureColumnIfTableExists(
+        ISqlSugarClient db,
+        string tableName,
+        string columnName,
+        string sqliteAddColumnSql,
+        DbColumnInfo nonSqliteColumn)
+    {
+        if (!db.DbMaintenance.IsAnyTable(tableName, false))
+        {
+            return;
+        }
+
+        var cols = db.DbMaintenance.GetColumnInfosByTableName(tableName, false);
+        if (cols.Any(c => string.Equals(c.DbColumnName, columnName, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        if (db.CurrentConnectionConfig.DbType == DbType.Sqlite)
+        {
+            db.Ado.ExecuteCommand(sqliteAddColumnSql);
+            return;
+        }
+
+        db.DbMaintenance.AddColumn(tableName, nonSqliteColumn);
+    }
+
+    private static void BackfillLegacyNullDefaults(ISqlSugarClient db)
+    {
+        if (db.DbMaintenance.IsAnyTable("sys_tenant", false)
+            && db.DbMaintenance.IsAnyColumn("sys_tenant", "enable_mes", false))
+        {
+            db.Ado.ExecuteCommand("UPDATE \"sys_tenant\" SET \"enable_mes\" = 0 WHERE \"enable_mes\" IS NULL");
+        }
+
+        if (db.DbMaintenance.IsAnyTable("lc_doc_link", false)
+            && db.DbMaintenance.IsAnyColumn("lc_doc_link", "is_superseded", false))
+        {
+            db.Ado.ExecuteCommand("UPDATE \"lc_doc_link\" SET \"is_superseded\" = 0 WHERE \"is_superseded\" IS NULL");
+        }
+
+        if (db.DbMaintenance.IsAnyTable("print_template", false)
+            && db.DbMaintenance.IsAnyColumn("print_template", "template_type", false))
+        {
+            db.Ado.ExecuteCommand(
+                $"UPDATE \"print_template\" SET \"template_type\" = '{PrintTemplateTypes.Document}' WHERE \"template_type\" IS NULL");
+        }
+    }
+
+    private static void EnsureUniqueIndexes(ISqlSugarClient db)
+    {
+        if (db.CurrentConnectionConfig.DbType == DbType.Sqlite)
+        {
+            db.Ado.ExecuteCommand(
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"uq_print_request_tenant_request_id\" ON \"print_request\" (\"tenant_id\", \"request_id\") WHERE \"is_deleted\" = 0");
+            db.Ado.ExecuteCommand(
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"uq_sys_user_warehouse_tenant_user_wh\" ON \"sys_user_warehouse\" (\"tenant_id\", \"user_id\", \"warehouse_id\") WHERE \"is_deleted\" = 0");
+            return;
+        }
+
+        if (!db.DbMaintenance.IsAnyIndex("uq_print_request_tenant_request_id"))
+        {
+            db.DbMaintenance.CreateIndex(
+                "print_request",
+                ["tenant_id", "request_id"],
+                "uq_print_request_tenant_request_id",
+                isUnique: true);
+        }
+
+        if (!db.DbMaintenance.IsAnyIndex("uq_sys_user_warehouse_tenant_user_wh"))
+        {
+            db.DbMaintenance.CreateIndex(
+                "sys_user_warehouse",
+                ["tenant_id", "user_id", "warehouse_id"],
+                "uq_sys_user_warehouse_tenant_user_wh",
+                isUnique: true);
+        }
     }
 }
