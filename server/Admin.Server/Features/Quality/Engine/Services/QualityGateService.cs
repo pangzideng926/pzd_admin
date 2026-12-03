@@ -4,6 +4,7 @@ using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.Quality.Engine.Entities;
+using Admin.Server.Features.Quality.StageInspections.Entities;
 using Admin.Server.Features.System.Params;
 using Admin.Server.Features.System.Users.Entities;
 using Admin.Server.Features.Warehouse.Purchase.Entities;
@@ -222,6 +223,27 @@ public sealed class QualityGateService(
                     planId: planId,
                     inspectionId: iqcId ?? request.InspectionId,
                     message: iqcMessage,
+                    now: now,
+                    ct: ct);
+            }
+        }
+        else
+        {
+            var (stageChecked, stagePassed, stageInspectId, stageMessage) = await EvaluateStageInspectionAsync(
+                tenantId, stage, request, ct);
+
+            if (stageChecked)
+            {
+                return await RecordAndReturnAsync(
+                    tenantId,
+                    stage,
+                    request,
+                    allowed: stagePassed,
+                    decision: stagePassed ? QmsGateDecisions.Pass : QmsGateDecisions.Blocked,
+                    bypassReason: null,
+                    planId: planId,
+                    inspectionId: stageInspectId ?? request.InspectionId,
+                    message: stageMessage,
                     now: now,
                     ct: ct);
             }
@@ -578,6 +600,78 @@ public sealed class QualityGateService(
             : $"IQC 检验单 {iqc.DocNo} 未审核或结论非合格（状态={iqc.DocStatus}, 结论={iqc.Conclusion}），质量门禁拦截";
 
         return (true, passed, iqc.Id, msg);
+    }
+
+    private async Task<(bool Checked, bool Passed, long? InspectionId, string Message)> EvaluateStageInspectionAsync(
+        long tenantId,
+        string stage,
+        QualityGateCheckRequest request,
+        CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable("qm_stage_inspection", false))
+        {
+            return (false, false, null, string.Empty);
+        }
+
+        QmStageInspection? insp = null;
+        if (request.InspectionId is > 0)
+        {
+            insp = await db.Queryable<QmStageInspection>()
+                .Where(x => x.TenantId == tenantId
+                            && !x.IsDeleted
+                            && x.Stage == stage
+                            && x.Id == request.InspectionId.Value)
+                .FirstAsync(ct);
+        }
+        else if (request.SourceId is > 0)
+        {
+            var candidates = await db.Queryable<QmStageInspection>()
+                .Where(x => x.TenantId == tenantId
+                            && !x.IsDeleted
+                            && x.Stage == stage
+                            && x.MaterialId == request.MaterialId
+                            && (x.SourceId == request.SourceId.Value
+                                || (stage == QmsStages.Fqc && x.WorkOrderId == request.SourceId.Value)
+                                || (stage == QmsStages.Ipqc && (x.WorkOrderId == request.SourceId.Value || x.WoOperationId == request.SourceId.Value))))
+                .OrderByDescending(x => x.Id)
+                .ToListAsync(ct);
+
+            insp = candidates
+                .OrderByDescending(x => string.Equals(x.Result, QmsStageInspectResults.Pass, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(x => x.Id)
+                .FirstOrDefault();
+        }
+        else if (!string.IsNullOrWhiteSpace(request.SourceNo))
+        {
+            var sourceNo = request.SourceNo.Trim();
+            var candidates = await db.Queryable<QmStageInspection>()
+                .Where(x => x.TenantId == tenantId
+                            && !x.IsDeleted
+                            && x.Stage == stage
+                            && x.MaterialId == request.MaterialId
+                            && x.SourceNo == sourceNo)
+                .OrderByDescending(x => x.Id)
+                .ToListAsync(ct);
+
+            insp = candidates
+                .OrderByDescending(x => string.Equals(x.Result, QmsStageInspectResults.Pass, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(x => x.Id)
+                .FirstOrDefault();
+        }
+
+        if (insp is null)
+        {
+            return (false, false, null, string.Empty);
+        }
+
+        var passed = string.Equals(insp.Result, QmsStageInspectResults.Pass, StringComparison.OrdinalIgnoreCase)
+                     && (!insp.IsWipFrozen || insp.WipFreezeReleased);
+
+        var msg = passed
+            ? $"{stage} 检验单 {insp.InspectNo} 检验合格，质量门禁放行"
+            : $"{stage} 检验单 {insp.InspectNo} 未通过（结论={insp.Result}{(insp.IsWipFrozen && !insp.WipFreezeReleased ? "，在制已冻结" : string.Empty)}），质量门禁拦截放行";
+
+        return (true, passed, insp.Id, msg);
     }
 
     private static bool? EvaluateExplicitConclusion(string? conclusion, bool? passed)

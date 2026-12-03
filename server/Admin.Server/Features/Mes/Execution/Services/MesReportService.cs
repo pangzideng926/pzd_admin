@@ -9,6 +9,8 @@ using Admin.Server.Features.Mes.Entities;
 using Admin.Server.Features.Mes.Execution.Entities;
 using Admin.Server.Features.Mes.WorkOrders.Entities;
 using Admin.Server.Features.Mes.WorkOrders.Services;
+using Admin.Server.Features.Quality.Engine.Entities;
+using Admin.Server.Features.Quality.StageInspections.Entities;
 using Admin.Server.Features.System.Params;
 using Admin.Server.Features.System.SerialRules;
 using Admin.Server.Features.System.Tenants;
@@ -168,6 +170,8 @@ public sealed class MesReportService(
             ct);
 
         ValidateWorkOrderAndOpExecutable(wo, targetOp, "开工");
+
+        await EnsureNoFrozenIpqcAsync(tenantId, wo.Id, ops, targetOp, ct);
 
         if (!request.AllowParallel && targetOp.PredecessorStepSeq is > 0)
         {
@@ -345,6 +349,8 @@ public sealed class MesReportService(
             ct);
 
         ValidateWorkOrderAndOpExecutable(wo, targetOp, "完工报工");
+
+        await EnsureNoFrozenIpqcAsync(tenantId, wo.Id, ops, targetOp, ct);
 
         var nextOpTotal = targetOp.GoodQty + targetOp.NgQty + targetOp.ScrapQty + reportTotal;
 
@@ -1270,6 +1276,44 @@ public sealed class MesReportService(
                .Where(r => r.Id == id && r.TenantId == tenantId && !r.IsDeleted)
                .FirstAsync(ct)
            ?? throw new BizException("报工记录不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+    private async Task EnsureNoFrozenIpqcAsync(
+        long tenantId,
+        long workOrderId,
+        IReadOnlyList<MesWorkOrderOperation> ops,
+        MesWorkOrderOperation targetOp,
+        CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable("qm_stage_inspection", false))
+        {
+            return;
+        }
+
+        var relevantOpIds = ops
+            .Where(o => o.StepSeq <= targetOp.StepSeq)
+            .Select(o => o.Id)
+            .ToList();
+
+        var frozen = await db.Queryable<QmStageInspection>()
+            .Where(x => x.TenantId == tenantId
+                        && !x.IsDeleted
+                        && x.WorkOrderId == workOrderId
+                        && x.Stage == QmsStages.Ipqc
+                        && x.Result == QmsStageInspectResults.Fail
+                        && x.IsWipFrozen
+                        && !x.WipFreezeReleased
+                        && (x.WoOperationId == null || relevantOpIds.Contains(x.WoOperationId.Value)))
+            .OrderByDescending(x => x.Id)
+            .FirstAsync(ct);
+
+        if (frozen is not null)
+        {
+            throw new BizException(
+                $"工序存在不合格且已冻结在制的 IPQC 检验单「{frozen.InspectNo}」，请先完成不合格评审放行解冻后再作业",
+                StatusCodes.Status422UnprocessableEntity,
+                StatusCodes.Status422UnprocessableEntity);
+        }
+    }
 
     private static string? NormalizeOptional(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();

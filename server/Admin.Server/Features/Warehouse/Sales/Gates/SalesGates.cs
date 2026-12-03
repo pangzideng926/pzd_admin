@@ -5,6 +5,10 @@ using Admin.Framework.Persistence;
 using Admin.Framework.Web;
 using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.Quality.Engine;
+using Admin.Server.Features.Quality.Engine.Entities;
+using Admin.Server.Features.Quality.Engine.Services;
+using Admin.Server.Features.Quality.StageInspections.Entities;
 using Admin.Server.Features.System.Params;
 using Admin.Server.Features.Warehouse.Sales.Entities;
 using SqlSugar;
@@ -228,13 +232,20 @@ internal static class SalesGateHelper
 /// </summary>
 public sealed class DeliveryShippableLimitGate(
     IDbLockManager dbLockManager,
-    IParamResolver paramResolver) : IDocumentGate
+    IParamResolver paramResolver,
+    IQualityGate? qualityGate = null) : IDocumentGate
 {
     public string Code => SalesGateCodes.DeliveryShippableLimit;
 
     public async Task EvaluateAsync(DocumentGateContext context, CancellationToken ct = default)
     {
         var doc = context.Document;
+
+        if (context.Stage == DocGateStage.Audit && qualityGate is not null)
+        {
+            await EvaluateOqcGateAsync(context, qualityGate, ct);
+        }
+
         if (doc.NoSource)
         {
             return;
@@ -330,6 +341,93 @@ public sealed class DeliveryShippableLimitGate(
                     $"超出销售订单「{orderHeader.DocNo}」可发数量，当前可发 {SalesGateHelper.FormatQty(shippable)}，本次请求 {SalesGateHelper.FormatQty(requested)}",
                     422,
                     422);
+            }
+        }
+    }
+
+    private static async Task EvaluateOqcGateAsync(
+        DocumentGateContext context,
+        IQualityGate qualityGate,
+        CancellationToken ct)
+    {
+        var doc = context.Document;
+        var hasStageTable = context.Db.DbMaintenance.IsAnyTable("qm_stage_inspection", false);
+
+        Dictionary<long, long> sourceOrderIdsByLine = new();
+        var orderLineIds = doc.Lines
+            .Where(l => l.SourceLineId is > 0
+                        && string.Equals(l.SourcePage?.Trim(), SalesDocTypes.Order, StringComparison.OrdinalIgnoreCase))
+            .Select(l => l.SourceLineId!.Value)
+            .Distinct()
+            .ToList();
+
+        if (hasStageTable && orderLineIds.Count > 0)
+        {
+            var orderLines = await context.Db.Queryable<WmsSalOrderLine>()
+                .Where(l => orderLineIds.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
+                .Select(l => new { l.Id, l.HeaderId })
+                .ToListAsync(ct);
+
+            sourceOrderIdsByLine = orderLines.ToDictionary(x => x.Id, x => x.HeaderId);
+        }
+
+        foreach (var group in doc.Lines.Where(l => l.MaterialId > 0).GroupBy(l => l.MaterialId))
+        {
+            var materialId = group.Key;
+            long? matchedInspectionId = null;
+
+            if (hasStageTable)
+            {
+                var hasDeliveryOqc = doc.Id > 0 && await context.Db.Queryable<QmStageInspection>()
+                    .AnyAsync(x => x.TenantId == context.TenantId
+                                   && !x.IsDeleted
+                                   && x.Stage == QmsStages.Oqc
+                                   && x.MaterialId == materialId
+                                   && x.SourceId == doc.Id, ct);
+
+                if (!hasDeliveryOqc)
+                {
+                    var orderIds = group
+                        .Where(l => l.SourceLineId is > 0 && sourceOrderIdsByLine.ContainsKey(l.SourceLineId.Value))
+                        .Select(l => sourceOrderIdsByLine[l.SourceLineId!.Value])
+                        .Distinct()
+                        .ToList();
+
+                    if (orderIds.Count > 0)
+                    {
+                        var passedOrderOqc = await context.Db.Queryable<QmStageInspection>()
+                            .Where(x => x.TenantId == context.TenantId
+                                        && !x.IsDeleted
+                                        && x.Stage == QmsStages.Oqc
+                                        && x.MaterialId == materialId
+                                        && x.Result == QmsStageInspectResults.Pass
+                                        && x.SourceId != null
+                                        && orderIds.Contains(x.SourceId.Value)
+                                        && (x.SourcePage == null || x.SourcePage == SalesDocTypes.Order))
+                            .OrderByDescending(x => x.Id)
+                            .Select(x => (long?)x.Id)
+                            .FirstAsync(ct);
+
+                        matchedInspectionId = passedOrderOqc;
+                    }
+                }
+            }
+
+            var gateResult = await qualityGate.CheckAsync(new QualityGateCheckRequest
+            {
+                Stage = QmsStages.Oqc,
+                MaterialId = materialId,
+                PartnerId = doc.PartnerId,
+                SourcePage = SalesDocTypes.Delivery,
+                SourceId = doc.Id > 0 ? doc.Id : null,
+                SourceNo = doc.DocNo,
+                InspectionId = matchedInspectionId,
+                RequirePlan = false
+            }, ct);
+
+            if (!gateResult.Allowed)
+            {
+                throw new BizException(gateResult.Message, 422, 422);
             }
         }
     }
