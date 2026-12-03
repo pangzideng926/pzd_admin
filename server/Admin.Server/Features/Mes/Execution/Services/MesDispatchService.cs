@@ -4,6 +4,7 @@ using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.Mes.Entities;
+using Admin.Server.Features.Mes.Equipment.Entities;
 using Admin.Server.Features.Mes.Execution.Entities;
 using Admin.Server.Features.Mes.WorkOrders.Entities;
 using Admin.Server.Features.System.SerialRules;
@@ -315,6 +316,8 @@ public sealed class MesDispatchService(
 
         List<MesDispatch> createdEntities = [];
         Dictionary<(long WorkCenterId, DateTime Date), WorkCenterCapacityWarningDto> warningsByBucket = [];
+        Dictionary<long, EquipmentDownWarningDto> equipmentWarningsById = [];
+        var hasEquipmentTable = db.DbMaintenance.IsAnyTable("mes_equipment", false);
 
         await dbLockManager.ExecuteImmediateAsync(db, async () =>
         {
@@ -348,6 +351,35 @@ public sealed class MesDispatchService(
                         StatusCodes.Status422UnprocessableEntity);
 
                 var wc = await RequireEnabledWorkCenterAsync(tenantId, workCenterId, ct);
+
+                if (hasEquipmentTable)
+                {
+                    var boundEquipId = wc.EquipmentId ?? 0;
+                    var downEquipments = await db.Queryable<MesEquipment>()
+                        .Where(e => e.TenantId == tenantId
+                                    && !e.IsDeleted
+                                    && (e.WorkCenterId == wc.Id || (boundEquipId > 0 && e.Id == boundEquipId))
+                                    && (e.Status == MesEquipmentStatuses.Down || e.Status == MesEquipmentStatuses.Maintenance))
+                        .ToListAsync(ct);
+
+                    foreach (var eq in downEquipments)
+                    {
+                        if (!equipmentWarningsById.ContainsKey(eq.Id))
+                        {
+                            equipmentWarningsById[eq.Id] = new EquipmentDownWarningDto
+                            {
+                                WorkCenterId = wc.Id,
+                                WorkCenterCode = wc.Code,
+                                WorkCenterName = wc.Name,
+                                EquipmentId = eq.Id,
+                                EquipmentCode = eq.EquipmentCode,
+                                EquipmentName = eq.EquipmentName,
+                                EquipmentStatus = eq.Status,
+                                Message = BuildEquipmentDownWarningMessage(wc.Code, wc.Name, eq)
+                            };
+                        }
+                    }
+                }
 
                 var assigneeUserId = item.AssigneeUserId ?? request.DefaultAssigneeUserId;
                 if (assigneeUserId is > 0)
@@ -488,12 +520,18 @@ public sealed class MesDispatchService(
             .OrderBy(w => w.ScheduledDate)
             .ThenBy(w => w.WorkCenterCode, StringComparer.Ordinal)
             .ToList();
+        var equipWarnings = equipmentWarningsById.Values
+            .OrderBy(w => w.WorkCenterCode, StringComparer.Ordinal)
+            .ThenBy(w => w.EquipmentCode, StringComparer.Ordinal)
+            .ToList();
 
         return new BatchDispatchResultDto
         {
             Dispatches = mapped,
             HasCapacityWarning = warnings.Count > 0,
-            CapacityWarnings = warnings
+            CapacityWarnings = warnings,
+            EquipmentDownWarning = equipWarnings.Count > 0,
+            EquipmentDownWarnings = equipWarnings
         };
     }
 
@@ -873,6 +911,33 @@ public sealed class MesDispatchService(
                 .ToDictionary(s => s.Id)
             : new Dictionary<long, MesShiftCalendar>();
 
+        var downEquipByWc = new Dictionary<long, MesEquipment>();
+        if (db.DbMaintenance.IsAnyTable("mes_equipment", false))
+        {
+            var boundEquipIds = wcMap.Values
+                .Where(w => w.EquipmentId is > 0)
+                .Select(w => w.EquipmentId!.Value)
+                .Distinct()
+                .ToList();
+
+            var downEquips = await db.Queryable<MesEquipment>()
+                .Where(e => e.TenantId == tenantId
+                            && !e.IsDeleted
+                            && (e.Status == MesEquipmentStatuses.Down || e.Status == MesEquipmentStatuses.Maintenance))
+                .ToListAsync(ct);
+
+            foreach (var wc in wcMap.Values)
+            {
+                var matched = downEquips.FirstOrDefault(e =>
+                    e.WorkCenterId == wc.Id || (wc.EquipmentId.HasValue && e.Id == wc.EquipmentId.Value));
+                if (matched is not null)
+                {
+                    downEquipByWc[wc.Id] = matched;
+                }
+            }
+            _ = boundEquipIds;
+        }
+
         return rows.Select(d =>
         {
             wos.TryGetValue(d.WorkOrderId, out var wo);
@@ -881,6 +946,7 @@ public sealed class MesDispatchService(
             wcMap.TryGetValue(d.WorkCenterId, out var wc);
             SysUser? user = d.AssigneeUserId.HasValue && userMap.TryGetValue(d.AssigneeUserId.Value, out var u) ? u : null;
             MesShiftCalendar? shift = d.ShiftId.HasValue && shiftMap.TryGetValue(d.ShiftId.Value, out var s) ? s : null;
+            downEquipByWc.TryGetValue(d.WorkCenterId, out var downEquip);
 
             return new MesDispatchDto
             {
@@ -911,6 +977,10 @@ public sealed class MesDispatchService(
                 CapacityWarningMessage = d.OverCapacityWarning
                     ? $"工作中心 [{wc?.Code ?? d.WorkCenterId.ToString()}] {d.ScheduledDate:yyyy-MM-dd} 派工超出日产能 {(wc?.DailyCapacityHours ?? 0m):0.##}h"
                     : null,
+                EquipmentDownWarning = downEquip is not null,
+                EquipmentDownWarningMessage = downEquip is not null
+                    ? BuildEquipmentDownWarningMessage(wc?.Code ?? d.WorkCenterId.ToString(), wc?.Name ?? string.Empty, downEquip)
+                    : null,
                 OpGoodQty = op?.GoodQty ?? 0m,
                 OpNgQty = op?.NgQty ?? 0m,
                 OpScrapQty = op?.ScrapQty ?? 0m,
@@ -921,4 +991,7 @@ public sealed class MesDispatchService(
             };
         }).ToList();
     }
+
+    private static string BuildEquipmentDownWarningMessage(string wcCode, string wcName, MesEquipment eq)
+        => $"工作中心 [{wcCode} {wcName}] 绑定设备 [{eq.EquipmentCode} {eq.EquipmentName}] 当前处于停机状态（{eq.Status}），请注意调度风险";
 }

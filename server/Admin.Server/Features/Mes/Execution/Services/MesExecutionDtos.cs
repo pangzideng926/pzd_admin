@@ -112,6 +112,8 @@ public sealed class MesDispatchDto
     public string Status { get; set; } = string.Empty;
     public bool OverCapacityWarning { get; set; }
     public string? CapacityWarningMessage { get; set; }
+    public bool EquipmentDownWarning { get; set; }
+    public string? EquipmentDownWarningMessage { get; set; }
     public decimal OpGoodQty { get; set; }
     public decimal OpNgQty { get; set; }
     public decimal OpScrapQty { get; set; }
@@ -133,11 +135,25 @@ public sealed class WorkCenterCapacityWarningDto
     public string Message { get; set; } = string.Empty;
 }
 
+public sealed class EquipmentDownWarningDto
+{
+    public long WorkCenterId { get; set; }
+    public string WorkCenterCode { get; set; } = string.Empty;
+    public string WorkCenterName { get; set; } = string.Empty;
+    public long EquipmentId { get; set; }
+    public string EquipmentCode { get; set; } = string.Empty;
+    public string EquipmentName { get; set; } = string.Empty;
+    public string EquipmentStatus { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+}
+
 public sealed class BatchDispatchResultDto
 {
     public IReadOnlyList<MesDispatchDto> Dispatches { get; set; } = [];
     public bool HasCapacityWarning { get; set; }
     public IReadOnlyList<WorkCenterCapacityWarningDto> CapacityWarnings { get; set; } = [];
+    public bool EquipmentDownWarning { get; set; }
+    public IReadOnlyList<EquipmentDownWarningDto> EquipmentDownWarnings { get; set; } = [];
 }
 
 public sealed class MesOperatorOptionDto
