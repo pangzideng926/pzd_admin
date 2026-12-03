@@ -1541,4 +1541,353 @@ public sealed class MesCompletionAndGenealogyTests
         auditedAuto.GetProperty("docStatus").GetInt32().Should().Be(MesCompletionDocStatuses.Audited);
         ReadLong(auditedAuto.GetProperty("fqcInspectionId")).Should().Be(fqcId);
     }
+
+    [Fact]
+    public async Task CompletionReceipt_FqcPassedQtyQuota_ShouldBlockSingleAndCumulativeExceed_AndReleaseOnUnaudit()
+    {
+        using var app = new CompletionTestAppFactory();
+        await app.InitializeAsync();
+        await app.SetTenantMesEnabledAsync(true);
+
+        var client = app.CreateClient();
+        var token = await LoginAsync(client);
+        var fx = await SeedBaseWarehouseAndUomAsync(app);
+
+        var fgMat = CreateMaterial(fx.TenantId, fx.OrgId, fx.UomId, "FG-QUOTA", "FQC额度成品", MaterialControlTypes.Lot, MaterialSources.SelfMade, fx.WhFgId, fx.LocFgId);
+        var fgSampleMat = CreateMaterial(fx.TenantId, fx.OrgId, fx.UomId, "FG-SMPL", "FQC抽样成品", MaterialControlTypes.Lot, MaterialSources.SelfMade, fx.WhFgId, fx.LocFgId);
+        var rmMat = CreateMaterial(fx.TenantId, fx.OrgId, fx.UomId, "RM-QUOTA", "原料", MaterialControlTypes.Lot, MaterialSources.Purchase, fx.WhMainId, fx.LocMainId);
+
+        long op1Id, wcId;
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            var now = DateTime.UtcNow;
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                await db.Insertable(new[] { fgMat, fgSampleMat, rmMat }).ExecuteCommandAsync();
+
+                var op1 = new MdOperation
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    OrgId = fx.OrgId,
+                    Code = $"OP-Q-{Guid.NewGuid():N}"[..12],
+                    Name = "终检前工序",
+                    Status = MasterDataStatus.Enabled,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                var wc = new MesWorkCenter
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    OrgId = fx.OrgId,
+                    Code = $"WC-Q-{Guid.NewGuid():N}"[..12],
+                    Name = "额度测试线",
+                    CenterType = WorkCenterTypes.Line,
+                    WarehouseId = fx.WhLineSideId,
+                    LocationId = fx.LocLineSideId,
+                    DailyCapacityHours = 16m,
+                    Status = MasterDataStatus.Enabled,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                await db.Insertable(op1).ExecuteCommandAsync();
+                await db.Insertable(wc).ExecuteCommandAsync();
+                op1Id = op1.Id;
+                wcId = wc.Id;
+            }
+        }
+
+        // 开启 FQC 门禁参数
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Put, $"/api/v1/params/{QmsEngineParamKeys.GateFqcEnabled}/values", token, new
+        {
+            scopeType = "Global",
+            scopeId = 0,
+            value = "true"
+        }));
+
+        // 创建并审核主工艺路线
+        var rt1 = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/lc/md_routing", token, new
+        {
+            code = $"RT-Q1-{Guid.NewGuid():N}"[..14],
+            name = "FQC额度测试工艺1",
+            material_id = fgMat.Id.ToString(CultureInfo.InvariantCulture),
+            routing_version = "V1.0",
+            effective_from = "2026-01-01",
+            is_default = true,
+            status = 1,
+            steps = new object[]
+            {
+                new { seq = 10, operation_id = op1Id.ToString(CultureInfo.InvariantCulture), work_center_id = wcId.ToString(CultureInfo.InvariantCulture), qc_checkpoint_type = "none", is_report = true, is_inspect = false }
+            }
+        }));
+        var routing1Id = ReadLong(rt1.GetProperty("id"));
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/mes/routing/{routing1Id}/audit", token));
+
+        // 方案1：固定抽样 5 件（LotQty=5 时全检 SampleQty=5）
+        var plan1Res = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/qms/inspect-plans", token, new SaveInspectPlanRequest
+        {
+            PlanCode = $"FQC-Q5-{Guid.NewGuid():N}"[..16],
+            PlanName = "FQC全检额度方案",
+            Stage = QmsStages.Fqc,
+            MaterialId = fgMat.Id,
+            SamplingMode = "fixed",
+            InspectionLevel = "II",
+            DefaultAql = 1.0m,
+            FixedSampleQty = 5m
+        }));
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/qms/inspect-plans/{ReadLong(plan1Res.GetProperty("id"))}/audit", token));
+
+        // 创建工单1（PlanQty = 10），报工良品 10（满足工单良品上限 10，专注测试 FQC 合格量 5 拦截）
+        var wo1Res = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/work-orders", token, new CreateWorkOrderRequest
+        {
+            MaterialId = fgMat.Id,
+            UomId = fx.UomId,
+            PlanQty = 10m,
+            RoutingId = routing1Id,
+            WorkCenterId = wcId,
+            LineSideWarehouseId = fx.WhLineSideId,
+            ReleaseImmediately = true
+        }));
+        var wo1Id = ReadLong(wo1Res.GetProperty("id"));
+        var wo1Op10Id = ReadLong(wo1Res.GetProperty("operations")[0].GetProperty("id"));
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/reports/start", token, new { workOrderId = wo1Id, woOperationId = wo1Op10Id, startQty = 10m }));
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/reports/complete", token, new { workOrderId = wo1Id, woOperationId = wo1Op10Id, goodQty = 10m, ngQty = 0m, scrapQty = 0m, workMinutes = 10m }));
+
+        // 创建 FQC1（LotNo = QA-FG-LOT-006, LotQty = 5）并判定合格 5
+        var fqc1Res = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/qms/stage-inspections", token, new CreateStageInspectionRequest
+        {
+            Stage = "FQC",
+            WorkOrderId = wo1Id,
+            LotNo = "QA-FG-LOT-006",
+            LotQty = 5m
+        }));
+        var fqc1Id = ReadLong(fqc1Res.GetProperty("id"));
+        var fqc1InspectNo = fqc1Res.GetProperty("inspectNo").GetString()!;
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/qms/stage-inspections/{fqc1Id}/judge", token, new JudgeStageInspectionRequest
+        {
+            Result = "pass",
+            QualifiedQty = 5m,
+            UnqualifiedQty = 0m
+        }));
+
+        // 1. 单张超额：CR Qty = 6 > FQC1 合格量 5（尽管 <= 工单良品 10）-> 422 拦截
+        var cr1 = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/completions", token, new CreateCompletionReceiptRequest
+        {
+            WorkOrderId = wo1Id,
+            WarehouseId = fx.WhFgId,
+            LocationId = fx.LocFgId,
+            LotNo = "QA-FG-LOT-006",
+            Qty = 6m,
+            FqcInspectionId = fqc1Id
+        }));
+        var cr1Id = ReadLong(cr1.GetProperty("id"));
+
+        var blockedSingle = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr1Id}/audit", token, new AuditCompletionReceiptRequest()));
+        var blockedSingleBody = await blockedSingle.Content.ReadAsStringAsync();
+        blockedSingle.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, blockedSingleBody);
+        blockedSingleBody.Should().Contain(fqc1InspectNo);
+
+        var blockedSingleBypass = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr1Id}/audit", token, new AuditCompletionReceiptRequest
+        {
+            FqcInspectionId = fqc1Id,
+            FqcPassed = true,
+            FqcConclusion = "qualified"
+        }));
+        blockedSingleBypass.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await blockedSingleBypass.Content.ReadAsStringAsync());
+
+        // 2. 改为 Qty = 4 -> 200 通过；再建 CR2 Qty = 2（累计 4 + 2 = 6 > 5）-> 显式与自动查找均 422 拦截
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Put, $"/api/v1/mes/completions/{cr1Id}", token, new UpdateCompletionReceiptRequest
+        {
+            WarehouseId = fx.WhFgId,
+            LocationId = fx.LocFgId,
+            LotNo = "QA-FG-LOT-006",
+            Qty = 4m,
+            FqcInspectionId = fqc1Id
+        }));
+        var cr1Audited = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr1Id}/audit", token, new AuditCompletionReceiptRequest()));
+        cr1Audited.GetProperty("docStatus").GetInt32().Should().Be(MesCompletionDocStatuses.Audited);
+
+        var cr2 = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/completions", token, new CreateCompletionReceiptRequest
+        {
+            WorkOrderId = wo1Id,
+            WarehouseId = fx.WhFgId,
+            LocationId = fx.LocFgId,
+            LotNo = "QA-FG-LOT-006",
+            Qty = 2m
+        }));
+        var cr2Id = ReadLong(cr2.GetProperty("id"));
+
+        var blockedCumExplicit = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr2Id}/audit", token, new AuditCompletionReceiptRequest
+        {
+            FqcInspectionId = fqc1Id
+        }));
+        blockedCumExplicit.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await blockedCumExplicit.Content.ReadAsStringAsync());
+
+        var blockedCumAuto = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr2Id}/audit", token, new AuditCompletionReceiptRequest()));
+        blockedCumAuto.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await blockedCumAuto.Content.ReadAsStringAsync());
+
+        var blockedCumAutoBypass = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr2Id}/audit", token, new AuditCompletionReceiptRequest
+        {
+            FqcPassed = true,
+            FqcConclusion = "qualified"
+        }));
+        blockedCumAutoBypass.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await blockedCumAutoBypass.Content.ReadAsStringAsync());
+
+        // 改为 Qty = 1（累计 4 + 1 = 5 <= 5）-> 200 通过并绑定 fqc1Id
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Put, $"/api/v1/mes/completions/{cr2Id}", token, new UpdateCompletionReceiptRequest
+        {
+            WarehouseId = fx.WhFgId,
+            LocationId = fx.LocFgId,
+            LotNo = "QA-FG-LOT-006",
+            Qty = 1m
+        }));
+        var cr2Audited = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr2Id}/audit", token, new AuditCompletionReceiptRequest()));
+        cr2Audited.GetProperty("docStatus").GetInt32().Should().Be(MesCompletionDocStatuses.Audited);
+        ReadLong(cr2Audited.GetProperty("fqcInspectionId")).Should().Be(fqc1Id);
+
+        // 3. 反审核 CR1（释放 4 件占用）-> 新建 CR3（Qty = 4）审核通过（累计 1 + 4 = 5 <= 5）
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr1Id}/unaudit", token));
+
+        var cr3 = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/completions", token, new CreateCompletionReceiptRequest
+        {
+            WorkOrderId = wo1Id,
+            WarehouseId = fx.WhFgId,
+            LocationId = fx.LocFgId,
+            LotNo = "QA-FG-LOT-006",
+            Qty = 4m
+        }));
+        var cr3Id = ReadLong(cr3.GetProperty("id"));
+        var cr3Audited = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr3Id}/audit", token, new AuditCompletionReceiptRequest()));
+        cr3Audited.GetProperty("docStatus").GetInt32().Should().Be(MesCompletionDocStatuses.Audited);
+        ReadLong(cr3Audited.GetProperty("fqcInspectionId")).Should().Be(fqc1Id);
+
+        // 4. 同批补做 FQC2（LotQty = 5, pass, QualifiedQty = 5）-> 新入库单 Qty = 5 不传 FqcInspectionId 自动切换绑定 fqc2Id
+        var fqc2Res = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/qms/stage-inspections", token, new CreateStageInspectionRequest
+        {
+            Stage = "FQC",
+            WorkOrderId = wo1Id,
+            LotNo = "QA-FG-LOT-006",
+            LotQty = 5m
+        }));
+        var fqc2Id = ReadLong(fqc2Res.GetProperty("id"));
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/qms/stage-inspections/{fqc2Id}/judge", token, new JudgeStageInspectionRequest
+        {
+            Result = "pass",
+            QualifiedQty = 5m,
+            UnqualifiedQty = 0m
+        }));
+
+        var cr4 = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/completions", token, new CreateCompletionReceiptRequest
+        {
+            WorkOrderId = wo1Id,
+            WarehouseId = fx.WhFgId,
+            LocationId = fx.LocFgId,
+            LotNo = "QA-FG-LOT-006",
+            Qty = 5m
+        }));
+        var cr4Audited = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{ReadLong(cr4.GetProperty("id"))}/audit", token, new AuditCompletionReceiptRequest()));
+        cr4Audited.GetProperty("docStatus").GetInt32().Should().Be(MesCompletionDocStatuses.Audited);
+        ReadLong(cr4Audited.GetProperty("fqcInspectionId")).Should().Be(fqc2Id);
+
+        // 5. 抽样放行整批口径 vs 显式部分合格口径（固定抽样 2 件）
+        var plan2Res = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/qms/inspect-plans", token, new SaveInspectPlanRequest
+        {
+            PlanCode = $"FQC-Q2-{Guid.NewGuid():N}"[..16],
+            PlanName = "FQC固定抽样2件方案",
+            Stage = QmsStages.Fqc,
+            MaterialId = fgSampleMat.Id,
+            SamplingMode = "fixed",
+            InspectionLevel = "II",
+            DefaultAql = 1.0m,
+            FixedSampleQty = 2m
+        }));
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/qms/inspect-plans/{ReadLong(plan2Res.GetProperty("id"))}/audit", token));
+
+        var wo2Id = await InsertBomAndCreateReleasedWoAsync(
+            app, client, token, fx.TenantId, fx.OrgId, fgSampleMat.Id, fx.UomId, fx.WhLineSideId, 10m,
+            (rmMat.Id, 1m, BomIssueModes.Pick));
+
+        // 5a. 抽样合格（LotQty=5, SampleQty=2, QualifiedQty=2, UnqualifiedQty=0）-> 整批放行 5 件；超出则拦截
+        var fqcSampleRes = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/qms/stage-inspections", token, new CreateStageInspectionRequest
+        {
+            Stage = "FQC",
+            WorkOrderId = wo2Id,
+            LotNo = "LOT-SAMPLE",
+            LotQty = 5m
+        }));
+        var fqcSampleId = ReadLong(fqcSampleRes.GetProperty("id"));
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/qms/stage-inspections/{fqcSampleId}/judge", token, new JudgeStageInspectionRequest
+        {
+            Result = "pass",
+            QualifiedQty = 2m,
+            UnqualifiedQty = 0m
+        }));
+
+        var crSampleOk = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/completions", token, new CreateCompletionReceiptRequest
+        {
+            WorkOrderId = wo2Id,
+            WarehouseId = fx.WhFgId,
+            LocationId = fx.LocFgId,
+            LotNo = "LOT-SAMPLE",
+            Qty = 5m,
+            FqcInspectionId = fqcSampleId
+        }));
+        (await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{ReadLong(crSampleOk.GetProperty("id"))}/audit", token, new AuditCompletionReceiptRequest())))
+            .GetProperty("docStatus").GetInt32().Should().Be(MesCompletionDocStatuses.Audited);
+
+        var crSampleOver = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/completions", token, new CreateCompletionReceiptRequest
+        {
+            WorkOrderId = wo2Id,
+            WarehouseId = fx.WhFgId,
+            LocationId = fx.LocFgId,
+            LotNo = "LOT-SAMPLE",
+            Qty = 1m,
+            FqcInspectionId = fqcSampleId
+        }));
+        var blockedSampleOver = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{ReadLong(crSampleOver.GetProperty("id"))}/audit", token, new AuditCompletionReceiptRequest()));
+        blockedSampleOver.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await blockedSampleOver.Content.ReadAsStringAsync());
+
+        // 5b. 全检部分合格（LotQty=5, SampleQty=2, QualifiedQty=3, UnqualifiedQty=2）-> 仅允许入库 3 件
+        var fqcPartialRes = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/qms/stage-inspections", token, new CreateStageInspectionRequest
+        {
+            Stage = "FQC",
+            WorkOrderId = wo2Id,
+            LotNo = "LOT-PARTIAL",
+            LotQty = 5m
+        }));
+        var fqcPartialId = ReadLong(fqcPartialRes.GetProperty("id"));
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/qms/stage-inspections/{fqcPartialId}/judge", token, new JudgeStageInspectionRequest
+        {
+            Result = "pass",
+            QualifiedQty = 3m,
+            UnqualifiedQty = 2m
+        }));
+
+        var crPartial = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/completions", token, new CreateCompletionReceiptRequest
+        {
+            WorkOrderId = wo2Id,
+            WarehouseId = fx.WhFgId,
+            LocationId = fx.LocFgId,
+            LotNo = "LOT-PARTIAL",
+            Qty = 4m,
+            FqcInspectionId = fqcPartialId
+        }));
+        var crPartialId = ReadLong(crPartial.GetProperty("id"));
+        var blockedPartial = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{crPartialId}/audit", token, new AuditCompletionReceiptRequest()));
+        blockedPartial.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await blockedPartial.Content.ReadAsStringAsync());
+
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Put, $"/api/v1/mes/completions/{crPartialId}", token, new UpdateCompletionReceiptRequest
+        {
+            WarehouseId = fx.WhFgId,
+            LocationId = fx.LocFgId,
+            LotNo = "LOT-PARTIAL",
+            Qty = 3m,
+            FqcInspectionId = fqcPartialId
+        }));
+        var crPartialOk = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{crPartialId}/audit", token, new AuditCompletionReceiptRequest()));
+        crPartialOk.GetProperty("docStatus").GetInt32().Should().Be(MesCompletionDocStatuses.Audited);
+    }
 }

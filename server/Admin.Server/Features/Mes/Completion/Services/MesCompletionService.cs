@@ -438,11 +438,12 @@ public sealed class MesCompletionService(
             var effectiveFqcId = request?.FqcInspectionId is > 0 ? request.FqcInspectionId : receipt.FqcInspectionId;
             var effectiveFqcConclusion = MesCompletionHelper.NormalizeOptional(request?.FqcConclusion) ?? receipt.FqcConclusion;
             var effectiveFqcPassed = request?.FqcPassed;
+            QmStageInspection? explicitFqc = null;
 
-            // 显式指定 FQC 检验单时的兜底校验（即使门禁开关关闭或同时传入结论，也禁止跨批号/跨工单/跨物料放行）
+            // 显式指定 FQC 检验单时的兜底校验（即使门禁开关关闭或同时传入结论，也禁止跨批号/跨工单/跨物料或超合格量放行）
             if (effectiveFqcId is > 0 && db.DbMaintenance.IsAnyTable("qm_stage_inspection", false))
             {
-                var explicitFqc = await db.Queryable<QmStageInspection>()
+                explicitFqc = await db.Queryable<QmStageInspection>()
                     .Where(x => x.TenantId == tenantId && !x.IsDeleted && x.Stage == QmsStages.Fqc && x.Id == effectiveFqcId.Value)
                     .FirstAsync(ct);
 
@@ -476,6 +477,17 @@ public sealed class MesCompletionService(
                             StatusCodes.Status422UnprocessableEntity,
                             StatusCodes.Status422UnprocessableEntity);
                     }
+
+                    if (!string.Equals(explicitFqc.Result, QmsStageInspectResults.Pass, StringComparison.OrdinalIgnoreCase)
+                        || (explicitFqc.IsWipFrozen && !explicitFqc.WipFreezeReleased))
+                    {
+                        throw new BizException(
+                            $"指定的 FQC 检验单「{explicitFqc.InspectNo}」未判定合格（结论={explicitFqc.Result}），质量门禁拦截放行",
+                            StatusCodes.Status422UnprocessableEntity,
+                            StatusCodes.Status422UnprocessableEntity);
+                    }
+
+                    await EnsureFqcQuotaSufficientAsync(tenantId, explicitFqc, receipt.Id, receipt.Qty, ct);
                 }
             }
 
@@ -512,6 +524,15 @@ public sealed class MesCompletionService(
                     string.IsNullOrWhiteSpace(gateResult.Message) ? "未通过 FQC 终检门禁，禁止完工入库" : gateResult.Message,
                     StatusCodes.Status422UnprocessableEntity,
                     StatusCodes.Status422UnprocessableEntity);
+            }
+
+            var resolvedFqcId = effectiveFqcId ?? gateResult.InspectionId;
+            if (effectiveFqcId is not > 0
+                && !string.Equals(gateResult.Decision, QmsGateDecisions.Bypassed, StringComparison.OrdinalIgnoreCase)
+                && db.DbMaintenance.IsAnyTable("qm_stage_inspection", false))
+            {
+                resolvedFqcId = await ResolveAndValidateAutoFqcQuotaAsync(
+                    tenantId, wo, receipt, gateResult.InspectionId, ct);
             }
 
             // 2. 超产授权校验（按已审核完工入库单累计量口径判定，并受末道已报工良品数上限约束）
@@ -668,7 +689,7 @@ public sealed class MesCompletionService(
             receipt.IsOverProduce = isOverProduce;
             receipt.OverProduceAuthorizedBy = effectiveAuthBy;
             receipt.OverProduceReason = effectiveOverReason;
-            receipt.FqcInspectionId = effectiveFqcId ?? gateResult.InspectionId;
+            receipt.FqcInspectionId = resolvedFqcId;
             receipt.FqcConclusion = effectiveFqcConclusion ?? (gateResult.Decision == QmsGateDecisions.Pass ? "qualified" : null);
             receipt.BackflushTriggered = backflushTriggered;
             receipt.DocStatus = MesCompletionDocStatuses.Audited;
@@ -1185,6 +1206,169 @@ public sealed class MesCompletionService(
 
         var sum = await q.SumAsync(r => r.Qty);
         return Math.Round(sum, 6, MidpointRounding.AwayFromZero);
+    }
+
+    /// <summary>
+    /// 计算 FQC 检验单可放行入库的合格量上限：
+    /// 若为抽样检验且样本全部合格（<c>SampleQty &lt; LotQty</c> 且 <c>QualifiedQty + UnqualifiedQty == SampleQty</c>），按抽样整批接收口径放行净批量（<c>LotQty - UnqualifiedQty</c>）；
+    /// 否则（全检或显式按批量维度录入合格/不合格数量）按 <c>min(QualifiedQty, LotQty - UnqualifiedQty)</c> 限制。
+    /// </summary>
+    private static decimal ResolveFqcAllowableQty(QmStageInspection fqc)
+    {
+        var lotNetQty = Math.Max(0m, fqc.LotQty - fqc.UnqualifiedQty);
+        var isSamplingAcceptance = fqc.LotQty > 0m
+            && fqc.SampleQty > 0m
+            && fqc.SampleQty < fqc.LotQty
+            && fqc.QualifiedQty > 0m
+            && fqc.QualifiedQty + fqc.UnqualifiedQty == fqc.SampleQty;
+
+        if (isSamplingAcceptance)
+        {
+            return Math.Round(lotNetQty, 6, MidpointRounding.AwayFromZero);
+        }
+
+        var effectiveQualified = fqc.QualifiedQty > 0m
+            ? Math.Min(fqc.QualifiedQty, lotNetQty)
+            : 0m;
+        return Math.Round(Math.Max(0m, effectiveQualified), 6, MidpointRounding.AwayFromZero);
+    }
+
+    /// <summary>统计指定 FQC 检验单已被已审核完工入库单占用的累计数量（不含已取消/草稿与指定排除单据）。</summary>
+    private async Task<decimal> GetAuditedReceiptedQtyByFqcAsync(
+        long tenantId,
+        long fqcInspectionId,
+        long? excludeReceiptId,
+        CancellationToken ct)
+    {
+        var q = db.Queryable<MesCompletionReceipt>()
+            .Where(r => r.TenantId == tenantId
+                        && !r.IsDeleted
+                        && r.FqcInspectionId == fqcInspectionId
+                        && r.DocStatus == MesCompletionDocStatuses.Audited);
+
+        if (excludeReceiptId is > 0)
+        {
+            var exId = excludeReceiptId.Value;
+            q = q.Where(r => r.Id != exId);
+        }
+
+        var sum = await q.SumAsync(r => r.Qty);
+        return Math.Round(sum, 6, MidpointRounding.AwayFromZero);
+    }
+
+    private async Task EnsureFqcQuotaSufficientAsync(
+        long tenantId,
+        QmStageInspection fqc,
+        long receiptId,
+        decimal receiptQty,
+        CancellationToken ct)
+    {
+        var allowableQty = ResolveFqcAllowableQty(fqc);
+        var usedQty = await GetAuditedReceiptedQtyByFqcAsync(tenantId, fqc.Id, excludeReceiptId: receiptId, ct);
+        ValidateFqcQuota(fqc, allowableQty, usedQty, receiptQty);
+    }
+
+    private static void ValidateFqcQuota(
+        QmStageInspection fqc,
+        decimal allowableQty,
+        decimal usedQty,
+        decimal receiptQty)
+    {
+        var projectedQty = Math.Round(usedQty + receiptQty, 6, MidpointRounding.AwayFromZero);
+        if (projectedQty > allowableQty)
+        {
+            var remainingQty = Math.Round(Math.Max(0m, allowableQty - usedQty), 6, MidpointRounding.AwayFromZero);
+            throw new BizException(
+                $"FQC 检验单「{fqc.InspectNo}」可入库合格量不足：本次入库 {receiptQty:0.####}，已占用 {usedQty:0.####}，累计 {projectedQty:0.####} 超出合格量上限 {allowableQty:0.####}（剩余可用 {remainingQty:0.####}）",
+                StatusCodes.Status422UnprocessableEntity,
+                StatusCodes.Status422UnprocessableEntity);
+        }
+    }
+
+    private async Task<long?> ResolveAndValidateAutoFqcQuotaAsync(
+        long tenantId,
+        MesWorkOrder wo,
+        MesCompletionReceipt receipt,
+        long? gateMatchedInspectionId,
+        CancellationToken ct)
+    {
+        var receiptLot = string.IsNullOrWhiteSpace(receipt.LotNo) ? null : receipt.LotNo.Trim();
+        var rawCandidates = await db.Queryable<QmStageInspection>()
+            .Where(x => x.TenantId == tenantId
+                        && !x.IsDeleted
+                        && x.Stage == QmsStages.Fqc
+                        && x.MaterialId == wo.MaterialId
+                        && (x.WorkOrderId == wo.Id || x.SourceId == wo.Id))
+            .OrderByDescending(x => x.Id)
+            .ToListAsync(ct);
+
+        var candidates = rawCandidates
+            .Where(x => (x.WorkOrderId is > 0 ? x.WorkOrderId.Value == wo.Id : x.SourceId == wo.Id)
+                        && string.Equals(x.Result, QmsStageInspectResults.Pass, StringComparison.OrdinalIgnoreCase)
+                        && (!x.IsWipFrozen || x.WipFreezeReleased)
+                        && (string.IsNullOrWhiteSpace(x.LotNo)
+                            || (receiptLot is not null && string.Equals(x.LotNo.Trim(), receiptLot, StringComparison.OrdinalIgnoreCase))))
+            .ToList();
+
+        if (candidates.Count == 0)
+        {
+            if (gateMatchedInspectionId is > 0)
+            {
+                var matched = await db.Queryable<QmStageInspection>()
+                    .Where(x => x.TenantId == tenantId && !x.IsDeleted && x.Stage == QmsStages.Fqc && x.Id == gateMatchedInspectionId.Value)
+                    .FirstAsync(ct);
+                if (matched is not null)
+                {
+                    await EnsureFqcQuotaSufficientAsync(tenantId, matched, receipt.Id, receipt.Qty, ct);
+                }
+            }
+
+            return gateMatchedInspectionId;
+        }
+
+        var ordered = candidates
+            .OrderByDescending(x => receiptLot is not null
+                && !string.IsNullOrWhiteSpace(x.LotNo)
+                && string.Equals(x.LotNo.Trim(), receiptLot, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(x => gateMatchedInspectionId is > 0 && x.Id == gateMatchedInspectionId.Value)
+            .ThenByDescending(x => x.Id)
+            .ToList();
+
+        var nullableCandidateIds = ordered.Select(c => (long?)c.Id).ToList();
+        var usedReceipts = await db.Queryable<MesCompletionReceipt>()
+            .Where(r => r.TenantId == tenantId
+                        && !r.IsDeleted
+                        && r.DocStatus == MesCompletionDocStatuses.Audited
+                        && r.Id != receipt.Id
+                        && nullableCandidateIds.Contains(r.FqcInspectionId))
+            .ToListAsync(ct);
+
+        var usedByFqc = usedReceipts
+            .Where(r => r.FqcInspectionId is > 0)
+            .GroupBy(r => r.FqcInspectionId!.Value)
+            .ToDictionary(
+                g => g.Key,
+                g => Math.Round(g.Sum(x => x.Qty), 6, MidpointRounding.AwayFromZero));
+
+        foreach (var cand in ordered)
+        {
+            var allowable = ResolveFqcAllowableQty(cand);
+            var used = usedByFqc.GetValueOrDefault(cand.Id, 0m);
+            var projected = Math.Round(used + receipt.Qty, 6, MidpointRounding.AwayFromZero);
+            if (projected <= allowable)
+            {
+                return cand.Id;
+            }
+        }
+
+        var primary = ordered[0];
+        ValidateFqcQuota(
+            primary,
+            ResolveFqcAllowableQty(primary),
+            usedByFqc.GetValueOrDefault(primary.Id, 0m),
+            receipt.Qty);
+
+        return primary.Id;
     }
 
     private static void ValidateWorkOrderAcceptsCompletion(MesWorkOrder wo)
