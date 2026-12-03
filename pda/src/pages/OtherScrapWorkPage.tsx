@@ -5,6 +5,7 @@ import { PdaScannedItemsList } from '@/components/PdaScannedItemsList';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
+import { usePdaAuthStore } from '@/core/pdaAuthStore';
 import { pdaApi } from '@/core/pdaHttp';
 import {
   buildSubmitPayloadFromEntries,
@@ -19,6 +20,17 @@ import type { PdaDocumentDetailDto, PdaTodoDocDto } from '@/core/pdaTypes';
 
 type OtherScrapMode = 'oth_in' | 'oth_out' | 'inv_scrap';
 
+const SCRAP_REASON_PRESETS = [
+  { label: '质量不良', scrapType: 'quality_defect' },
+  { label: '生产损耗', scrapType: 'other' },
+  { label: '过期报废', scrapType: 'expired' },
+  { label: '破损报废', scrapType: 'damaged' },
+  { label: '呆滞报废', scrapType: 'obsolete' },
+  { label: '其他', scrapType: 'other' },
+] as const;
+
+const PRESET_LABELS = new Set<string>(SCRAP_REASON_PRESETS.map((p) => p.label));
+
 interface OtherScrapDraftState {
   mode: OtherScrapMode;
   selectedApply: PdaDocumentDetailDto | null;
@@ -29,10 +41,14 @@ interface OtherScrapDraftState {
   toLocationId?: string;
   disposalMode: 'scrap_out' | 'scrap_transfer_in';
   scrapType: string;
+  selectedReasonPreset?: string;
   reason: string;
 }
 
 export default function OtherScrapWorkPage() {
+  const params = usePdaAuthStore((s) => s.params);
+  const scrapRequireApproval = Boolean(params?.scrapPdaRequireApproval);
+
   const draft = usePdaDraft<OtherScrapDraftState>({
     pagePath: '/work/other',
     isEmpty: (d) =>
@@ -43,6 +59,7 @@ export default function OtherScrapWorkPage() {
       !d.toWarehouseId &&
       !d.toLocationId &&
       d.mode === 'oth_in' &&
+      !d.selectedReasonPreset &&
       !d.reason,
   });
 
@@ -74,6 +91,9 @@ export default function OtherScrapWorkPage() {
   const [scrapType, setScrapType] = useState(
     () => draft.initialDraft?.scrapType ?? 'quality_defect',
   );
+  const [selectedReasonPreset, setSelectedReasonPreset] = useState<string>(
+    () => draft.initialDraft?.selectedReasonPreset ?? '',
+  );
   const [reason, setReason] = useState(() => draft.initialDraft?.reason ?? '');
 
   const submitState = usePdaSubmit({ actionLabel: '其他出入与报废提交' });
@@ -90,6 +110,7 @@ export default function OtherScrapWorkPage() {
       toLocationId,
       disposalMode,
       scrapType,
+      selectedReasonPreset,
       reason,
     });
   }, [
@@ -101,6 +122,7 @@ export default function OtherScrapWorkPage() {
     scannedEntries,
     scrapType,
     selectedApply,
+    selectedReasonPreset,
     toLocationId,
     toWarehouseId,
     warehouseId,
@@ -178,6 +200,7 @@ export default function OtherScrapWorkPage() {
     setToLocationId(undefined);
     setDisposalMode('scrap_out');
     setScrapType('quality_defect');
+    setSelectedReasonPreset('');
     setReason('');
     scanner.focusInput();
   };
@@ -187,9 +210,34 @@ export default function OtherScrapWorkPage() {
       const detail = await pdaApi.getDocument(todo.docType || applyDocType, todo.id);
       setSelectedApply(detail);
       if (detail.warehouseId) setWarehouseId(detail.warehouseId);
+      if (mode === 'inv_scrap') {
+        const existingType = detail.extraFields?.scrap_type;
+        if (typeof existingType === 'string' && existingType.trim()) {
+          setScrapType(existingType.trim());
+        }
+        const existingReason =
+          (typeof detail.extraFields?.scrap_reason === 'string'
+            ? detail.extraFields.scrap_reason
+            : undefined) ?? detail.remark;
+        if (existingReason && existingReason.trim() && !reason.trim()) {
+          setReason(existingReason.trim());
+        }
+      }
       scanner.focusInput();
     } catch (err) {
       scanner.setErrorFeedback(err instanceof Error ? err.message : '加载单据失败');
+    }
+  };
+
+  const handleSelectReasonPreset = (presetLabel: string, presetType: string) => {
+    setScrapType(presetType);
+    setSelectedReasonPreset(presetLabel);
+    if (presetLabel === '其他') {
+      if (PRESET_LABELS.has(reason.trim())) {
+        setReason('');
+      }
+    } else if (!reason.trim() || PRESET_LABELS.has(reason.trim())) {
+      setReason(presetLabel);
     }
   };
 
@@ -262,7 +310,16 @@ export default function OtherScrapWorkPage() {
     scanHandlerRef.current = handleScanValue;
   });
 
+  const effectiveScrapReason =
+    reason.trim() ||
+    (selectedReasonPreset && selectedReasonPreset !== '其他' ? selectedReasonPreset : '');
+
   const handleSubmit = () => {
+    if (mode === 'inv_scrap' && !effectiveScrapReason) {
+      scanner.setErrorFeedback('请选择报废类型或填写具体报废原因说明');
+      return;
+    }
+
     if (mode === 'inv_scrap' && selectedApply && selectedApply.docType === 'inv_scrap') {
       const activeDoc = selectedApply;
       void submitState.submit(async (key) => {
@@ -272,8 +329,14 @@ export default function OtherScrapWorkPage() {
           'Audit',
           {
             expectedVersion: activeDoc.version,
-            reason: reason || undefined,
-            payload: { disposalMode, toWarehouseId, toLocationId },
+            reason: effectiveScrapReason,
+            payload: {
+              disposalMode,
+              toWarehouseId,
+              toLocationId,
+              scrapType,
+              scrapReason: effectiveScrapReason,
+            },
           },
           key,
         );
@@ -303,7 +366,16 @@ export default function OtherScrapWorkPage() {
       allowAutoGenerateUnit: mode === 'oth_in',
     });
 
-    const modeLabel = mode === 'oth_in' ? '其他入库' : mode === 'oth_out' ? '其他出库' : '报废执行';
+    const isScrapPendingApproval = mode === 'inv_scrap' && scrapRequireApproval;
+    const modeLabel =
+      mode === 'oth_in'
+        ? '其他入库'
+        : mode === 'oth_out'
+          ? '其他出库'
+          : isScrapPendingApproval
+            ? '报废草稿提交'
+            : '报废执行';
+
     void submitState.submit(async (key) => {
       const res = await pdaApi.submitDocument(
         mode,
@@ -316,16 +388,16 @@ export default function OtherScrapWorkPage() {
               ? toWarehouseId
               : undefined,
           noSource: !activeDoc,
-          submitAndExecute: true,
-          remark: reason || undefined,
+          submitAndExecute: mode === 'inv_scrap' ? !scrapRequireApproval : true,
+          remark: mode === 'inv_scrap' ? effectiveScrapReason : reason.trim() || undefined,
           extraFields:
             mode === 'inv_scrap'
               ? {
                   disposal_mode: disposalMode,
                   scrap_type: scrapType,
-                  scrap_reason: reason || 'PDA 现场报废',
+                  scrap_reason: effectiveScrapReason,
                 }
-              : { biz_reason: reason || 'PDA 现场作业' },
+              : { biz_reason: reason.trim() || 'PDA 现场作业' },
           lines,
           barcodes,
         },
@@ -334,7 +406,11 @@ export default function OtherScrapWorkPage() {
       const docNo = extractSubmitDocNo(res);
       setScannedEntries([]);
       draft.clearDraft();
-      scanner.setSuccessFeedback(`${modeLabel}提交成功${docNo ? `：${docNo}` : ''}`);
+      scanner.setSuccessFeedback(
+        isScrapPendingApproval
+          ? `已提交报废草稿待审核${docNo ? `：${docNo}` : ''}`
+          : `${modeLabel}提交成功${docNo ? `：${docNo}` : ''}`,
+      );
       await refreshActiveSelection(activeDoc, applyDocType);
       scanner.focusInput();
       return res;
@@ -431,6 +507,22 @@ export default function OtherScrapWorkPage() {
 
         {mode === 'inv_scrap' ? (
           <>
+            {scrapRequireApproval ? (
+              <div
+                data-testid="scrap-approval-notice"
+                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900"
+              >
+                当前需审批：提交后生成报废草稿单待审核
+              </div>
+            ) : (
+              <div
+                data-testid="scrap-direct-notice"
+                className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-800"
+              >
+                当前为直过账模式：提交后立即审核扣减库存
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
               <button
                 type="button"
@@ -473,28 +565,64 @@ export default function OtherScrapWorkPage() {
               />
             ) : null}
 
-            <select
-              aria-label="报废类型"
-              value={scrapType}
-              onChange={(e) => setScrapType(e.target.value)}
-              className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium"
+            <div
+              data-testid="scrap-reason-section"
+              className="space-y-2 rounded-lg border border-red-200 bg-red-50/40 p-2.5"
             >
-              <option value="quality_defect">质量缺陷</option>
-              <option value="expired">过期报废</option>
-              <option value="damaged">损坏</option>
-              <option value="obsolete">呆滞淘汰</option>
-              <option value="other">其他原因</option>
-            </select>
-          </>
-        ) : null}
+              <div className="text-xs font-bold text-red-900">报废类型与原因（必选/必填）</div>
 
-        <input
-          type="text"
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-          placeholder={mode === 'inv_scrap' ? '报废原因说明' : '业务原因 / 备注'}
-          className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-xs"
-        />
+              <div className="grid grid-cols-3 gap-1.5">
+                {SCRAP_REASON_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => handleSelectReasonPreset(preset.label, preset.scrapType)}
+                    className={`min-h-10 rounded-lg border px-2 py-1.5 text-xs font-semibold ${
+                      selectedReasonPreset === preset.label
+                        ? 'border-red-600 bg-red-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <select
+                aria-label="报废类型"
+                value={scrapType}
+                onChange={(e) => setScrapType(e.target.value)}
+                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium"
+              >
+                <option value="quality_defect">质量缺陷</option>
+                <option value="expired">过期报废</option>
+                <option value="damaged">损坏</option>
+                <option value="obsolete">呆滞淘汰</option>
+                <option value="other">其他原因</option>
+              </select>
+
+              <input
+                type="text"
+                aria-label="报废原因说明"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                onBlur={scanner.focusInputIfNotEditing}
+                placeholder="请补充具体报废原因说明（必填）"
+                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+              />
+            </div>
+          </>
+        ) : (
+          <input
+            type="text"
+            aria-label="业务原因说明"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            onBlur={scanner.focusInputIfNotEditing}
+            placeholder="业务原因 / 备注"
+            className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-xs"
+          />
+        )}
       </div>
 
       <PdaScannedItemsList
@@ -517,7 +645,9 @@ export default function OtherScrapWorkPage() {
             ? '提交其他入库'
             : mode === 'oth_out'
               ? '提交其他出库'
-              : '确认执行报废'
+              : scrapRequireApproval
+                ? '提交报废草稿（待审核）'
+                : '确认执行报废'
         }
         status={submitState.status}
         isLocked={submitState.isLocked}
@@ -534,7 +664,9 @@ export default function OtherScrapWorkPage() {
             ? '其他入库提交成功'
             : mode === 'oth_out'
               ? '其他出库提交成功'
-              : '报废执行提交成功'
+              : scrapRequireApproval
+                ? '报废草稿单已提交待审核'
+                : '报废执行提交成功'
         }
       />
     </PdaShell>
