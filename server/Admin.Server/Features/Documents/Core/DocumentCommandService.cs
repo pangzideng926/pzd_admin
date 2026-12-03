@@ -304,6 +304,15 @@ public sealed class DocumentCommandService(
                 throw new BizException($"执行操作 '{request.Action}' 必须填写意见或原因", 400, 400);
             }
 
+            if (request.Action == DocAction.Reopen && def.SupportsProgress)
+            {
+                doc.RecalculateProgress(def.SupportsProgress);
+                if (doc.Progress == DocProgresses.Completed)
+                {
+                    throw new BizException($"单据「{doc.DocNo}」下游已执行完毕，无需重开", 422, 422);
+                }
+            }
+
             var fromStatus = doc.DocStatus;
             var expectedVersion = doc.Version;
             var paramSnapshot = await TryCreateParamSnapshotAsync(ct);

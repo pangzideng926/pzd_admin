@@ -1200,19 +1200,26 @@ public sealed class LowCodeCommandPipeline(
             throw new BizException("当前页面未启用审核流程", 400, 400);
         }
 
-        // 先读取目标单据状态以精确判定需要 audit 还是 unaudit 权限（如 2 -> 1 属于 unaudit）
+        // 先读取目标单据状态以精确判定需要 audit 还是 unaudit 权限（如 2 -> 1 属于 unaudit，3 -> 2 属于 reopen）
         var previewRecords = await LoadRawHeadersByIdsAsync(config, ids, tenantId, userId);
         if (previewRecords.Count > 0)
         {
             var previewFrom = ReadIntColumn(previewRecords[0], "doc_status", 0);
-            var previewPerm = (previewFrom, request.To) switch
+            if (previewFrom == 3 && (request.To == 2 || (request.To == 0 && !LowCodeTableSchemaHelper.IsAuditEnabled(config))))
             {
-                (1, 0) or (2, 1) => "unaudit",
-                (0, 1) or (1, 2) => "audit",
-                _ when request.To == 0 && LowCodeTableSchemaHelper.IsAuditEnabled(config) => "unaudit",
-                _ => "audit"
-            };
-            await EnsureActionPermissionAsync(userId, tenantId, pageCode, previewPerm, ct);
+                await EnsureAnyActionPermissionAsync(userId, tenantId, pageCode, ["audit", "reopen", "other"], ct);
+            }
+            else
+            {
+                var previewPerm = (previewFrom, request.To) switch
+                {
+                    (1, 0) or (2, 1) => "unaudit",
+                    (0, 1) or (1, 2) => "audit",
+                    _ when request.To == 0 && LowCodeTableSchemaHelper.IsAuditEnabled(config) => "unaudit",
+                    _ => "audit"
+                };
+                await EnsureActionPermissionAsync(userId, tenantId, pageCode, previewPerm, ct);
+            }
         }
         else
         {
@@ -1890,6 +1897,17 @@ public sealed class LowCodeCommandPipeline(
             throw new BizException(handler == "builtin.flow.close" ? "关闭单据必须填写关闭原因" : "重新打开单据必须填写原因", 400, 400);
         }
 
+        if (string.Equals(handler, "builtin.flow.reopen", StringComparison.Ordinal))
+        {
+            foreach (var rec in records)
+            {
+                if (ReadIntColumn(rec, "progress", 0) == 2)
+                {
+                    throw new BizException("单据下游已执行完毕，无需重开", 422, 422);
+                }
+            }
+        }
+
         if (handler is "builtin.flow.unconfirm" or "builtin.flow.unaudit" or "builtin.flow.reject")
         {
             var actionText = handler switch
@@ -2031,45 +2049,48 @@ public sealed class LowCodeCommandPipeline(
             await db.Insertable(opinions).ExecuteCommandAsync(ct);
         }
 
-        // Step 10：流转副作用处理器（无源终审权校验、正向回写、反向冲回、自动关闭/重开、自动推单入队）
-        var resolvedActionConfig = actionConfig ?? new PageActionConfig
+        // Step 10：流转副作用处理器（重开动作恢复已审核状态继续执行余量，不触发逆向冲回与下游引用拦截）
+        if (!string.Equals(handler, "builtin.flow.reopen", StringComparison.Ordinal))
         {
-            Code = handler,
-            Label = actionLabel,
-            Handler = handler
-        };
-        foreach (var rec in records)
-        {
-            var recId = Convert.ToInt64(rec["id"], CultureInfo.InvariantCulture);
-            var typedH = ReadTypedHeaderValues(config, rec);
-            var typedD = await LoadTypedDetailsAsync(config, recId, tenantId);
-            var sideEffectCtx = new CommandPipelineContext
+            var resolvedActionConfig = actionConfig ?? new PageActionConfig
             {
-                CommandType = commandType,
-                PageCode = pageCode,
-                TenantId = tenantId,
-                UserId = userId,
-                OrgId = orgId,
-                OperatorAccount = currentUser.Account ?? TransitionRuntimeExecutionScope.Current?.ActorAccount,
-                Page = page,
-                Config = config,
-                Db = db,
-                RecordId = recId,
-                Ids = [recId],
-                HeaderValues = typedH,
-                BeforeHeaderRow = rec,
-                DetailRows = typedD,
-                ActionCode = resolvedActionConfig.Code,
-                ActionConfig = resolvedActionConfig,
-                FromStatus = (DocStatus)fromStatus,
-                ToStatus = (DocStatus)toStatus,
-                Opinion = opinion,
-                Reason = opinion,
-                ParamSnapshot = paramSnapshot
+                Code = handler,
+                Label = actionLabel,
+                Handler = handler
             };
-            await ExecuteSideEffectsAsync(sideEffectCtx, ct);
-            pendingDiffLogs.AddRange(sideEffectCtx.PendingDiffLogs);
-            pendingOutboxMessages.AddRange(sideEffectCtx.PendingOutboxMessages);
+            foreach (var rec in records)
+            {
+                var recId = Convert.ToInt64(rec["id"], CultureInfo.InvariantCulture);
+                var typedH = ReadTypedHeaderValues(config, rec);
+                var typedD = await LoadTypedDetailsAsync(config, recId, tenantId);
+                var sideEffectCtx = new CommandPipelineContext
+                {
+                    CommandType = commandType,
+                    PageCode = pageCode,
+                    TenantId = tenantId,
+                    UserId = userId,
+                    OrgId = orgId,
+                    OperatorAccount = currentUser.Account ?? TransitionRuntimeExecutionScope.Current?.ActorAccount,
+                    Page = page,
+                    Config = config,
+                    Db = db,
+                    RecordId = recId,
+                    Ids = [recId],
+                    HeaderValues = typedH,
+                    BeforeHeaderRow = rec,
+                    DetailRows = typedD,
+                    ActionCode = resolvedActionConfig.Code,
+                    ActionConfig = resolvedActionConfig,
+                    FromStatus = (DocStatus)fromStatus,
+                    ToStatus = (DocStatus)toStatus,
+                    Opinion = opinion,
+                    Reason = opinion,
+                    ParamSnapshot = paramSnapshot
+                };
+                await ExecuteSideEffectsAsync(sideEffectCtx, ct);
+                pendingDiffLogs.AddRange(sideEffectCtx.PendingDiffLogs);
+                pendingOutboxMessages.AddRange(sideEffectCtx.PendingOutboxMessages);
+            }
         }
 
         // Step 11：AfterStatusAsync
@@ -3731,7 +3752,12 @@ public sealed class LowCodeCommandPipeline(
 
         var perms = await permissionProvider.GetPermissionsAsync(userId, tenantId, ct);
         var basePerm = ResolveDerivedPermission(actionConfig);
-        if (!perms.Contains($"lc:{pageCode}:{basePerm}"))
+        var hasPerm = string.Equals(actionConfig.Handler, "builtin.flow.reopen", StringComparison.Ordinal)
+            ? perms.Contains($"lc:{pageCode}:{basePerm}")
+              || perms.Contains($"lc:{pageCode}:audit")
+              || perms.Contains($"lc:{pageCode}:reopen")
+            : perms.Contains($"lc:{pageCode}:{basePerm}");
+        if (!hasPerm)
         {
             throw new BizException($"当前用户无权执行操作 '{actionConfig.Label}'", 403, 403);
         }
@@ -3739,6 +3765,25 @@ public sealed class LowCodeCommandPipeline(
         if (actionConfig.Standalone && !perms.Contains($"lc:{pageCode}:action:{actionConfig.Code}"))
         {
             throw new BizException($"当前用户无独立操作权限 'lc:{pageCode}:action:{actionConfig.Code}'", 403, 403);
+        }
+    }
+
+    private async Task EnsureAnyActionPermissionAsync(
+        long userId,
+        long tenantId,
+        string pageCode,
+        IReadOnlyList<string> candidateActions,
+        CancellationToken ct)
+    {
+        await Admin.Server.Features.System.Tenants.MesFeatureGuard.EnsurePageAllowedForTenantAsync(db, tenantId, pageCode, ct);
+
+        if (currentUser.IsSuperAdmin || currentUser.IsTenantAdmin || TransitionRuntimeExecutionScope.Current?.SkipPermissionCheck == true)
+            return;
+
+        var perms = await permissionProvider.GetPermissionsAsync(userId, tenantId, ct);
+        if (!candidateActions.Any(a => perms.Contains($"lc:{pageCode}:{a}")))
+        {
+            throw new BizException($"无权执行操作 lc:{pageCode}:{candidateActions[0]}", 403, 403);
         }
     }
 
