@@ -626,7 +626,7 @@ export default function PurchaseWorkPage() {
                   key={doc.id}
                   type="button"
                   onClick={() => void handleSelectTodo(doc)}
-                  className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
+                  className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
                     active
                       ? 'border-blue-600 bg-blue-50 text-blue-950'
                       : 'border-slate-200 bg-slate-50 text-slate-800'

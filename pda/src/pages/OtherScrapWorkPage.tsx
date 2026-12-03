@@ -279,7 +279,7 @@ export default function OtherScrapWorkPage() {
                 key={doc.id}
                 type="button"
                 onClick={() => void handleSelectTodo(doc)}
-                className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs ${
+                className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
                   selectedApply?.id === doc.id
                     ? 'border-orange-600 bg-orange-50'
                     : 'border-slate-200 bg-slate-50'

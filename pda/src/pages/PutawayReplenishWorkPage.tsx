@@ -607,7 +607,7 @@ export default function PutawayReplenishWorkPage() {
                         setActualLocationId(c.locationId);
                         setActualLocationCode(c.locationCode);
                       }}
-                      className={`rounded-md border px-2 py-1 font-mono text-[11px] font-semibold ${
+                      className={`min-h-10 rounded-md border px-3 py-1.5 font-mono text-[11px] font-semibold ${
                         actualLocationId === c.locationId
                           ? 'border-cyan-600 bg-cyan-600 text-white'
                           : 'border-slate-300 bg-white text-slate-700'
@@ -691,7 +691,7 @@ export default function PutawayReplenishWorkPage() {
               <button
                 type="button"
                 onClick={() => void loadReplenishTasks()}
-                className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2.5 py-1 text-cyan-700 hover:bg-cyan-50"
+                className="inline-flex min-h-10 items-center gap-1 rounded-lg px-3 py-2 text-cyan-700 hover:bg-cyan-50"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 刷新
@@ -711,7 +711,7 @@ export default function PutawayReplenishWorkPage() {
                       resetTaskSteps(t);
                       submitState.confirmReset();
                     }}
-                    className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
+                    className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
                       selectedTask?.id === t.id
                         ? 'border-cyan-600 bg-cyan-50'
                         : 'border-slate-200 bg-slate-50'

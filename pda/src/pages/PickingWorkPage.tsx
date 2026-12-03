@@ -526,7 +526,7 @@ export default function PickingWorkPage() {
                 key={item.id}
                 type="button"
                 onClick={() => void handleSelectPick(item)}
-                className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
+                className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
                   selectedPick?.id === item.id
                     ? 'border-sky-600 bg-sky-50'
                     : 'border-slate-200 bg-slate-50'
@@ -666,7 +666,7 @@ export default function PickingWorkPage() {
                         <button
                           type="button"
                           onClick={resetLineScanState}
-                          className="text-xs font-semibold text-slate-500 underline"
+                          className="inline-flex min-h-10 items-center px-2 text-xs font-semibold text-slate-500 underline"
                         >
                           重置当前扫码
                         </button>
@@ -698,7 +698,7 @@ export default function PickingWorkPage() {
                               key={preset}
                               type="button"
                               onClick={() => setShortReason(preset)}
-                              className="rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-semibold text-amber-900"
+                              className="min-h-10 rounded border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-amber-900"
                             >
                               {preset}
                             </button>
@@ -742,7 +742,7 @@ export default function PickingWorkPage() {
                       <button
                         type="button"
                         onClick={() => setMode('pack')}
-                        className="rounded bg-emerald-600 px-2.5 py-1 text-white"
+                        className="min-h-10 rounded bg-emerald-600 px-3 py-1.5 text-white"
                       >
                         去复核打包
                       </button>
@@ -765,7 +765,7 @@ export default function PickingWorkPage() {
                       setSelectedLineId(line.id);
                       resetLineScanState();
                     }}
-                    className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
+                    className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
                       activeLine?.id === line.id
                         ? 'border-sky-600 bg-sky-50'
                         : 'border-slate-200 bg-slate-50'

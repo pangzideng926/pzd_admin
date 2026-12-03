@@ -551,7 +551,7 @@ export default function MesAndonPage() {
             aria-label="刷新安灯呼叫"
             onClick={() => void refreshCalls()}
             disabled={!isOnline || loading}
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 disabled:opacity-50"
+            className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             刷新
@@ -614,7 +614,7 @@ export default function MesAndonPage() {
                         data-testid={`andon-ack-btn-${call.callNo}`}
                         disabled={!isOnline || submitState.isLocked}
                         onClick={() => void handleAcknowledge(call)}
-                        className="flex-1 rounded-lg bg-amber-600 py-2 text-xs font-bold text-white active:bg-amber-700 disabled:bg-slate-300"
+                        className="min-h-10 flex-1 rounded-lg bg-amber-600 py-2 text-xs font-bold text-white active:bg-amber-700 disabled:bg-slate-300"
                       >
                         一键响应
                       </button>
@@ -625,7 +625,7 @@ export default function MesAndonPage() {
                         data-testid={`andon-resolve-btn-${call.callNo}`}
                         disabled={!isOnline || submitState.isLocked}
                         onClick={() => void handleResolve(call)}
-                        className="flex-1 rounded-lg bg-emerald-600 py-2 text-xs font-bold text-white active:bg-emerald-700 disabled:bg-slate-300"
+                        className="min-h-10 flex-1 rounded-lg bg-emerald-600 py-2 text-xs font-bold text-white active:bg-emerald-700 disabled:bg-slate-300"
                       >
                         一键解决
                       </button>

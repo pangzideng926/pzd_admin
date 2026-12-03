@@ -317,7 +317,7 @@ export default function MoveTransferWorkPage() {
                   key={doc.id}
                   type="button"
                   onClick={() => void handleSelectTransfer(doc.id)}
-                  className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
+                  className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
                     selectedTransfer?.id === doc.id
                       ? 'border-teal-600 bg-teal-50'
                       : 'border-slate-200 bg-slate-50'

@@ -195,7 +195,7 @@ export default function StocktakeWorkPage() {
                 key={p.id}
                 type="button"
                 onClick={() => void handleSelectPlan(p)}
-                className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
+                className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
                   selectedPlan?.id === p.id
                     ? 'border-amber-600 bg-amber-50'
                     : 'border-slate-200 bg-slate-50'
