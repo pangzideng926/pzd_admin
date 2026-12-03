@@ -1,6 +1,7 @@
 using Admin.Framework.Persistence;
 using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.Print.Entities;
 using Admin.Server.Features.Quality.Entities;
 using Admin.Server.Features.System.Tenants;
@@ -378,6 +379,260 @@ public sealed class SchemaUpgradeMigrationTests
         {
             (await MesFeatureGuard.IsTenantMesEnabledAsync(db, 2001)).Should().BeFalse();
             (await MesFeatureGuard.IsTenantMesEnabledAsync(db, 2002)).Should().BeTrue();
+        }
+    }
+
+    [Fact]
+    public async Task InitializeAndSeed_OnEarlyPhase1SqliteDatabase_ShouldUpgradeThroughS9IdempotentlyAndPreserveWmsTenant()
+    {
+        var (keepAlive, db) = CreateSharedMemorySqliteDb();
+        using var _ = keepAlive;
+        using var __ = db;
+
+        // 1. 模拟一期早期生产 SQLite 数据库：
+        // 缺少 sys_tenant.enable_mes、inv_balance.expire_date/reserved、
+        // md_bom.doc_status/effective_to/is_default/audited_by/audited_at、
+        // md_routing.material_id/routing_version/doc_status/...、
+        // md_routing_step.work_center_id/qc_checkpoint_type/... 以及 S1-S9 全部新表。
+        db.Ado.ExecuteCommand("""
+            CREATE TABLE "sys_tenant" (
+                "id" INTEGER PRIMARY KEY NOT NULL,
+                "name" TEXT NOT NULL,
+                "code" TEXT NOT NULL,
+                "status" INTEGER NOT NULL,
+                "expire_at" TEXT NULL,
+                "admin_user_id" INTEGER NULL,
+                "remark" TEXT NULL,
+                "created_by" INTEGER NOT NULL,
+                "created_at" TEXT NOT NULL,
+                "updated_by" INTEGER NOT NULL,
+                "updated_at" TEXT NOT NULL,
+                "is_deleted" INTEGER NOT NULL
+            );
+
+            INSERT INTO "sys_tenant" ("id", "name", "code", "status", "expire_at", "admin_user_id", "remark", "created_by", "created_at", "updated_by", "updated_at", "is_deleted")
+            VALUES (9001, '一期纯WMS客户', 'wms_legacy', 1, NULL, NULL, 'phase1-prod', 0, '2026-11-30 00:00:00', 0, '2026-11-30 00:00:00', 0);
+
+            CREATE TABLE "inv_balance" (
+                "id" INTEGER PRIMARY KEY NOT NULL,
+                "material_id" INTEGER NOT NULL,
+                "warehouse_id" INTEGER NOT NULL,
+                "location_id" INTEGER NOT NULL,
+                "lot_no" TEXT NOT NULL,
+                "on_hand" REAL NOT NULL,
+                "locked" REAL NOT NULL,
+                "needs_check" INTEGER NOT NULL,
+                "first_in_date" TEXT NULL,
+                "version" INTEGER NOT NULL,
+                "tenant_id" INTEGER NOT NULL,
+                "created_by" INTEGER NOT NULL,
+                "created_at" TEXT NOT NULL,
+                "updated_by" INTEGER NOT NULL,
+                "updated_at" TEXT NOT NULL,
+                "is_deleted" INTEGER NOT NULL
+            );
+
+            INSERT INTO "inv_balance" ("id", "material_id", "warehouse_id", "location_id", "lot_no", "on_hand", "locked", "needs_check", "first_in_date", "version", "tenant_id", "created_by", "created_at", "updated_by", "updated_at", "is_deleted")
+            VALUES (9101, 7001, 8001, 8101, 'LOT-P1-001', 120.5, 10.0, 0, '2026-11-30 08:00:00', 1, 9001, 1, '2026-11-30 08:00:00', 1, '2026-11-30 08:00:00', 0);
+
+            CREATE TABLE "md_bom" (
+                "id" INTEGER PRIMARY KEY NOT NULL,
+                "org_id" INTEGER NOT NULL,
+                "parent_material_id" INTEGER NOT NULL,
+                "bom_version" TEXT NOT NULL,
+                "effective_date" TEXT NOT NULL,
+                "status" INTEGER NOT NULL,
+                "remark" TEXT NULL,
+                "version" INTEGER NOT NULL,
+                "progress" INTEGER NOT NULL,
+                "tenant_id" INTEGER NOT NULL,
+                "created_by" INTEGER NOT NULL,
+                "created_at" TEXT NOT NULL,
+                "updated_by" INTEGER NOT NULL,
+                "updated_at" TEXT NOT NULL,
+                "is_deleted" INTEGER NOT NULL
+            );
+
+            INSERT INTO "md_bom" ("id", "org_id", "parent_material_id", "bom_version", "effective_date", "status", "remark", "version", "progress", "tenant_id", "created_by", "created_at", "updated_by", "updated_at", "is_deleted")
+            VALUES (9201, 1, 7002, 'V1.0', '2026-11-30 00:00:00', 1, 'phase1-bom', 1, 0, 9001, 1, '2026-11-30 00:00:00', 1, '2026-11-30 00:00:00', 0);
+
+            CREATE TABLE "md_routing" (
+                "id" INTEGER PRIMARY KEY NOT NULL,
+                "org_id" INTEGER NOT NULL,
+                "code" TEXT NOT NULL,
+                "name" TEXT NOT NULL,
+                "status" INTEGER NOT NULL,
+                "remark" TEXT NULL,
+                "version" INTEGER NOT NULL,
+                "progress" INTEGER NOT NULL,
+                "tenant_id" INTEGER NOT NULL,
+                "created_by" INTEGER NOT NULL,
+                "created_at" TEXT NOT NULL,
+                "updated_by" INTEGER NOT NULL,
+                "updated_at" TEXT NOT NULL,
+                "is_deleted" INTEGER NOT NULL
+            );
+
+            INSERT INTO "md_routing" ("id", "org_id", "code", "name", "status", "remark", "version", "progress", "tenant_id", "created_by", "created_at", "updated_by", "updated_at", "is_deleted")
+            VALUES (9301, 1, 'RT-P1-01', '一期默认工艺路线', 1, 'phase1-routing', 1, 0, 9001, 1, '2026-11-30 00:00:00', 1, '2026-11-30 00:00:00', 0);
+
+            CREATE TABLE "md_routing_step" (
+                "id" INTEGER PRIMARY KEY NOT NULL,
+                "org_id" INTEGER NOT NULL,
+                "header_id" INTEGER NOT NULL,
+                "sort" INTEGER NOT NULL,
+                "seq" INTEGER NOT NULL,
+                "operation_id" INTEGER NOT NULL,
+                "is_report" INTEGER NOT NULL,
+                "is_inspect" INTEGER NOT NULL,
+                "std_minutes" REAL NOT NULL,
+                "remark" TEXT NULL,
+                "version" INTEGER NOT NULL,
+                "progress" INTEGER NOT NULL,
+                "tenant_id" INTEGER NOT NULL,
+                "created_by" INTEGER NOT NULL,
+                "created_at" TEXT NOT NULL,
+                "updated_by" INTEGER NOT NULL,
+                "updated_at" TEXT NOT NULL,
+                "is_deleted" INTEGER NOT NULL
+            );
+
+            INSERT INTO "md_routing_step" ("id", "org_id", "header_id", "sort", "seq", "operation_id", "is_report", "is_inspect", "std_minutes", "remark", "version", "progress", "tenant_id", "created_by", "created_at", "updated_by", "updated_at", "is_deleted")
+            VALUES (9401, 1, 9301, 1, 10, 6001, 1, 0, 15.5, 'phase1-step', 1, 0, 9001, 1, '2026-11-30 00:00:00', 1, '2026-11-30 00:00:00', 0);
+            """);
+
+        // 2. 连续执行两次 Initialize + SeedAsync，验证全阶段幂等升级与零异常
+        var act = async () =>
+        {
+            DatabaseInitializer.Initialize(db);
+            await DatabaseSeeder.SeedAsync(db);
+            DatabaseInitializer.Initialize(db);
+            await DatabaseSeeder.SeedAsync(db);
+        };
+        await act.Should().NotThrowAsync();
+
+        // 3. 断言 S1-S9 全部核心新表均已创建
+        string[] expectedStageTables =
+        [
+            // S1: 预留、拣货、波次
+            "inv_reservation",
+            "wms_pick_list",
+            "wms_pick_list_line",
+            "wms_pick_shortage",
+            "wms_pack_record",
+            "wms_wave",
+            "wms_wave_order",
+            // S2: 上架、补货、ABC 循环盘点
+            "wms_putaway_rule",
+            "wms_putaway_log",
+            "wms_replenish_rule",
+            "wms_replenish_task",
+            "wms_material_abc",
+            "wms_cycle_count_rule",
+            "wms_cycle_count_run_log",
+            // S3: BOM 替代料、工作中心、班次、工单
+            "md_bom_substitute",
+            "mes_work_center",
+            "mes_work_center_operation",
+            "mes_shift_calendar",
+            "mes_work_order",
+            "mes_wo_material",
+            "mes_wo_operation",
+            // S4: 生产领退补料、倒扣、WIP
+            "mes_prod_issue",
+            "mes_prod_issue_line",
+            "mes_prod_return",
+            "mes_prod_return_line",
+            "mes_backflush_log",
+            "mes_wip_balance",
+            "mes_wip_ledger",
+            // S5: 派工与报工
+            "mes_dispatch",
+            "mes_report",
+            // S6: 检验方案、AQL 状态、门禁、阶段检验
+            "qm_inspect_plan",
+            "qm_inspect_plan_item",
+            "qm_aql_switch_state",
+            "qm_gate_override",
+            "qm_gate_log",
+            "qm_stage_inspection",
+            "qm_stage_inspection_item",
+            // S7: 完工入库与谱系
+            "mes_completion_receipt",
+            "mes_genealogy",
+            // S8: NC、CAPA、供应商质量
+            "qm_nc",
+            "qm_capa",
+            "qm_capa_action",
+            "qm_supplier_quality",
+            // S9: 设备、停机、点检保养、安灯
+            "mes_equipment",
+            "mes_downtime_log",
+            "mes_maintenance_plan",
+            "mes_maintenance_record",
+            "mes_andon_call"
+        ];
+
+        foreach (var table in expectedStageTables)
+        {
+            db.DbMaintenance.IsAnyTable(table, false)
+                .Should().BeTrue($"升级后应存在 S1-S9 核心物理表 {table}");
+        }
+
+        // 4. 验证存量列补齐及历史数据零破坏
+        db.DbMaintenance.IsAnyColumn("inv_balance", "expire_date", false).Should().BeTrue();
+        db.DbMaintenance.IsAnyColumn("inv_balance", "reserved", false).Should().BeTrue();
+        db.DbMaintenance.IsAnyColumn("md_bom", "doc_status", false).Should().BeTrue();
+        db.DbMaintenance.IsAnyColumn("md_bom", "effective_to", false).Should().BeTrue();
+        db.DbMaintenance.IsAnyColumn("md_routing", "routing_version", false).Should().BeTrue();
+        db.DbMaintenance.IsAnyColumn("md_routing", "doc_status", false).Should().BeTrue();
+        db.DbMaintenance.IsAnyColumn("md_routing_step", "qc_checkpoint_type", false).Should().BeTrue();
+
+        using (db.WithoutTenantFilter())
+        using (db.WithoutDataScopeFilter())
+        {
+            // 纯 WMS 存量租户默认关闭 MES 且零破坏
+            var legacyTenant = await db.Queryable<SysTenant>().Where(t => t.Id == 9001).FirstAsync();
+            legacyTenant.Should().NotBeNull();
+            legacyTenant!.EnableMes.Should().BeFalse();
+            (await MesFeatureGuard.IsTenantMesEnabledAsync(db, 9001)).Should().BeFalse();
+
+            // 存量库存 reserved == 0 且 expire_date 可读写
+            var legacyBalance = await db.Queryable<InvBalance>().Where(b => b.Id == 9101).FirstAsync();
+            legacyBalance.Should().NotBeNull();
+            legacyBalance!.OnHand.Should().Be(120.5m);
+            legacyBalance.Locked.Should().Be(10.0m);
+            legacyBalance.Reserved.Should().Be(0m);
+            legacyBalance.Available.Should().Be(110.5m);
+            legacyBalance.ExpireDate.Should().BeNull();
+
+            var targetExpireDate = new DateTime(2027, 6, 30, 0, 0, 0, DateTimeKind.Utc);
+            await db.Updateable<InvBalance>()
+                .SetColumns(b => new InvBalance { ExpireDate = targetExpireDate })
+                .Where(b => b.Id == 9101)
+                .ExecuteCommandAsync();
+
+            var reloadedBalance = await db.Queryable<InvBalance>().Where(b => b.Id == 9101).FirstAsync();
+            reloadedBalance.Should().NotBeNull();
+            reloadedBalance!.ExpireDate.Should().Be(targetExpireDate);
+            reloadedBalance.Reserved.Should().Be(0m);
+
+            // 存量 BOM / 工艺路线兼容升级
+            var legacyBom = await db.Queryable<MdBom>().Where(b => b.Id == 9201).FirstAsync();
+            legacyBom.Should().NotBeNull();
+            legacyBom!.DocStatus.Should().Be(0);
+            legacyBom.EffectiveTo.Should().BeNull();
+
+            var legacyRouting = await db.Queryable<MdRouting>().Where(r => r.Id == 9301).FirstAsync();
+            legacyRouting.Should().NotBeNull();
+            legacyRouting!.RoutingVersion.Should().Be("V1.0");
+            legacyRouting.DocStatus.Should().Be(0);
+
+            var legacyStep = await db.Queryable<MdRoutingStep>().Where(s => s.Id == 9401).FirstAsync();
+            legacyStep.Should().NotBeNull();
+            legacyStep!.QcCheckpointType.Should().Be("none");
+            legacyStep.SetupMinutes.Should().Be(0m);
+            legacyStep.RunMinutes.Should().Be(0m);
         }
     }
 }
