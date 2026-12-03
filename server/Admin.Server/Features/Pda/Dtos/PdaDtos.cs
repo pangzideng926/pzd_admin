@@ -422,3 +422,50 @@ public sealed class PdaPickPackRequest
     public string? Remark { get; set; }
     public string? BizDedupKey { get; set; }
 }
+
+/// <summary>PDA 上架推荐请求。</summary>
+public sealed class PdaPutawayRecommendRequest
+{
+    public long WarehouseId { get; set; }
+    public long MaterialId { get; set; }
+    public string? LotNo { get; set; }
+    public decimal? Qty { get; set; }
+    public long? ContainerTypeId { get; set; }
+    public long? ExcludeLocationId { get; set; }
+}
+
+/// <summary>PDA 上架确认与覆盖留痕请求。</summary>
+public sealed class PdaPutawayConfirmRequest
+{
+    public long WarehouseId { get; set; }
+    public long MaterialId { get; set; }
+    public string? LotNo { get; set; }
+    public decimal Qty { get; set; }
+    public long? FromLocationId { get; set; }
+    public string? FromLocationCode { get; set; }
+    public long? MatchedRuleId { get; set; }
+    public long? RecommendedLocationId { get; set; }
+    public string? RecommendedLocationCode { get; set; }
+    public long? ActualLocationId { get; set; }
+    public string? ActualLocationCode { get; set; }
+    public string? OverrideReason { get; set; }
+    public string? SourcePage { get; set; }
+    public string? SourceNo { get; set; }
+    public List<Admin.Server.Features.Inventory.Dtos.BarcodePostingSpec>? Barcodes { get; set; }
+    public string? Remark { get; set; }
+    public string? BizDedupKey { get; set; }
+}
+
+/// <summary>PDA 补货任务执行请求。</summary>
+public sealed class PdaReplenishExecuteRequest
+{
+    public long? FromLocationId { get; set; }
+    public string? FromLocationCode { get; set; }
+    public long? ToLocationId { get; set; }
+    public string? ToLocationCode { get; set; }
+    public decimal? Qty { get; set; }
+    public string? LotNo { get; set; }
+    public List<Admin.Server.Features.Inventory.Dtos.BarcodePostingSpec>? Barcodes { get; set; }
+    public string? Remark { get; set; }
+    public string? BizDedupKey { get; set; }
+}

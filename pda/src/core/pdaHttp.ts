@@ -24,6 +24,9 @@ import type {
   PdaPickLineRequest,
   PdaPickPackRequest,
   PdaPickShortageRequest,
+  PdaPutawayConfirmRequest,
+  PdaPutawayRecommendRequest,
+  PdaReplenishExecuteRequest,
   PdaRequestStatusDto,
   PdaScanCheckResultDto,
   PdaScanRequest,
@@ -31,6 +34,9 @@ import type {
   PdaTodoDocDto,
   PickListDetailDto,
   PickListSummaryDto,
+  ConfirmPutawayResultDto,
+  PutawayRecommendResultDto,
+  ReplenishTaskDto,
 } from './pdaTypes';
 
 let navigateToLogin: (() => void) | null = null;
@@ -472,6 +478,47 @@ export const pdaApi = {
   ): Promise<PdaCommandResponseDto<PickListDetailDto>> {
     return pdaHttpClient.post<PdaCommandResponseDto<PickListDetailDto>>(
       `/pda/picking/${encodeURIComponent(id)}/pack`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  recommendPutaway(req: PdaPutawayRecommendRequest): Promise<PutawayRecommendResultDto> {
+    return pdaHttpClient.post<PutawayRecommendResultDto>('/pda/putaway/recommend', req);
+  },
+
+  confirmPutaway(
+    data: PdaPutawayConfirmRequest,
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<ConfirmPutawayResultDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<ConfirmPutawayResultDto>>(
+      '/pda/putaway/confirm',
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  async getReplenishmentTodos(params?: {
+    warehouseId?: string;
+    status?: string;
+    keyword?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<ReplenishTaskDto[]> {
+    const res = await pdaHttpClient.get<PagedResponse<ReplenishTaskDto> | ReplenishTaskDto[]>(
+      '/pda/replenishment/todos',
+      { params },
+    );
+    return Array.isArray(res) ? res : (res.items ?? []);
+  },
+
+  executeReplenishmentTask(
+    id: string,
+    data: PdaReplenishExecuteRequest,
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<ReplenishTaskDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<ReplenishTaskDto>>(
+      `/pda/replenishment/${encodeURIComponent(id)}/execute`,
       data,
       { headers: requireIdempotencyHeaders(idempotencyKey) },
     );

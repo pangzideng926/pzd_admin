@@ -8,6 +8,8 @@ using Admin.Server.Features.Pda.Dtos;
 using Admin.Server.Features.Pda.Services;
 using Admin.Server.Features.Warehouse.Picking.Dtos;
 using Admin.Server.Features.Warehouse.Picking.Entities;
+using Admin.Server.Features.Warehouse.PutawayReplenish.Dtos;
+using Admin.Server.Features.Warehouse.PutawayReplenish.Entities;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Admin.Server.Features.Pda.Controllers;
@@ -266,5 +268,46 @@ public sealed class PdaController(
     {
         var key = idempotencyService.RequireIdempotencyKey(Request);
         return ApiResult.Ok(await pdaAppService.PackPickListAsync(id, request, key, Response, ct));
+    }
+
+    [HttpPost("putaway/recommend")]
+    [Permission(PutawayReplenishPermissions.PutawaySelect)]
+    public async Task<ApiResult<PutawayRecommendResultDto>> RecommendPutaway(
+        [FromBody] PdaPutawayRecommendRequest request,
+        CancellationToken ct)
+        => ApiResult.Ok(await pdaAppService.RecommendPutawayAsync(request, ct));
+
+    [HttpPost("putaway/confirm")]
+    [Permission(PutawayReplenishPermissions.PutawayUpdate)]
+    [OpLog("PDA确认上架", "PDA上架")]
+    public async Task<ApiResult<PdaCommandResponseDto<ConfirmPutawayResultDto>>> ConfirmPutaway(
+        [FromBody] PdaPutawayConfirmRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.ConfirmPutawayAsync(request, key, Response, ct));
+    }
+
+    [HttpGet("replenishment/todos")]
+    [Permission(PutawayReplenishPermissions.ReplenishSelect)]
+    public async Task<ApiResult<PagedResult<ReplenishTaskDto>>> GetReplenishmentTodos(
+        [FromQuery] long? warehouseId = null,
+        [FromQuery] string? status = null,
+        [FromQuery] string? keyword = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken ct = default)
+        => ApiResult.Ok(await pdaAppService.GetReplenishmentTodosAsync(warehouseId, status, keyword, page, pageSize, ct));
+
+    [HttpPost("replenishment/{id:long}/execute")]
+    [Permission(PutawayReplenishPermissions.ReplenishUpdate)]
+    [OpLog("PDA执行补货移库", "PDA补货")]
+    public async Task<ApiResult<PdaCommandResponseDto<ReplenishTaskDto>>> ExecuteReplenishmentTask(
+        long id,
+        [FromBody] PdaReplenishExecuteRequest request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        return ApiResult.Ok(await pdaAppService.ExecuteReplenishmentTaskAsync(id, request, key, Response, ct));
     }
 }

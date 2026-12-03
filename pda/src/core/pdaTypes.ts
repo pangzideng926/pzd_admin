@@ -660,3 +660,129 @@ export interface PdaPickPackRequest {
   remark?: string;
   bizDedupKey?: string;
 }
+
+export interface PutawayCandidateLocationDto {
+  locationId: string;
+  locationCode: string;
+  locationName: string;
+  zone?: string | null;
+  currentQty: number;
+  isEmpty: boolean;
+}
+
+export interface PutawayRecommendResultDto {
+  warehouseId: string;
+  warehouseCode: string;
+  warehouseName: string;
+  materialId: string;
+  materialCode: string;
+  materialName: string;
+  lotNo: string;
+  qty: number;
+  matchedRuleId?: string | null;
+  matchedRuleCode?: string | null;
+  matchedRuleName?: string | null;
+  matchType: string;
+  recommendedLocationId: string;
+  recommendedLocationCode: string;
+  recommendedLocationName: string;
+  recommendedZone?: string | null;
+  candidates: PutawayCandidateLocationDto[];
+}
+
+export interface PdaPutawayRecommendRequest {
+  warehouseId: string;
+  materialId: string;
+  lotNo?: string;
+  qty?: number;
+  containerTypeId?: string;
+  excludeLocationId?: string;
+}
+
+export interface PdaPutawayConfirmRequest {
+  warehouseId: string;
+  materialId: string;
+  lotNo?: string;
+  qty: number;
+  fromLocationId?: string;
+  fromLocationCode?: string;
+  matchedRuleId?: string | null;
+  recommendedLocationId?: string | null;
+  recommendedLocationCode?: string | null;
+  actualLocationId?: string;
+  actualLocationCode?: string;
+  overrideReason?: string;
+  sourcePage?: string;
+  sourceNo?: string;
+  remark?: string;
+  bizDedupKey?: string;
+}
+
+export interface PutawayLogDto {
+  id: string;
+  warehouseId: string;
+  warehouseName: string;
+  materialId: string;
+  materialCode: string;
+  materialName: string;
+  lotNo: string;
+  qty: number;
+  matchedRuleId?: string | null;
+  matchedRuleCode?: string | null;
+  recommendedLocationId?: string | null;
+  recommendedLocationCode?: string | null;
+  actualLocationId: string;
+  actualLocationCode: string;
+  actualLocationName: string;
+  isOverridden: boolean;
+  overrideReason?: string | null;
+  sourcePage?: string | null;
+  sourceNo?: string | null;
+  operatorId: string;
+  operatorName?: string | null;
+  occurredAt: string;
+}
+
+export interface ConfirmPutawayResultDto {
+  log: PutawayLogDto;
+  postingId?: string | null;
+}
+
+export interface ReplenishTaskDto {
+  id: string;
+  taskNo: string;
+  ruleId: string;
+  warehouseId: string;
+  warehouseCode: string;
+  warehouseName: string;
+  materialId: string;
+  materialCode: string;
+  materialName: string;
+  fromLocationId: string;
+  fromLocationCode: string;
+  fromLocationName: string;
+  toLocationId: string;
+  toLocationCode: string;
+  toLocationName: string;
+  lotNo: string;
+  planQty: number;
+  actualQty: number;
+  status: string;
+  movePostingId?: string | null;
+  completedBy?: string | null;
+  completedByName?: string | null;
+  completedAt?: string | null;
+  remark?: string | null;
+  createdAt: string;
+}
+
+export interface PdaReplenishExecuteRequest {
+  fromLocationId?: string;
+  fromLocationCode?: string;
+  toLocationId?: string;
+  toLocationCode?: string;
+  qty?: number;
+  lotNo?: string;
+  remark?: string;
+  bizDedupKey?: string;
+}

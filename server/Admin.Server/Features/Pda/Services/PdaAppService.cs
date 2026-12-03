@@ -30,6 +30,9 @@ using Admin.Server.Features.System.Users.Entities;
 using Admin.Server.Features.Warehouse.Picking.Dtos;
 using Admin.Server.Features.Warehouse.Picking.Entities;
 using Admin.Server.Features.Warehouse.Picking.Services;
+using Admin.Server.Features.Warehouse.PutawayReplenish.Dtos;
+using Admin.Server.Features.Warehouse.PutawayReplenish.Entities;
+using Admin.Server.Features.Warehouse.PutawayReplenish.Services;
 using Admin.Server.Features.Warehouse.Stocktake.Entities;
 using Microsoft.AspNetCore.Http;
 using SqlSugar;
@@ -58,7 +61,9 @@ public sealed partial class PdaAppService(
     PdaBizDedupService bizDedupService,
     ITransitionExecutionService? transitionExecutionService = null,
     IDataScopeContext? dataScopeContext = null,
-    IPickingService? pickingService = null)
+    IPickingService? pickingService = null,
+    IPutawayStrategyService? putawayStrategyService = null,
+    IReplenishmentService? replenishmentService = null)
 {
     public const int MaxManualUnitGenerateQty = 500;
 
@@ -1325,6 +1330,123 @@ public sealed partial class PdaAppService(
     private IPickingService RequirePickingService()
         => pickingService ?? throw new BizException("拣货服务未注册", StatusCodes.Status503ServiceUnavailable, StatusCodes.Status503ServiceUnavailable);
 
+    // ==================== 上架推荐与补货移库（B2-01 / B2-02） ====================
+
+    public async Task<PutawayRecommendResultDto> RecommendPutawayAsync(
+        PdaPutawayRecommendRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await EnsurePermissionAsync(PutawayReplenishPermissions.PutawaySelect, ct);
+        return await RequirePutawayStrategyService().RecommendLocationAsync(new PutawayRecommendRequest
+        {
+            WarehouseId = request.WarehouseId,
+            MaterialId = request.MaterialId,
+            LotNo = request.LotNo,
+            Qty = request.Qty,
+            ContainerTypeId = request.ContainerTypeId,
+            ExcludeLocationId = request.ExcludeLocationId
+        }, ct);
+    }
+
+    public async Task<PdaCommandResponseDto<ConfirmPutawayResultDto>> ConfirmPutawayAsync(
+        PdaPutawayConfirmRequest request,
+        string idempotencyKey,
+        HttpResponse? response = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await EnsurePermissionAsync(PutawayReplenishPermissions.PutawayUpdate, ct);
+        var svc = RequirePutawayStrategyService();
+
+        return await idempotencyService.ExecuteIdempotentAsync(
+            PutawayReplenishTables.PutawayLog,
+            "pda:putaway:confirm",
+            idempotencyKey,
+            request.BizDedupKey,
+            () => svc.ConfirmPutawayAsync(new ConfirmPutawayRequest
+            {
+                WarehouseId = request.WarehouseId,
+                MaterialId = request.MaterialId,
+                LotNo = request.LotNo,
+                Qty = request.Qty,
+                FromLocationId = request.FromLocationId,
+                FromLocationCode = request.FromLocationCode,
+                MatchedRuleId = request.MatchedRuleId,
+                RecommendedLocationId = request.RecommendedLocationId,
+                RecommendedLocationCode = request.RecommendedLocationCode,
+                ActualLocationId = request.ActualLocationId,
+                ActualLocationCode = request.ActualLocationCode,
+                OverrideReason = request.OverrideReason,
+                SourcePage = string.IsNullOrWhiteSpace(request.SourcePage) ? "pda_putaway" : request.SourcePage,
+                SourceNo = request.SourceNo,
+                Barcodes = request.Barcodes,
+                IdempotencyKey = idempotencyKey,
+                Remark = request.Remark
+            }, ct),
+            response,
+            ct);
+    }
+
+    public async Task<PagedResult<ReplenishTaskDto>> GetReplenishmentTodosAsync(
+        long? warehouseId = null,
+        string? status = null,
+        string? keyword = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        await EnsurePermissionAsync(PutawayReplenishPermissions.ReplenishSelect, ct);
+        return await RequireReplenishmentService().GetTasksAsync(new ReplenishTaskPageQuery
+        {
+            WarehouseId = warehouseId,
+            Status = string.IsNullOrWhiteSpace(status)
+                ? $"{ReplenishTaskStatuses.Open},{ReplenishTaskStatuses.InProgress}"
+                : status,
+            Keyword = keyword,
+            Page = page,
+            PageSize = pageSize
+        }, ct);
+    }
+
+    public async Task<PdaCommandResponseDto<ReplenishTaskDto>> ExecuteReplenishmentTaskAsync(
+        long id,
+        PdaReplenishExecuteRequest request,
+        string idempotencyKey,
+        HttpResponse? response = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await EnsurePermissionAsync(PutawayReplenishPermissions.ReplenishUpdate, ct);
+        var svc = RequireReplenishmentService();
+
+        return await idempotencyService.ExecuteIdempotentAsync(
+            PutawayReplenishTables.ReplenishTask,
+            "pda:replenish:execute",
+            idempotencyKey,
+            request.BizDedupKey,
+            () => svc.ExecuteTaskAsync(id, new ExecuteReplenishTaskRequest
+            {
+                FromLocationId = request.FromLocationId,
+                FromLocationCode = request.FromLocationCode,
+                ToLocationId = request.ToLocationId,
+                ToLocationCode = request.ToLocationCode,
+                Qty = request.Qty,
+                LotNo = request.LotNo,
+                Barcodes = request.Barcodes,
+                IdempotencyKey = idempotencyKey,
+                Remark = request.Remark
+            }, ct),
+            response,
+            ct);
+    }
+
+    private IPutawayStrategyService RequirePutawayStrategyService()
+        => putawayStrategyService ?? throw new BizException("上架策略服务未注册", StatusCodes.Status503ServiceUnavailable, StatusCodes.Status503ServiceUnavailable);
+
+    private IReplenishmentService RequireReplenishmentService()
+        => replenishmentService ?? throw new BizException("补货服务未注册", StatusCodes.Status503ServiceUnavailable, StatusCodes.Status503ServiceUnavailable);
+
     // ==================== 内部辅助逻辑 ====================
 
     private async Task<List<MenuTreeNodeDto>> LoadMobileMenusAsync(
@@ -1451,6 +1573,7 @@ public sealed partial class PdaAppService(
                 Title = "库内作业",
                 Items =
                 [
+                    Item("wms_putaway_replenish", "上架与补货", "wms_replenish_task", "/work/putaway-replenish", PutawayReplenishPermissions.PutawaySelect),
                     Item("inv_move", "同仓移库", "inv_move", "/move-transfer?tab=move", "lc:inv_move:create"),
                     Item("inv_transfer", "仓间调拨", "inv_transfer", "/move-transfer?tab=transfer", "lc:inv_transfer:select"),
                     Item("inv_scrap", "报废执行", "inv_scrap", "/other-scrap?tab=scrap", "lc:inv_scrap:create"),

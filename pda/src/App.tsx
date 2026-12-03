@@ -12,6 +12,7 @@ import MoveTransferWorkPage from '@/pages/MoveTransferWorkPage';
 import OtherScrapWorkPage from '@/pages/OtherScrapWorkPage';
 import PickingWorkPage from '@/pages/PickingWorkPage';
 import PurchaseWorkPage from '@/pages/PurchaseWorkPage';
+import PutawayReplenishWorkPage from '@/pages/PutawayReplenishWorkPage';
 import SalesWorkPage from '@/pages/SalesWorkPage';
 import ScanResolvePage from '@/pages/ScanResolvePage';
 import StocktakeWorkPage from '@/pages/StocktakeWorkPage';
@@ -74,6 +75,14 @@ function PdaRoutes() {
         element={
           <RequirePdaAuth>
             <PickingWorkPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/putaway-replenish"
+        element={
+          <RequirePdaAuth>
+            <PutawayReplenishWorkPage />
           </RequirePdaAuth>
         }
       />
