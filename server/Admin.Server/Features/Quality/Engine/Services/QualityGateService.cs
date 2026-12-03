@@ -127,6 +127,27 @@ public sealed class QualityGateService(
         // 5. 无方案或 IQC 免检兜底判断
         if (resolvedPlan is null)
         {
+            if (stage != QmsStages.Iqc && request.InspectionId is > 0)
+            {
+                var (explicitChecked, explicitPassed, explicitInspectId, explicitMessage) =
+                    await EvaluateStageInspectionAsync(tenantId, stage, request, ct);
+                if (explicitChecked && !explicitPassed)
+                {
+                    return await RecordAndReturnAsync(
+                        tenantId,
+                        stage,
+                        request,
+                        allowed: false,
+                        decision: QmsGateDecisions.Blocked,
+                        bypassReason: null,
+                        planId: null,
+                        inspectionId: explicitInspectId ?? request.InspectionId,
+                        message: explicitMessage,
+                        now: now,
+                        ct: ct);
+                }
+            }
+
             if (request.RequirePlan)
             {
                 return await RecordAndReturnAsync(
@@ -192,18 +213,27 @@ public sealed class QualityGateService(
         // 6. 需要检验时核查检验单结论
         if (explicitOutcome == true)
         {
-            return await RecordAndReturnAsync(
-                tenantId,
-                stage,
-                request,
-                allowed: true,
-                decision: QmsGateDecisions.Pass,
-                bypassReason: null,
-                planId: planId,
-                inspectionId: request.InspectionId,
-                message: $"{stage} 检验合格（方案 {resolvedPlan.PlanCode}），质量门禁放行",
-                now: now,
-                ct: ct);
+            var hasExplicitStageRecord = stage != QmsStages.Iqc
+                && request.InspectionId is > 0
+                && db.DbMaintenance.IsAnyTable("qm_stage_inspection", false)
+                && await db.Queryable<QmStageInspection>()
+                    .AnyAsync(x => x.TenantId == tenantId && !x.IsDeleted && x.Id == request.InspectionId.Value, ct);
+
+            if (!hasExplicitStageRecord)
+            {
+                return await RecordAndReturnAsync(
+                    tenantId,
+                    stage,
+                    request,
+                    allowed: true,
+                    decision: QmsGateDecisions.Pass,
+                    bypassReason: null,
+                    planId: planId,
+                    inspectionId: request.InspectionId,
+                    message: $"{stage} 检验合格（方案 {resolvedPlan.PlanCode}），质量门禁放行",
+                    now: now,
+                    ct: ct);
+            }
         }
 
         if (stage == QmsStages.Iqc)
@@ -613,6 +643,8 @@ public sealed class QualityGateService(
             return (false, false, null, string.Empty);
         }
 
+        var normalizedReqLot = string.IsNullOrWhiteSpace(request.LotNo) ? null : request.LotNo.Trim();
+
         QmStageInspection? insp = null;
         if (request.InspectionId is > 0)
         {
@@ -622,6 +654,30 @@ public sealed class QualityGateService(
                             && x.Stage == stage
                             && x.Id == request.InspectionId.Value)
                 .FirstAsync(ct);
+
+            if (insp is null)
+            {
+                return (true, false, null, $"指定的 {stage} 检验单（ID={request.InspectionId.Value}）不存在或阶段不匹配，质量门禁拦截放行");
+            }
+
+            if (insp.MaterialId != request.MaterialId)
+            {
+                return (true, false, insp.Id, $"指定的 {stage} 检验单「{insp.InspectNo}」物料与当前单据不一致，质量门禁拦截放行");
+            }
+
+            if (!IsStageInspectionSourceMatched(stage, insp, request))
+            {
+                return (true, false, insp.Id, $"指定的 {stage} 检验单「{insp.InspectNo}」关联来源单据与当前单据不一致，质量门禁拦截放行");
+            }
+
+            var inspLot = string.IsNullOrWhiteSpace(insp.LotNo) ? null : insp.LotNo.Trim();
+            if (inspLot is not null
+                && (normalizedReqLot is null || !string.Equals(inspLot, normalizedReqLot, StringComparison.OrdinalIgnoreCase)))
+            {
+                var reqLotDisplay = normalizedReqLot ?? "空";
+                return (true, false, insp.Id,
+                    $"指定的 {stage} 检验单「{insp.InspectNo}」批号「{inspLot}」与当前单据批号「{reqLotDisplay}」不一致，质量门禁拦截放行");
+            }
         }
         else if (request.SourceId is > 0)
         {
@@ -636,10 +692,7 @@ public sealed class QualityGateService(
                 .OrderByDescending(x => x.Id)
                 .ToListAsync(ct);
 
-            insp = candidates
-                .OrderByDescending(x => string.Equals(x.Result, QmsStageInspectResults.Pass, StringComparison.OrdinalIgnoreCase))
-                .ThenByDescending(x => x.Id)
-                .FirstOrDefault();
+            insp = SelectBestStageInspection(candidates, normalizedReqLot);
         }
         else if (!string.IsNullOrWhiteSpace(request.SourceNo))
         {
@@ -653,10 +706,7 @@ public sealed class QualityGateService(
                 .OrderByDescending(x => x.Id)
                 .ToListAsync(ct);
 
-            insp = candidates
-                .OrderByDescending(x => string.Equals(x.Result, QmsStageInspectResults.Pass, StringComparison.OrdinalIgnoreCase))
-                .ThenByDescending(x => x.Id)
-                .FirstOrDefault();
+            insp = SelectBestStageInspection(candidates, normalizedReqLot);
         }
 
         if (insp is null)
@@ -672,6 +722,74 @@ public sealed class QualityGateService(
             : $"{stage} 检验单 {insp.InspectNo} 未通过（结论={insp.Result}{(insp.IsWipFrozen && !insp.WipFreezeReleased ? "，在制已冻结" : string.Empty)}），质量门禁拦截放行";
 
         return (true, passed, insp.Id, msg);
+    }
+
+    private static bool IsStageInspectionSourceMatched(
+        string stage,
+        QmStageInspection insp,
+        QualityGateCheckRequest request)
+    {
+        if (request.SourceId is not > 0)
+        {
+            return true;
+        }
+
+        var reqSourceId = request.SourceId.Value;
+        if (stage == QmsStages.Fqc)
+        {
+            if (insp.WorkOrderId is > 0)
+            {
+                return insp.WorkOrderId.Value == reqSourceId;
+            }
+            if (insp.SourceId is > 0)
+            {
+                return insp.SourceId.Value == reqSourceId;
+            }
+            return true;
+        }
+
+        if (stage == QmsStages.Ipqc)
+        {
+            if (insp.WorkOrderId is > 0 || insp.WoOperationId is > 0 || insp.SourceId is > 0)
+            {
+                return insp.WorkOrderId == reqSourceId
+                    || insp.WoOperationId == reqSourceId
+                    || insp.SourceId == reqSourceId;
+            }
+            return true;
+        }
+
+        // OQC 允许检验单关联上游销售订单（sal_order）而门禁来自销售发货单（sal_delivery）的场景
+        if (insp.SourceId is > 0
+            && (string.IsNullOrWhiteSpace(insp.SourcePage)
+                || string.IsNullOrWhiteSpace(request.SourcePage)
+                || string.Equals(insp.SourcePage, request.SourcePage, StringComparison.OrdinalIgnoreCase)))
+        {
+            return insp.SourceId.Value == reqSourceId;
+        }
+
+        return true;
+    }
+
+    private static QmStageInspection? SelectBestStageInspection(
+        IReadOnlyList<QmStageInspection> candidates,
+        string? normalizedReqLot)
+    {
+        IEnumerable<QmStageInspection> filtered = candidates;
+        if (normalizedReqLot is not null)
+        {
+            filtered = candidates.Where(x =>
+                string.IsNullOrWhiteSpace(x.LotNo)
+                || string.Equals(x.LotNo.Trim(), normalizedReqLot, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return filtered
+            .OrderByDescending(x => string.Equals(x.Result, QmsStageInspectResults.Pass, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(x => normalizedReqLot is not null
+                && !string.IsNullOrWhiteSpace(x.LotNo)
+                && string.Equals(x.LotNo.Trim(), normalizedReqLot, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(x => x.Id)
+            .FirstOrDefault();
     }
 
     private static bool? EvaluateExplicitConclusion(string? conclusion, bool? passed)

@@ -18,6 +18,7 @@ using Admin.Server.Features.Mes.WorkOrders.Entities;
 using Admin.Server.Features.Quality.Engine;
 using Admin.Server.Features.Quality.Engine.Entities;
 using Admin.Server.Features.Quality.Engine.Services;
+using Admin.Server.Features.Quality.StageInspections.Entities;
 using Admin.Server.Features.System.Params;
 using Admin.Server.Features.System.SerialRules;
 using Admin.Server.Features.System.Tenants;
@@ -438,6 +439,46 @@ public sealed class MesCompletionService(
             var effectiveFqcConclusion = MesCompletionHelper.NormalizeOptional(request?.FqcConclusion) ?? receipt.FqcConclusion;
             var effectiveFqcPassed = request?.FqcPassed;
 
+            // 显式指定 FQC 检验单时的兜底校验（即使门禁开关关闭或同时传入结论，也禁止跨批号/跨工单/跨物料放行）
+            if (effectiveFqcId is > 0 && db.DbMaintenance.IsAnyTable("qm_stage_inspection", false))
+            {
+                var explicitFqc = await db.Queryable<QmStageInspection>()
+                    .Where(x => x.TenantId == tenantId && !x.IsDeleted && x.Stage == QmsStages.Fqc && x.Id == effectiveFqcId.Value)
+                    .FirstAsync(ct);
+
+                if (explicitFqc is not null)
+                {
+                    if (explicitFqc.MaterialId != wo.MaterialId)
+                    {
+                        throw new BizException(
+                            $"指定的 FQC 检验单「{explicitFqc.InspectNo}」物料与工单成品物料不一致，质量门禁拦截放行",
+                            StatusCodes.Status422UnprocessableEntity,
+                            StatusCodes.Status422UnprocessableEntity);
+                    }
+
+                    if ((explicitFqc.WorkOrderId is > 0 && explicitFqc.WorkOrderId.Value != wo.Id)
+                        || (explicitFqc.WorkOrderId is not > 0 && explicitFqc.SourceId is > 0 && explicitFqc.SourceId.Value != wo.Id))
+                    {
+                        throw new BizException(
+                            $"指定的 FQC 检验单「{explicitFqc.InspectNo}」关联工单与当前完工入库工单不一致，质量门禁拦截放行",
+                            StatusCodes.Status422UnprocessableEntity,
+                            StatusCodes.Status422UnprocessableEntity);
+                    }
+
+                    var inspLot = string.IsNullOrWhiteSpace(explicitFqc.LotNo) ? null : explicitFqc.LotNo.Trim();
+                    var receiptLot = string.IsNullOrWhiteSpace(receipt.LotNo) ? null : receipt.LotNo.Trim();
+                    if (inspLot is not null
+                        && (receiptLot is null || !string.Equals(inspLot, receiptLot, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var receiptLotDisplay = receiptLot ?? "空";
+                        throw new BizException(
+                            $"指定的 FQC 检验单「{explicitFqc.InspectNo}」批号「{inspLot}」与当前单据批号「{receiptLotDisplay}」不一致，质量门禁拦截放行",
+                            StatusCodes.Status422UnprocessableEntity,
+                            StatusCodes.Status422UnprocessableEntity);
+                    }
+                }
+            }
+
             if (!effectiveFqcPassed.HasValue && string.IsNullOrWhiteSpace(effectiveFqcConclusion) && effectiveFqcId is > 0)
             {
                 if (db.DbMaintenance.IsAnyTable("qm_gate_log", false))
@@ -459,6 +500,7 @@ public sealed class MesCompletionService(
                 SourceId = wo.Id,
                 SourceNo = wo.WoNo,
                 MaterialId = wo.MaterialId,
+                LotNo = receipt.LotNo,
                 InspectionId = effectiveFqcId,
                 InspectionConclusion = effectiveFqcConclusion,
                 InspectionPassed = effectiveFqcPassed

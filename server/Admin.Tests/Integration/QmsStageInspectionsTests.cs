@@ -1050,4 +1050,142 @@ public sealed class QmsStageInspectionsTests
         (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/start", token, new { workOrderId = wo2Id, woOperationId = wo2Op20Id, startQty = 10m }))).StatusCode.Should().Be(HttpStatusCode.OK);
         (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/complete", token, new { workOrderId = wo2Id, woOperationId = wo2Op20Id, goodQty = 10m, ngQty = 0m, scrapQty = 0m, workMinutes = 15m }))).StatusCode.Should().Be(HttpStatusCode.OK);
     }
+
+    [Fact]
+    public async Task QualityGate_FqcStageInspection_ShouldEnforceLotNoAndSourceMatch()
+    {
+        using var app = new StageInspectionsAppFactory();
+        await app.InitializeAsync();
+        await app.SetTenantMesEnabledAsync(true);
+        var client = app.CreateClient();
+        var token = await LoginAdminAsync(client);
+        var fx = await SeedMasterAsync(app, initialStockQty: 100m);
+
+        await CreateAndAuditPlanAsync(client, token, "FQC", fx.MaterialId, fx.InspectItemMeasureId, fx.InspectItemAppearId, samplingMode: "fixed", fixedQty: 2m);
+
+        var routingRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_routing", token, new
+        {
+            code = $"RT-LOT-{Guid.NewGuid():N}"[..14],
+            name = "FQC批号门禁工艺",
+            material_id = fx.MaterialId.ToString(CultureInfo.InvariantCulture),
+            routing_version = "V1.0",
+            effective_from = "2026-01-01",
+            is_default = true,
+            status = 1,
+            steps = new object[]
+            {
+                new { seq = 10, operation_id = fx.Op1Id.ToString(CultureInfo.InvariantCulture), work_center_id = fx.WorkCenterId.ToString(CultureInfo.InvariantCulture), qc_checkpoint_type = "none", is_report = true, is_inspect = false }
+            }
+        }));
+        var routingId = ReadLong(JsonSerializer.Deserialize<JsonElement>(await routingRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data").GetProperty("id"));
+        (await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/routing/{routingId}/audit", token))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var woRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/work-orders", token, new
+        {
+            materialId = fx.MaterialId,
+            planQty = 20m,
+            routingId,
+            workCenterId = fx.WorkCenterId,
+            releaseImmediately = true
+        }));
+        var woData = JsonSerializer.Deserialize<JsonElement>(await woRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        var woId = ReadLong(woData.GetProperty("id"));
+        var woNo = woData.GetProperty("woNo").GetString()!;
+
+        var fqcRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/qms/stage-inspections", token, new CreateStageInspectionRequest
+        {
+            Stage = "FQC",
+            WorkOrderId = woId,
+            LotNo = "QA-FG-LOT-003",
+            LotQty = 20m
+        }));
+        var fqc = JsonSerializer.Deserialize<ApiResult<StageInspectionDto>>(await fqcRes.Content.ReadAsStringAsync(), JsonOptions)!.Data!;
+
+        (await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/qms/stage-inspections/{fqc.Id}/judge", token, new JudgeStageInspectionRequest
+        {
+            Result = "pass",
+            QualifiedQty = fqc.SampleQty,
+            UnqualifiedQty = 0m
+        }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        async Task<QualityGateResult> CheckGateAsync(QualityGateCheckRequest req)
+        {
+            var res = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/qms/gates/check", token, req));
+            var raw = await res.Content.ReadAsStringAsync();
+            res.StatusCode.Should().Be(HttpStatusCode.OK, raw);
+            return JsonSerializer.Deserialize<ApiResult<QualityGateResult>>(raw, JsonOptions)!.Data!;
+        }
+
+        // 1. 显式传入 InspectionId 且批号不一致 -> Blocked
+        var mismatchExplicit = await CheckGateAsync(new QualityGateCheckRequest
+        {
+            Stage = "FQC",
+            MaterialId = fx.MaterialId,
+            SourcePage = "mes_work_order",
+            SourceId = woId,
+            SourceNo = woNo,
+            LotNo = "003B",
+            InspectionId = fqc.Id
+        });
+        mismatchExplicit.Allowed.Should().BeFalse();
+        mismatchExplicit.Decision.Should().Be("Blocked");
+        mismatchExplicit.Message.Should().Contain("QA-FG-LOT-003").And.Contain("003B");
+
+        // 2. 自动查找且传入不匹配的 LotNo -> Blocked
+        var mismatchAuto = await CheckGateAsync(new QualityGateCheckRequest
+        {
+            Stage = "FQC",
+            MaterialId = fx.MaterialId,
+            SourcePage = "mes_work_order",
+            SourceId = woId,
+            SourceNo = woNo,
+            LotNo = "003B"
+        });
+        mismatchAuto.Allowed.Should().BeFalse();
+        mismatchAuto.Decision.Should().Be("Blocked");
+
+        // 3. 批号一致（忽略大小写和前后空格）-> Pass
+        var matched = await CheckGateAsync(new QualityGateCheckRequest
+        {
+            Stage = "FQC",
+            MaterialId = fx.MaterialId,
+            SourcePage = "mes_work_order",
+            SourceId = woId,
+            SourceNo = woNo,
+            LotNo = " qa-fg-lot-003 ",
+            InspectionId = fqc.Id
+        });
+        matched.Allowed.Should().BeTrue();
+        matched.Decision.Should().Be("Pass");
+        matched.InspectionId.Should().Be(fqc.Id);
+
+        // 4. 整单通用 FQC（LotNo 为空）可放行指定批号 003B
+        var genericFqcRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/qms/stage-inspections", token, new CreateStageInspectionRequest
+        {
+            Stage = "FQC",
+            WorkOrderId = woId,
+            LotNo = null,
+            LotQty = 20m
+        }));
+        var genericFqc = JsonSerializer.Deserialize<ApiResult<StageInspectionDto>>(await genericFqcRes.Content.ReadAsStringAsync(), JsonOptions)!.Data!;
+        (await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/qms/stage-inspections/{genericFqc.Id}/judge", token, new JudgeStageInspectionRequest
+        {
+            Result = "pass",
+            QualifiedQty = genericFqc.SampleQty,
+            UnqualifiedQty = 0m
+        }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var allowedByGeneric = await CheckGateAsync(new QualityGateCheckRequest
+        {
+            Stage = "FQC",
+            MaterialId = fx.MaterialId,
+            SourcePage = "mes_work_order",
+            SourceId = woId,
+            SourceNo = woNo,
+            LotNo = "003B"
+        });
+        allowedByGeneric.Allowed.Should().BeTrue();
+        allowedByGeneric.Decision.Should().Be("Pass");
+        allowedByGeneric.InspectionId.Should().Be(genericFqc.Id);
+    }
 }

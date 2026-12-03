@@ -246,6 +246,7 @@ public sealed class QualityGateCheckRequest
     public string? SourcePage { get; set; }
     public long? SourceId { get; set; }
     public string? SourceNo { get; set; }
+    public string? LotNo { get; set; }
     public long? InspectionId { get; set; }
     public string? InspectionConclusion { get; set; }
     public bool? InspectionPassed { get; set; }
