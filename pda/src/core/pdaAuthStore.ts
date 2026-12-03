@@ -4,7 +4,7 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import type { MenuTreeNode, TokenPair, UserProfile } from '@shared/api/types';
 import { MenuClient } from '@shared/api/types';
 import { filterMenusByClient, hasPermission } from '@shared/auth/permissions';
-import type { PdaBootstrapDto, PdaMeResponse } from './pdaTypes';
+import type { PdaBootstrapDto, PdaMeResponse, PdaSystemParamsDto } from './pdaTypes';
 
 export interface PdaAuthState {
   accessToken: string | null;
@@ -16,7 +16,7 @@ export interface PdaAuthState {
   activeTenantId: string | null;
   tenantCode: string;
   todoCounts: Record<string, number>;
-  params: Record<string, unknown>;
+  params: PdaSystemParamsDto;
   meLoaded: boolean;
   isOnline: boolean;
 
@@ -116,6 +116,7 @@ export const usePdaAuthStore = create<PdaAuthState>()(
         activeTenantId: state.activeTenantId,
         tenantCode: state.tenantCode,
         user: state.user,
+        params: state.params,
       }),
     },
   ),

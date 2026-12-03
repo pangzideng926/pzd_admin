@@ -4,12 +4,21 @@ export type PdaMeResponse = MeResponse & {
   enableMes?: boolean;
 };
 
+export interface PdaSystemParamsDto {
+  docAutoAudit?: boolean;
+  invFifoLevel?: string;
+  stocktakeRecountThreshold?: number;
+  stocktakeBlindCount?: boolean;
+  scrapPdaRequireApproval?: boolean;
+  [key: string]: unknown;
+}
+
 export interface PdaBootstrapDto {
   user: UserProfile;
   permissions: string[];
   menus: MenuTreeNode[];
   todoCounts?: Record<string, number>;
-  params?: Record<string, unknown>;
+  params?: PdaSystemParamsDto;
   enableMes?: boolean;
 }
 
@@ -28,6 +37,8 @@ export interface PdaCommandResponseDto<T = unknown> {
   duplicated?: boolean;
   idempotencyKey?: string;
   docNo?: string | null;
+  diffDocId?: string | null;
+  diffDocNo?: string | null;
   data?: T;
   result?: T;
   document?: PdaDocumentDetailDto;
@@ -466,14 +477,46 @@ export interface PdaStocktakeCountItem {
   lineId: string;
   firstCountQty?: number | null;
   recountQty?: number | null;
+  diffReason?: string;
   remark?: string;
 }
 
-/** 与后端 PdaStocktakeCountRequest 对齐：服务端只读取 lines/submit/remark/expectedVersion。 */
+/** 与后端 PdaStocktakeCountRequest 对齐：支持表头与行级 diffReason 透传至差异单。 */
 export interface PdaStocktakeCountRequest {
   expectedVersion?: number;
   lines: PdaStocktakeCountItem[];
   submit: boolean;
+  diffReason?: string;
+  remark?: string;
+}
+
+export interface PdaStocktakeDiffReasonLine {
+  lineId: string;
+  diffReason?: string;
+}
+
+export interface PdaAuditStocktakeDiffRequest {
+  expectedVersion?: number;
+  diffReason?: string;
+  lines?: PdaStocktakeDiffReasonLine[];
+}
+
+export interface PdaStocktakeCountResultDto {
+  document?: PdaDocumentDetailDto;
+  diffDocId?: string | null;
+  diffDocNo?: string | null;
+  docNo?: string | null;
+}
+
+export interface PdaBindInStockBarcodeRequest {
+  materialId: string;
+  warehouseId: string;
+  locationId: string;
+  lotNo?: string;
+  kind: 'lot' | 'unit';
+  totalQty: number;
+  perPackQty?: number;
+  produceDate?: string;
   remark?: string;
 }
 

@@ -13,7 +13,9 @@ import type {
   LookupMaterialDto,
   LookupWarehouseDto,
   PagedResponse,
+  PdaAuditStocktakeDiffRequest,
   PdaAvailableLotDto,
+  PdaBindInStockBarcodeRequest,
   PdaBootstrapDto,
   PdaCommandResponseDto,
   PdaDocLineDto,
@@ -34,6 +36,7 @@ import type {
   PdaScanCheckResultDto,
   PdaScanRequest,
   PdaStocktakeCountRequest,
+  PdaStocktakeCountResultDto,
   PdaTodoDocDto,
   PickListDetailDto,
   PickListSummaryDto,
@@ -355,9 +358,32 @@ export const pdaApi = {
     planId: string,
     data: PdaStocktakeCountRequest,
     idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<PdaStocktakeCountResultDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<PdaStocktakeCountResultDto>>(
+      `/pda/stocktake/${encodeURIComponent(planId)}/count`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  auditStocktakeDiff(
+    diffId: string,
+    data: PdaAuditStocktakeDiffRequest,
+    idempotencyKey: string,
   ): Promise<PdaCommandResponseDto<PdaDocumentDetailDto>> {
     return pdaHttpClient.post<PdaCommandResponseDto<PdaDocumentDetailDto>>(
-      `/pda/stocktake/${encodeURIComponent(planId)}/count`,
+      `/pda/stocktake/diffs/${encodeURIComponent(diffId)}/audit`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  bindInStockBarcode(
+    data: PdaBindInStockBarcodeRequest,
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<BarcodeGenerateResultDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<BarcodeGenerateResultDto>>(
+      '/pda/barcodes/bind-in-stock',
       data,
       { headers: requireIdempotencyHeaders(idempotencyKey) },
     );
