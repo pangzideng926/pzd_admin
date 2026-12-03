@@ -1050,4 +1050,181 @@ public sealed class LowCodeExcelExportImportTests
             }
         }
     }
+
+    [Fact]
+    public async Task ImportExecute_PartialMode_MasterDetailMixedValidAndInvalidRows_DefaultAndExplicitGroup_ShouldIsolateRowErrors()
+    {
+        using var app = new SeededAppFactory();
+        var client = app.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, "default", "admin", "Admin@123");
+        await CreateAndPublishAsync(client, adminToken, BuildImportOrderConfig("po_imp_mix", "none"));
+
+        // 1. 默认分组（未指定 groupByColumn）：含 2 条好行 + 3 条不同类型坏行（格式错 + 两条运行时校验错）
+        var defaultGroupXlsx = BuildXlsxBytes(dt =>
+        {
+            dt.Columns.Add("订单编号");
+            dt.Columns.Add("客户名称");
+            dt.Columns.Add("商品编码");
+            dt.Columns.Add("数量");
+            dt.Columns.Add("单价");
+
+            dt.Rows.Add("PO-MIX-DEF", "客户A", "SKU-GOOD-1", "2", "100");
+            dt.Rows.Add("PO-MIX-DEF", "客户A", "SKU-BAD-NEG", "-1", "50");
+            dt.Rows.Add("PO-MIX-DEF", "客户A", "SKU-BAD-FMT", "3", "not-a-price");
+            dt.Rows.Add("PO-MIX-DEF", "客户A", "SKU-BAD-ZERO", "0", "20");
+            dt.Rows.Add("PO-MIX-DEF", "客户A", "SKU-GOOD-2", "4", "25");
+        });
+
+        var defaultGroupOptions = JsonSerializer.Serialize(new
+        {
+            headerMapping = new Dictionary<string, string>
+            {
+                ["order_no"] = "订单编号",
+                ["customer"] = "客户名称"
+            },
+            detailCode = "lines",
+            detailMapping = new Dictionary<string, string>
+            {
+                ["sku"] = "商品编码",
+                ["qty"] = "数量",
+                ["price"] = "单价"
+            },
+            mode = "partial"
+        });
+
+        var defRes = await client.SendAsync(AuthorizedMultipart(
+            "/api/v1/lc/po_imp_mix/import/execute",
+            adminToken,
+            defaultGroupXlsx,
+            "default_group_mix.xlsx",
+            defaultGroupOptions));
+        var defRaw = await defRes.Content.ReadAsStringAsync();
+        defRes.StatusCode.Should().Be(HttpStatusCode.OK, defRaw);
+
+        var defData = JsonDocument.Parse(defRaw).RootElement.GetProperty("data");
+        defData.GetProperty("status").GetString().Should().Be("Partial", defRaw);
+        defData.GetProperty("totalRows").GetInt32().Should().Be(5, defRaw);
+        defData.GetProperty("successRows").GetInt32().Should().Be(2, defRaw);
+        defData.GetProperty("failedRows").GetInt32().Should().Be(3, defRaw);
+
+        var defErrors = defData.GetProperty("errors").EnumerateArray().ToList();
+        defErrors.Should().HaveCount(3, defRaw);
+        defErrors.Select(e => e.GetProperty("rowNumber").GetInt32()).Should().ContainInOrder(3, 4, 5);
+        defErrors[0].GetProperty("reason").GetString().Should().Contain("数量必须大于 0");
+        defErrors[1].GetProperty("reason").GetString().Should().Contain("有效数字");
+        defErrors[2].GetProperty("reason").GetString().Should().Contain("数量必须大于 0");
+
+        var listAfterDef = (await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/po_imp_mix/page", adminToken, new { page = 1, pageSize = 20 })))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        listAfterDef.Should().ContainSingle("默认分组应合并 2 条好行创建 1 张单据");
+        listAfterDef[0].GetProperty("order_no").GetString().Should().Be("PO-MIX-DEF");
+        listAfterDef[0].GetProperty("total_amount").GetDecimal().Should().Be(300m);
+
+        var defDocId = listAfterDef[0].GetProperty("id").GetString()!;
+        var defLines = (await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/lc/po_imp_mix/{defDocId}", adminToken)))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("lines").EnumerateArray().ToList();
+        defLines.Select(l => l.GetProperty("sku").GetString()!).Should().Equal("SKU-GOOD-1", "SKU-GOOD-2");
+
+        // 2. 显式分组：组 A 全是坏行（2条），组 B 混合 1 坏行 + 2 好行 -> 组 A 不建单但报全部 2 条错，组 B 建 1 单（含 2 好行）并报 1 条错
+        var explicitGroupXlsx = BuildXlsxBytes(dt =>
+        {
+            dt.Columns.Add("订单编号");
+            dt.Columns.Add("客户名称");
+            dt.Columns.Add("商品编码");
+            dt.Columns.Add("数量");
+            dt.Columns.Add("单价");
+
+            dt.Rows.Add("PO-GRP-ALLBAD", "全坏客户", "SKU-AB-1", "-2", "10");
+            dt.Rows.Add("PO-GRP-ALLBAD", "全坏客户", "SKU-AB-2", "1", "bad");
+            dt.Rows.Add("PO-GRP-MIX", "混合客户", "SKU-MX-BAD", "0", "30");
+            dt.Rows.Add("PO-GRP-MIX", "混合客户", "SKU-MX-1", "3", "40");
+            dt.Rows.Add("PO-GRP-MIX", "混合客户", "SKU-MX-2", "2", "50");
+        });
+
+        var explicitOptions = JsonSerializer.Serialize(new
+        {
+            headerMapping = new Dictionary<string, string>
+            {
+                ["order_no"] = "订单编号",
+                ["customer"] = "客户名称"
+            },
+            detailCode = "lines",
+            detailMapping = new Dictionary<string, string>
+            {
+                ["sku"] = "商品编码",
+                ["qty"] = "数量",
+                ["price"] = "单价"
+            },
+            groupByColumn = "订单编号",
+            mode = "partial"
+        });
+
+        var expRes = await client.SendAsync(AuthorizedMultipart(
+            "/api/v1/lc/po_imp_mix/import/execute",
+            adminToken,
+            explicitGroupXlsx,
+            "explicit_group_mix.xlsx",
+            explicitOptions));
+        var expRaw = await expRes.Content.ReadAsStringAsync();
+        expRes.StatusCode.Should().Be(HttpStatusCode.OK, expRaw);
+
+        var expData = JsonDocument.Parse(expRaw).RootElement.GetProperty("data");
+        expData.GetProperty("status").GetString().Should().Be("Partial", expRaw);
+        expData.GetProperty("totalRows").GetInt32().Should().Be(5, expRaw);
+        expData.GetProperty("successRows").GetInt32().Should().Be(2, expRaw);
+        expData.GetProperty("failedRows").GetInt32().Should().Be(3, expRaw);
+        var expErrors = expData.GetProperty("errors").EnumerateArray().ToList();
+        expErrors.Select(e => e.GetProperty("rowNumber").GetInt32()).Should().ContainInOrder(2, 3, 4);
+
+        var listAfterExp = (await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/po_imp_mix/page", adminToken, new { page = 1, pageSize = 20 })))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        listAfterExp.Should().HaveCount(2);
+        listAfterExp.Should().NotContain(x => x.GetProperty("order_no").GetString() == "PO-GRP-ALLBAD");
+        var mixHdr = listAfterExp.Single(x => x.GetProperty("order_no").GetString() == "PO-GRP-MIX");
+        mixHdr.GetProperty("total_amount").GetDecimal().Should().Be(220m);
+
+        // 3. strict / rollback 模式原有整批回滚语义保持不变
+        var strictXlsx = BuildXlsxBytes(dt =>
+        {
+            dt.Columns.Add("订单编号");
+            dt.Columns.Add("客户名称");
+            dt.Columns.Add("商品编码");
+            dt.Columns.Add("数量");
+            dt.Columns.Add("单价");
+            dt.Rows.Add("PO-STRICT-1", "严格客户", "SKU-S-1", "5", "10");
+            dt.Rows.Add("PO-STRICT-1", "严格客户", "SKU-S-2", "-1", "10");
+        });
+        var strictOptions = JsonSerializer.Serialize(new
+        {
+            headerMapping = new Dictionary<string, string>
+            {
+                ["order_no"] = "订单编号",
+                ["customer"] = "客户名称"
+            },
+            detailCode = "lines",
+            detailMapping = new Dictionary<string, string>
+            {
+                ["sku"] = "商品编码",
+                ["qty"] = "数量",
+                ["price"] = "单价"
+            },
+            mode = "strict"
+        });
+
+        var strictRes = await client.SendAsync(AuthorizedMultipart(
+            "/api/v1/lc/po_imp_mix/import/execute",
+            adminToken,
+            strictXlsx,
+            "strict_mix.xlsx",
+            strictOptions));
+        strictRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var strictData = JsonDocument.Parse(await strictRes.Content.ReadAsStringAsync()).RootElement.GetProperty("data");
+        strictData.GetProperty("status").GetString().Should().Be("Failed");
+        strictData.GetProperty("successRows").GetInt32().Should().Be(0);
+        strictData.GetProperty("failedRows").GetInt32().Should().Be(2);
+
+        var listAfterStrict = (await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/po_imp_mix/page", adminToken, new { page = 1, pageSize = 20 })))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items").EnumerateArray().ToList();
+        listAfterStrict.Should().HaveCount(2);
+    }
 }

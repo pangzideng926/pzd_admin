@@ -200,6 +200,7 @@ public sealed class LowCodeImportService(
 
         var suggestedMapping = BuildSuggestedMapping(
             parsed.Columns,
+            parsed.Rows,
             headerFieldConfigs,
             config.Details?.FirstOrDefault(),
             fieldPermissions);
@@ -286,35 +287,35 @@ public sealed class LowCodeImportService(
         var totalRows = parsed.Rows.Count;
         var successRows = 0;
 
-        // 1. 构造待提交分组（主从分组模式按 groupByColumn 分组，单表头模式每行一组）
+        // 1. 构造待提交分组（主从分组模式按 groupByColumn 分组，未指定时使用默认单组；单表头模式每行一组）
         var (groups, groupConstructionErrors) = BuildImportGroups(parsed.Rows, mapping);
         rowErrors.AddRange(groupConstructionErrors);
 
-        // 2. 预先执行值转换与反向标签映射，收集格式级错误
-        var preparedGroups = new List<(ImportGroup Group, JsonElement Body)>();
-        foreach (var group in groups)
-        {
-            if (TryBuildGroupJsonBody(
-                    group,
-                    mapping,
-                    mappedHeaderFields,
-                    mappedDetailFields,
-                    dictLabelToValue,
-                    lookupReverseMaps,
-                    out var body,
-                    out var conversionErrors))
-            {
-                preparedGroups.Add((group, body));
-            }
-            else
-            {
-                rowErrors.AddRange(conversionErrors);
-            }
-        }
-
-        // 3. 写入数据库（partial 逐组提交；rollback / strict / 主数据模式在事务内全量校验所有行并收集全部错误，遇错全回滚）
         if (isRollbackMode)
         {
+            // 2. 预先执行值转换与反向标签映射，收集格式级错误
+            var preparedGroups = new List<(ImportGroup Group, JsonElement Body)>();
+            foreach (var group in groups)
+            {
+                if (TryBuildGroupJsonBody(
+                        group,
+                        mapping,
+                        mappedHeaderFields,
+                        mappedDetailFields,
+                        dictLabelToValue,
+                        lookupReverseMaps,
+                        out var body,
+                        out var conversionErrors))
+                {
+                    preparedGroups.Add((group, body));
+                }
+                else
+                {
+                    rowErrors.AddRange(conversionErrors);
+                }
+            }
+
+            // 3. rollback / strict / 主数据模式在事务内全量校验所有行并收集全部错误，遇错全回滚
             var batchDiffLogs = new List<DiffLogEntry>();
             await db.Ado.BeginTranAsync();
             try
@@ -381,26 +382,39 @@ public sealed class LowCodeImportService(
         }
         else
         {
-            foreach (var (group, body) in preparedGroups)
+            // 2. partial 模式按行粒度执行字段转换与反向映射，剔除坏行并保留组内全部好行
+            var preparedPartialGroups = new List<PreparedPartialGroup>();
+            foreach (var group in groups)
             {
-                try
+                if (TryPreparePartialGroup(
+                        group,
+                        mapping,
+                        mappedHeaderFields,
+                        mappedDetailFields,
+                        dictLabelToValue,
+                        lookupReverseMaps,
+                        out var preparedGroup,
+                        out var conversionErrors))
                 {
-                    await runtimeService.CreateWithOptionsAsync(
-                        code,
-                        body,
-                        new RuntimeCreateOptions
-                        {
-                            ActionName = "导入",
-                            UseExistingTransaction = false,
-                            SkipPermissionCheck = true
-                        },
-                        ct);
-                    successRows += group.Rows.Count;
+                    preparedPartialGroups.Add(preparedGroup!);
                 }
-                catch (Exception ex) when (ex is ValidationException or BizException or SqliteException)
+
+                if (conversionErrors.Count > 0)
                 {
-                    rowErrors.AddRange(MapCreateExceptionToRowErrors(group, mapping.DetailConfig?.Code, ex));
+                    rowErrors.AddRange(conversionErrors);
                 }
+            }
+
+            // 3. partial 逐组提交；遇运行时校验或业务异常时按行探针隔离坏行，将同组剩余好行重组入账
+            foreach (var preparedGroup in preparedPartialGroups)
+            {
+                successRows += await ExecutePartialGroupAsync(
+                    code,
+                    preparedGroup,
+                    mapping,
+                    mappedHeaderFields,
+                    rowErrors,
+                    ct);
             }
         }
 
@@ -949,6 +963,7 @@ public sealed class LowCodeImportService(
 
     private static ImportMappingConfigDto BuildSuggestedMapping(
         IReadOnlyList<string> columns,
+        IReadOnlyList<ParsedFileRow> rows,
         IReadOnlyList<FieldConfig> headerFields,
         DetailTableConfig? firstDetail,
         IReadOnlyDictionary<string, string> fieldPermissions)
@@ -997,11 +1012,15 @@ public sealed class LowCodeImportService(
         string? groupByColumn = null;
         if (detailCode is not null && headerMapping.Count > 0)
         {
+            bool AllRowsHaveValue(string colName) =>
+                rows.Count == 0 || rows.All(r => r.Cells.TryGetValue(colName, out var v) && !IsEmptyCellValue(v));
+
             var preferredField =
-                headerFields.FirstOrDefault(f => headerMapping.ContainsKey(f.Code) && f.Unique && f.DataType == "string")
-                ?? headerFields.FirstOrDefault(f => headerMapping.ContainsKey(f.Code) && f.Unique)
-                ?? headerFields.FirstOrDefault(f => headerMapping.ContainsKey(f.Code) && f.DataType == "string")
-                ?? headerFields.FirstOrDefault(f => headerMapping.ContainsKey(f.Code));
+                headerFields.FirstOrDefault(f => headerMapping.TryGetValue(f.Code, out var col) && f.Unique && f.DataType == "string" && AllRowsHaveValue(col))
+                ?? headerFields.FirstOrDefault(f => headerMapping.TryGetValue(f.Code, out var col) && f.Unique && AllRowsHaveValue(col))
+                ?? headerFields.FirstOrDefault(f => headerMapping.TryGetValue(f.Code, out var col) && f.Required && f.DataType == "string" && AllRowsHaveValue(col))
+                ?? headerFields.FirstOrDefault(f => headerMapping.TryGetValue(f.Code, out var col) && f.DataType == "string" && AllRowsHaveValue(col))
+                ?? headerFields.FirstOrDefault(f => headerMapping.TryGetValue(f.Code, out var col) && AllRowsHaveValue(col));
 
             if (preferredField is not null)
             {
@@ -1225,14 +1244,35 @@ public sealed class LowCodeImportService(
         return new ValidatedMapping(headerMapping, detailConfig, detailMapping, groupByExcelColumn);
     }
 
+    private sealed record PreparedPartialRowEntry(
+        ParsedFileRow Row,
+        Dictionary<string, object?> HeaderValues,
+        Dictionary<string, object?> DetailValues);
+
+    private sealed record PreparedPartialGroup(
+        string? Key,
+        List<PreparedPartialRowEntry> Entries,
+        Dictionary<string, object?> FallbackHeaderValues)
+    {
+        public ImportGroup ToImportGroup() => new(Key, Entries.Select(e => e.Row).ToList());
+    }
+
     private static (List<ImportGroup> Groups, List<ImportRowErrorDto> Errors) BuildImportGroups(
         List<ParsedFileRow> rows,
         ValidatedMapping mapping)
     {
-        if (mapping.DetailConfig is null || string.IsNullOrWhiteSpace(mapping.GroupByExcelColumn))
+        if (mapping.DetailConfig is null)
         {
             var singleGroups = rows.Select(r => new ImportGroup(null, [r])).ToList();
             return (singleGroups, []);
+        }
+
+        // 主从单据未显式指定分组列时，使用默认单一分组（合并有效行组成单据，而非拆成每行一单）
+        if (string.IsNullOrWhiteSpace(mapping.GroupByExcelColumn))
+        {
+            return rows.Count == 0
+                ? ([], [])
+                : ([new ImportGroup("__default__", [.. rows])], []);
         }
 
         var groupByCol = mapping.GroupByExcelColumn;
@@ -1360,6 +1400,305 @@ public sealed class LowCodeImportService(
 
         body = JsonSerializer.SerializeToElement(payload, AdminJsonOptions.Default);
         return true;
+    }
+
+    private static bool TryPreparePartialGroup(
+        ImportGroup group,
+        ValidatedMapping mapping,
+        IReadOnlyList<FieldConfig> mappedHeaderFields,
+        IReadOnlyList<FieldConfig> mappedDetailFields,
+        IReadOnlyDictionary<string, Dictionary<string, string>> dictLabelToValue,
+        IReadOnlyDictionary<string, ReverseSourceMap> lookupReverseMaps,
+        out PreparedPartialGroup? preparedGroup,
+        out List<ImportRowErrorDto> rowErrors)
+    {
+        rowErrors = [];
+        var goodEntries = new List<PreparedPartialRowEntry>(group.Rows.Count);
+        var fallbackHeaderValues = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+        foreach (var row in group.Rows)
+        {
+            var rowErrs = new List<string>();
+            var rowHeaderVals = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+            foreach (var field in mappedHeaderFields)
+            {
+                var excelCol = mapping.HeaderMapping[field.Code];
+                row.Cells.TryGetValue(excelCol, out var rawCell);
+                if (TryConvertImportCell(rawCell, field, dictLabelToValue, lookupReverseMaps, out var converted, out var errMsg))
+                {
+                    if (converted is not null)
+                    {
+                        rowHeaderVals[field.Code] = converted;
+                        fallbackHeaderValues.TryAdd(field.Code, converted);
+                    }
+                }
+                else
+                {
+                    rowErrs.Add(errMsg!);
+                }
+            }
+
+            var detailDict = new Dictionary<string, object?>(StringComparer.Ordinal);
+            if (mapping.DetailConfig is not null && mapping.DetailMapping.Count > 0)
+            {
+                foreach (var field in mappedDetailFields)
+                {
+                    var excelCol = mapping.DetailMapping[field.Code];
+                    row.Cells.TryGetValue(excelCol, out var rawCell);
+                    if (TryConvertImportCell(rawCell, field, dictLabelToValue, lookupReverseMaps, out var converted, out var errMsg))
+                    {
+                        if (converted is not null)
+                        {
+                            detailDict[field.Code] = converted;
+                        }
+                    }
+                    else
+                    {
+                        rowErrs.Add(errMsg!);
+                    }
+                }
+            }
+
+            if (rowErrs.Count > 0)
+            {
+                rowErrors.Add(new ImportRowErrorDto
+                {
+                    RowNumber = row.RowNumber,
+                    Reason = string.Join("；", rowErrs.Distinct(StringComparer.Ordinal)),
+                    RawRow = row.Cells
+                });
+            }
+            else
+            {
+                goodEntries.Add(new PreparedPartialRowEntry(row, rowHeaderVals, detailDict));
+            }
+        }
+
+        if (goodEntries.Count == 0)
+        {
+            preparedGroup = null;
+            return false;
+        }
+
+        preparedGroup = new PreparedPartialGroup(group.GroupKey, goodEntries, fallbackHeaderValues);
+        return true;
+    }
+
+    private static JsonElement BuildPartialGroupJsonBody(
+        PreparedPartialGroup group,
+        ValidatedMapping mapping,
+        IReadOnlyList<FieldConfig> mappedHeaderFields)
+    {
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var field in mappedHeaderFields)
+        {
+            object? chosen = null;
+            foreach (var entry in group.Entries)
+            {
+                if (entry.HeaderValues.TryGetValue(field.Code, out var v) && v is not null)
+                {
+                    chosen = v;
+                    break;
+                }
+            }
+
+            if (chosen is null && group.FallbackHeaderValues.TryGetValue(field.Code, out var fallback) && fallback is not null)
+            {
+                chosen = fallback;
+            }
+
+            if (chosen is not null)
+            {
+                payload[field.Code] = chosen;
+            }
+        }
+
+        if (mapping.DetailConfig is not null && mapping.DetailMapping.Count > 0)
+        {
+            payload[mapping.DetailConfig.Code] = group.Entries.Select(e => e.DetailValues).ToList();
+        }
+
+        return JsonSerializer.SerializeToElement(payload, AdminJsonOptions.Default);
+    }
+
+    private async Task<int> ExecutePartialGroupAsync(
+        string code,
+        PreparedPartialGroup preparedGroup,
+        ValidatedMapping mapping,
+        IReadOnlyList<FieldConfig> mappedHeaderFields,
+        List<ImportRowErrorDto> rowErrors,
+        CancellationToken ct)
+    {
+        var currentGroup = preparedGroup;
+        var body = BuildPartialGroupJsonBody(currentGroup, mapping, mappedHeaderFields);
+
+        try
+        {
+            await runtimeService.CreateWithOptionsAsync(
+                code,
+                body,
+                new RuntimeCreateOptions
+                {
+                    ActionName = "导入",
+                    UseExistingTransaction = false,
+                    SkipPermissionCheck = true
+                },
+                ct);
+            return currentGroup.Entries.Count;
+        }
+        catch (Exception ex) when (ex is ValidationException or BizException or SqliteException)
+        {
+            var detailCode = mapping.DetailConfig?.Code;
+            if (currentGroup.Entries.Count <= 1 || detailCode is null)
+            {
+                rowErrors.AddRange(MapCreateExceptionToRowErrors(currentGroup.ToImportGroup(), detailCode, ex));
+                return 0;
+            }
+
+            // 优先剥离 FluentValidation 精确命中的坏明细行，若无剩余或仅有纯明细错则尝试一次重提
+            if (ex is ValidationException vex)
+            {
+                var (byRowIndex, generalMessages) = ParseValidationErrorsByRowIndex(currentGroup.ToImportGroup(), detailCode, vex);
+                if (byRowIndex.Count > 0 && generalMessages.Count == 0)
+                {
+                    var badIndices = new HashSet<int>(byRowIndex.Keys);
+                    foreach (var kv in byRowIndex.OrderBy(kv => kv.Key))
+                    {
+                        var badRow = currentGroup.Entries[kv.Key].Row;
+                        rowErrors.Add(new ImportRowErrorDto
+                        {
+                            RowNumber = badRow.RowNumber,
+                            Reason = string.Join("；", kv.Value.Distinct(StringComparer.Ordinal)),
+                            RawRow = badRow.Cells
+                        });
+                    }
+
+                    var remainingEntries = currentGroup.Entries
+                        .Where((_, idx) => !badIndices.Contains(idx))
+                        .ToList();
+                    if (remainingEntries.Count == 0)
+                    {
+                        return 0;
+                    }
+
+                    currentGroup = new PreparedPartialGroup(currentGroup.Key, remainingEntries, currentGroup.FallbackHeaderValues);
+                    var retryBody = BuildPartialGroupJsonBody(currentGroup, mapping, mappedHeaderFields);
+                    try
+                    {
+                        await runtimeService.CreateWithOptionsAsync(
+                            code,
+                            retryBody,
+                            new RuntimeCreateOptions
+                            {
+                                ActionName = "导入",
+                                UseExistingTransaction = false,
+                                SkipPermissionCheck = true
+                            },
+                            ct);
+                        return currentGroup.Entries.Count;
+                    }
+                    catch (Exception retryEx) when (retryEx is ValidationException or BizException or SqliteException)
+                    {
+                        if (currentGroup.Entries.Count <= 1)
+                        {
+                            rowErrors.AddRange(MapCreateExceptionToRowErrors(currentGroup.ToImportGroup(), detailCode, retryEx));
+                            return 0;
+                        }
+                    }
+                }
+            }
+
+            // 若仍有业务异常/数据库异常或通用校验失败，逐行在回滚探针事务中独立验证每行并收集全部坏行错误
+            return await ProbeAndSavePartialGroupAsync(
+                code,
+                currentGroup,
+                mapping,
+                mappedHeaderFields,
+                rowErrors,
+                ct);
+        }
+    }
+
+    private async Task<int> ProbeAndSavePartialGroupAsync(
+        string code,
+        PreparedPartialGroup group,
+        ValidatedMapping mapping,
+        IReadOnlyList<FieldConfig> mappedHeaderFields,
+        List<ImportRowErrorDto> rowErrors,
+        CancellationToken ct)
+    {
+        var detailCode = mapping.DetailConfig?.Code;
+        var survivingEntries = new List<PreparedPartialRowEntry>(group.Entries.Count);
+        var probeDiffLogs = new List<DiffLogEntry>();
+
+        await db.Ado.BeginTranAsync();
+        try
+        {
+            for (var idx = 0; idx < group.Entries.Count; idx++)
+            {
+                var entry = group.Entries[idx];
+                var singleGroup = new PreparedPartialGroup(group.Key, [entry], group.FallbackHeaderValues);
+                var singleBody = BuildPartialGroupJsonBody(singleGroup, mapping, mappedHeaderFields);
+                var savepointName = $"sp_imp_probe_{idx}";
+                await CreateImportSavepointAsync(savepointName);
+                try
+                {
+                    await runtimeService.CreateWithOptionsAsync(
+                        code,
+                        singleBody,
+                        new RuntimeCreateOptions
+                        {
+                            ActionName = "导入",
+                            UseExistingTransaction = true,
+                            SkipPermissionCheck = true,
+                            ExternalDiffLogs = probeDiffLogs
+                        },
+                        ct);
+                    await RollbackToImportSavepointAsync(savepointName);
+                    survivingEntries.Add(entry);
+                }
+                catch (Exception rowEx) when (rowEx is ValidationException or BizException or SqliteException)
+                {
+                    await RollbackToImportSavepointAsync(savepointName);
+                    rowErrors.AddRange(MapCreateExceptionToRowErrors(singleGroup.ToImportGroup(), detailCode, rowEx));
+                }
+            }
+        }
+        finally
+        {
+            if (db.Ado.Transaction is not null)
+            {
+                await db.Ado.RollbackTranAsync();
+            }
+        }
+
+        if (survivingEntries.Count == 0)
+        {
+            return 0;
+        }
+
+        var finalGroup = new PreparedPartialGroup(group.Key, survivingEntries, group.FallbackHeaderValues);
+        var finalBody = BuildPartialGroupJsonBody(finalGroup, mapping, mappedHeaderFields);
+        try
+        {
+            await runtimeService.CreateWithOptionsAsync(
+                code,
+                finalBody,
+                new RuntimeCreateOptions
+                {
+                    ActionName = "导入",
+                    UseExistingTransaction = false,
+                    SkipPermissionCheck = true
+                },
+                ct);
+            return survivingEntries.Count;
+        }
+        catch (Exception finalEx) when (finalEx is ValidationException or BizException or SqliteException)
+        {
+            rowErrors.AddRange(MapCreateExceptionToRowErrors(finalGroup.ToImportGroup(), detailCode, finalEx));
+            return 0;
+        }
     }
 
     private static bool TryConvertImportCell(
@@ -1752,6 +2091,41 @@ public sealed class LowCodeImportService(
         return false;
     }
 
+    private static (Dictionary<int, List<string>> ByRowIndex, List<string> GeneralMessages) ParseValidationErrorsByRowIndex(
+        ImportGroup group,
+        string? detailCode,
+        ValidationException vex)
+    {
+        var byRowIndex = new Dictionary<int, List<string>>();
+        var generalMessages = new List<string>();
+        Regex? detailIndexRegex = string.IsNullOrEmpty(detailCode)
+            ? null
+            : new Regex($"^(?:details\\.)?{Regex.Escape(detailCode)}\\[(\\d+)\\](?:\\.|$)", RegexOptions.Compiled);
+
+        foreach (var failure in vex.Errors)
+        {
+            if (detailIndexRegex is not null && !string.IsNullOrEmpty(failure.PropertyName))
+            {
+                var match = detailIndexRegex.Match(failure.PropertyName);
+                if (match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var idx)
+                    && idx >= 0 && idx < group.Rows.Count)
+                {
+                    if (!byRowIndex.TryGetValue(idx, out var list))
+                    {
+                        list = [];
+                        byRowIndex[idx] = list;
+                    }
+                    list.Add(failure.ErrorMessage);
+                    continue;
+                }
+            }
+
+            generalMessages.Add(failure.ErrorMessage);
+        }
+
+        return (byRowIndex, generalMessages);
+    }
+
     private static List<ImportRowErrorDto> MapCreateExceptionToRowErrors(
         ImportGroup group,
         string? detailCode,
@@ -1759,32 +2133,7 @@ public sealed class LowCodeImportService(
     {
         if (ex is ValidationException vex)
         {
-            var byRowIndex = new Dictionary<int, List<string>>();
-            var generalMessages = new List<string>();
-            Regex? detailIndexRegex = string.IsNullOrEmpty(detailCode)
-                ? null
-                : new Regex($"^(?:details\\.)?{Regex.Escape(detailCode)}\\[(\\d+)\\](?:\\.|$)", RegexOptions.Compiled);
-
-            foreach (var failure in vex.Errors)
-            {
-                if (detailIndexRegex is not null && !string.IsNullOrEmpty(failure.PropertyName))
-                {
-                    var match = detailIndexRegex.Match(failure.PropertyName);
-                    if (match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var idx)
-                        && idx >= 0 && idx < group.Rows.Count)
-                    {
-                        if (!byRowIndex.TryGetValue(idx, out var list))
-                        {
-                            list = [];
-                            byRowIndex[idx] = list;
-                        }
-                        list.Add(failure.ErrorMessage);
-                        continue;
-                    }
-                }
-
-                generalMessages.Add(failure.ErrorMessage);
-            }
+            var (byRowIndex, generalMessages) = ParseValidationErrorsByRowIndex(group, detailCode, vex);
 
             if (byRowIndex.Count > 0 && generalMessages.Count == 0)
             {

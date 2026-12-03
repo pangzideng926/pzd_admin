@@ -473,4 +473,215 @@ public sealed class OnboardingAndOpeningStockTests
         var reopened = JsonSerializer.Deserialize<ApiResult<OnboardingStatusDto>>(await reopenRes.Content.ReadAsStringAsync(), JsonOptions)!.Data!;
         reopened.Dismissed.Should().BeFalse();
     }
+
+    [Fact]
+    public async Task OpeningStockImport_PartialMode_DefaultGrouping_ShouldSkipBadRowsReportAllErrorsAndSaveGoodRows()
+    {
+        using var app = new OnboardingAppFactory();
+        await app.InitializeAsync();
+        var client = app.CreateClient();
+        var token = await LoginAdminAsync(client, tenantCode: "demo", account: "demo_admin");
+
+        long tenantId, orgId, whId, mat1Id, mat2Id, mat3Id;
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var tenant = await db.Queryable<SysTenant>().Where(t => t.Code == "demo" && !t.IsDeleted).FirstAsync();
+                tenantId = tenant.Id;
+                var admin = await db.Queryable<SysUser>().Where(u => u.TenantId == tenantId && u.Account == "demo_admin" && !u.IsDeleted).FirstAsync();
+                orgId = admin.OrgId;
+                var now = DateTime.UtcNow;
+
+                var uom = new MdUom
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = tenantId,
+                    OrgId = orgId,
+                    Code = "PCS-DEF",
+                    Name = "个",
+                    Precision = 2,
+                    Status = MasterDataStatus.Enabled,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                var wh = new MdWarehouse
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = tenantId,
+                    OrgId = orgId,
+                    Code = "WH-DEF-01",
+                    Name = "默认分组主仓",
+                    Type = WarehouseTypes.Normal,
+                    Status = MasterDataStatus.Enabled,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                var loc = new MdLocation
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = tenantId,
+                    OrgId = orgId,
+                    WarehouseId = wh.Id,
+                    Code = "LOC-DEF-01",
+                    Name = "默认货位",
+                    Status = MasterDataStatus.Enabled,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                var mat1 = new MdMaterial
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = tenantId,
+                    OrgId = orgId,
+                    Code = "MAT-DEF-01",
+                    Name = "期初物料一",
+                    ControlType = MaterialControlTypes.Item,
+                    StockUomId = uom.Id,
+                    Status = MasterDataStatus.Enabled,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                var mat2 = new MdMaterial
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = tenantId,
+                    OrgId = orgId,
+                    Code = "MAT-DEF-02",
+                    Name = "期初物料二",
+                    ControlType = MaterialControlTypes.Item,
+                    StockUomId = uom.Id,
+                    Status = MasterDataStatus.Enabled,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                var mat3 = new MdMaterial
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = tenantId,
+                    OrgId = orgId,
+                    Code = "MAT-DEF-03",
+                    Name = "期初物料三",
+                    ControlType = MaterialControlTypes.Item,
+                    StockUomId = uom.Id,
+                    Status = MasterDataStatus.Enabled,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+
+                await db.Insertable(uom).ExecuteCommandAsync();
+                await db.Insertable(wh).ExecuteCommandAsync();
+                await db.Insertable(loc).ExecuteCommandAsync();
+                await db.Insertable(new[] { mat1, mat2, mat3 }).ExecuteCommandAsync();
+
+                whId = wh.Id;
+                mat1Id = mat1.Id;
+                mat2Id = mat2.Id;
+                mat3Id = mat3.Id;
+            }
+        }
+
+        // 不显式指定 groupByColumn（默认分组），混入 3 条好行 + 2 条坏行
+        var xlsx = BuildXlsxBytes(dt =>
+        {
+            dt.Columns.Add("仓库");
+            dt.Columns.Add("期初批次");
+            dt.Columns.Add("物料");
+            dt.Columns.Add("单位");
+            dt.Columns.Add("明细仓库");
+            dt.Columns.Add("库位");
+            dt.Columns.Add("期初数量");
+            dt.Rows.Add("WH-DEF-01", "INIT-DEF-01", "MAT-DEF-01", "PCS-DEF", "WH-DEF-01", "LOC-DEF-01", "10");
+            dt.Rows.Add("WH-DEF-01", "INIT-DEF-01", "BAD-MAT-X", "PCS-DEF", "WH-DEF-01", "LOC-DEF-01", "20");
+            dt.Rows.Add("WH-DEF-01", "INIT-DEF-01", "MAT-DEF-02", "PCS-DEF", "WH-DEF-01", "LOC-DEF-01", "30");
+            dt.Rows.Add("WH-DEF-01", "INIT-DEF-01", "MAT-DEF-03", "BAD-UOM-Y", "WH-DEF-01", "LOC-DEF-01", "bad-qty");
+            dt.Rows.Add("WH-DEF-01", "INIT-DEF-01", "MAT-DEF-03", "PCS-DEF", "WH-DEF-01", "LOC-DEF-01", "40");
+        });
+
+        var options = JsonSerializer.Serialize(new
+        {
+            headerMapping = new Dictionary<string, string>
+            {
+                ["warehouse_id"] = "仓库",
+                ["opening_batch"] = "期初批次"
+            },
+            detailCode = "lines",
+            detailMapping = new Dictionary<string, string>
+            {
+                ["material_id"] = "物料",
+                ["uom_id"] = "单位",
+                ["warehouse_id"] = "明细仓库",
+                ["location_id"] = "库位",
+                ["qty"] = "期初数量"
+            },
+            mode = "partial"
+        });
+
+        var res = await client.SendAsync(AuthorizedMultipart(
+            "/api/v1/lc/inv_opening/import/execute",
+            token,
+            xlsx,
+            "opening_default_group_partial.xlsx",
+            options));
+        var raw = await res.Content.ReadAsStringAsync();
+        res.StatusCode.Should().Be(HttpStatusCode.OK, raw);
+
+        var data = JsonSerializer.Deserialize<JsonElement>(raw, JsonOptions).GetProperty("data");
+        data.GetProperty("status").GetString().Should().Be("Partial", raw);
+        data.GetProperty("totalRows").GetInt32().Should().Be(5, raw);
+        data.GetProperty("successRows").GetInt32().Should().Be(3, raw);
+        data.GetProperty("failedRows").GetInt32().Should().Be(2, raw);
+
+        var errors = data.GetProperty("errors").EnumerateArray().ToList();
+        errors.Should().HaveCount(2, raw);
+        errors.Select(e => e.GetProperty("rowNumber").GetInt32()).Should().ContainInOrder(3, 5);
+        errors[0].GetProperty("reason").GetString().Should().Contain("BAD-MAT-X");
+        errors[1].GetProperty("reason").GetString().Should().Contain("BAD-UOM-Y");
+        errors[1].GetProperty("reason").GetString().Should().Contain("有效数字");
+
+        long openingId;
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var headers = await db.Queryable<WmsOpeningHeader>()
+                    .Where(h => h.TenantId == tenantId && !h.IsDeleted)
+                    .ToListAsync();
+                headers.Should().ContainSingle("默认分组应将全部好行合并组成单张期初库存单");
+                openingId = headers[0].Id;
+
+                var lines = await db.Queryable<WmsOpeningLine>()
+                    .Where(l => l.HeaderId == openingId && !l.IsDeleted)
+                    .OrderBy(l => l.Sort)
+                    .ToListAsync();
+                lines.Should().HaveCount(3);
+                lines.Select(l => l.Qty).Should().Equal(10m, 30m, 40m);
+            }
+        }
+
+        // 确认并审核该期初库存单，验证 3 条好行全部正常入账
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/inv_opening/status", token, new { ids = new[] { openingId }, to = 1 })))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/inv_opening/status", token, new { ids = new[] { openingId }, to = 2 })))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var bals = await db.Queryable<InvBalance>()
+                    .Where(b => b.TenantId == tenantId && b.WarehouseId == whId && !b.IsDeleted)
+                    .ToListAsync();
+                bals.Single(b => b.MaterialId == mat1Id).OnHand.Should().Be(10m);
+                bals.Single(b => b.MaterialId == mat2Id).OnHand.Should().Be(30m);
+                bals.Single(b => b.MaterialId == mat3Id).OnHand.Should().Be(40m);
+            }
+        }
+    }
 }
