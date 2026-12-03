@@ -320,7 +320,7 @@ public sealed partial class ScanResolverService(
             if (hasProgress) selectCols.Add("\"progress\"");
             if (hasCreatedAt) selectCols.Add("\"created_at\"");
 
-            var whereClauses = new List<string> { "\"doc_no\" = @docNo" };
+            var whereClauses = new List<string> { "\"doc_no\" = @docNo COLLATE NOCASE" };
             var parameters = new List<SugarParameter> { new("@docNo", docNo) };
 
             if (hasTenantId)
@@ -358,6 +358,42 @@ public sealed partial class ScanResolverService(
                     ? Convert.ToDateTime(row["created_at"], CultureInfo.InvariantCulture)
                     : null
             };
+        }
+
+        // 兜底：若页面元数据尚未初始化，仍支持直接按销售订单主表识别 SO 单号
+        if (docNo.StartsWith("SO-", StringComparison.OrdinalIgnoreCase)
+            && db.DbMaintenance.IsAnyTable("wms_sal_order_header", false))
+        {
+            var fallbackSql = "SELECT \"id\", \"doc_no\", \"doc_status\", \"progress\", \"created_at\" " +
+                              "FROM \"wms_sal_order_header\" " +
+                              "WHERE \"doc_no\" = @docNo COLLATE NOCASE AND \"tenant_id\" = @tenantId AND \"is_deleted\" = 0 LIMIT 1";
+            var table = await db.Ado.GetDataTableAsync(
+                fallbackSql,
+                new SugarParameter[]
+                {
+                    new("@docNo", docNo),
+                    new("@tenantId", tenantId)
+                });
+            if (table.Rows.Count > 0)
+            {
+                var row = table.Rows[0];
+                return new ScanDocumentDto
+                {
+                    PageCode = "sal_order",
+                    PageName = "销售订单",
+                    RecordId = Convert.ToInt64(row["id"], CultureInfo.InvariantCulture),
+                    DocNo = Convert.ToString(row["doc_no"], CultureInfo.InvariantCulture) ?? docNo,
+                    DocStatus = row["doc_status"] is not null and not DBNull
+                        ? Convert.ToInt32(row["doc_status"], CultureInfo.InvariantCulture)
+                        : null,
+                    Progress = row["progress"] is not null and not DBNull
+                        ? Convert.ToInt32(row["progress"], CultureInfo.InvariantCulture)
+                        : null,
+                    CreatedAt = row["created_at"] is not null and not DBNull
+                        ? Convert.ToDateTime(row["created_at"], CultureInfo.InvariantCulture)
+                        : null
+                };
+            }
         }
 
         return null;
