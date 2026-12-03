@@ -114,6 +114,60 @@ internal static class StocktakeFieldHelper
         return false;
     }
 
+    public static async Task<long> ResolveAdjustStocktakeIdAsync(
+        ISqlSugarClient db,
+        DocumentAggregate doc,
+        long tenantId,
+        CancellationToken ct)
+    {
+        var fromExtra = ReadLong(doc.ExtraFields, "stocktake_id");
+        if (fromExtra is > 0)
+        {
+            return fromExtra.Value;
+        }
+
+        long? diffDocId = ReadLong(doc.ExtraFields, "diff_doc_id");
+        if (doc.Id > 0 && db.DbMaintenance.IsAnyTable(StocktakeTables.AdjustHeader, false))
+        {
+            var hdr = await db.Queryable<WmsStkAdjustHeader>()
+                .Where(a => a.Id == doc.Id && a.TenantId == tenantId && !a.IsDeleted)
+                .Select(a => new { a.StocktakeId, a.DiffDocId })
+                .FirstAsync(ct);
+
+            if (hdr?.StocktakeId is > 0)
+            {
+                return hdr.StocktakeId;
+            }
+
+            if (diffDocId is not > 0 && hdr?.DiffDocId is > 0)
+            {
+                diffDocId = hdr.DiffDocId.Value;
+            }
+        }
+
+        if (diffDocId is not > 0)
+        {
+            diffDocId = doc.Lines
+                .FirstOrDefault(l => string.Equals(l.SourcePage, StocktakeDocTypes.Diff, StringComparison.OrdinalIgnoreCase) && l.SourceId is > 0)
+                ?.SourceId;
+        }
+
+        if (diffDocId is > 0 && db.DbMaintenance.IsAnyTable(StocktakeTables.DiffHeader, false))
+        {
+            var diffHdr = await db.Queryable<WmsStkDiffHeader>()
+                .Where(d => d.Id == diffDocId.Value && d.TenantId == tenantId && !d.IsDeleted)
+                .Select(d => new { d.StocktakeId })
+                .FirstAsync(ct);
+
+            if (diffHdr?.StocktakeId is > 0)
+            {
+                return diffHdr.StocktakeId;
+            }
+        }
+
+        return 0;
+    }
+
     public static List<long> ParseLocationIds(DocumentAggregate doc)
     {
         var ids = new HashSet<long>();
@@ -359,14 +413,17 @@ public sealed class StocktakeAdjustValidateGate : IDocumentGate
 {
     public string Code => StocktakeGateCodes.AdjustValidate;
 
-    public Task EvaluateAsync(DocumentGateContext context, CancellationToken ct = default)
+    public async Task EvaluateAsync(DocumentGateContext context, CancellationToken ct = default)
     {
         var doc = context.Document;
-        var stocktakeId = StocktakeFieldHelper.ReadLong(doc.ExtraFields, "stocktake_id");
-        if (stocktakeId is not > 0)
+        var stocktakeId = await StocktakeFieldHelper.ResolveAdjustStocktakeIdAsync(
+            context.Db, doc, context.TenantId, ct);
+        if (stocktakeId <= 0)
         {
             throw new BizException("盘点调整单必须关联有效的盘点计划单（stocktake_id）", 422, 422);
         }
+
+        doc.ExtraFields["stocktake_id"] = stocktakeId;
 
         for (var i = 0; i < doc.Lines.Count; i++)
         {
@@ -391,7 +448,5 @@ public sealed class StocktakeAdjustValidateGate : IDocumentGate
                 throw new BizException($"第 {rowNo} 行盘点调整必须指定仓库与库位", 422, 422);
             }
         }
-
-        return Task.CompletedTask;
     }
 }

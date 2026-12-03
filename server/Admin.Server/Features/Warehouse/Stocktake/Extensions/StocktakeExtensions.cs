@@ -1039,7 +1039,7 @@ public sealed class StocktakeAdjustPostingExtension(
 
     public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
     {
-        if (context.Action != DocAction.Audit)
+        if (context.Action is not (DocAction.Audit or DocAction.Unaudit))
         {
             return;
         }
@@ -1054,12 +1054,48 @@ public sealed class StocktakeAdjustPostingExtension(
             return;
         }
 
-        var allAdjusts = await db.Queryable<WmsStkAdjustHeader>()
-            .Where(a => a.StocktakeId == stocktakeId && a.TenantId == context.TenantId && !a.IsDeleted)
-            .Select(a => new { a.Id, a.Progress })
+        if (context.Action == DocAction.Unaudit)
+        {
+            var plan = await db.Queryable<WmsStkPlanHeader>()
+                .Where(p => p.Id == stocktakeId && p.TenantId == context.TenantId && !p.IsDeleted)
+                .FirstAsync(ct);
+
+            if (plan is not null && plan.DocStatus == DocStatuses.Closed)
+            {
+                await db.Updateable<WmsStkPlanHeader>()
+                    .SetColumns(p => new WmsStkPlanHeader
+                    {
+                        DocStatus = DocStatuses.Audited,
+                        Progress = DocProgresses.Partial,
+                        ClosedBy = null,
+                        ClosedAt = null,
+                        UpdatedBy = context.UserId,
+                        UpdatedAt = now
+                    })
+                    .Where(p => p.Id == stocktakeId && p.TenantId == context.TenantId && !p.IsDeleted)
+                    .ExecuteCommandAsync(ct);
+            }
+
+            return;
+        }
+
+        var diffHeaders = await db.Queryable<WmsStkDiffHeader>()
+            .Where(d => d.StocktakeId == stocktakeId && d.TenantId == context.TenantId && !d.IsDeleted)
+            .Select(d => new { d.Id, d.DocStatus })
             .ToListAsync(ct);
 
-        if (allAdjusts.Count > 0 && allAdjusts.All(a => a.Progress == DocProgresses.Completed))
+        var hasUnauditedDiff = diffHeaders.Any(d => d.DocStatus < DocStatuses.Audited);
+        var diffIds = diffHeaders.Select(d => d.Id).ToList();
+
+        var allAdjusts = await db.Queryable<WmsStkAdjustHeader>()
+            .Where(a => a.TenantId == context.TenantId && !a.IsDeleted
+                     && (a.StocktakeId == stocktakeId || (a.DiffDocId != null && diffIds.Contains(a.DiffDocId.Value))))
+            .Select(a => new { a.Id, a.DocStatus, a.Progress })
+            .ToListAsync(ct);
+
+        if (!hasUnauditedDiff
+            && allAdjusts.Count > 0
+            && allAdjusts.All(a => a.DocStatus >= DocStatuses.Audited && a.Progress == DocProgresses.Completed))
         {
             await freezeService.UnfreezeByStocktakeAsync(stocktakeId, "盘点调整执行完成自动解冻", ct);
 
@@ -1257,23 +1293,10 @@ public sealed class StocktakeAdjustPostingExtension(
         context.PostingResult = revBatch;
     }
 
-    private static async Task<long> ResolveStocktakeIdAsync(
+    private static Task<long> ResolveStocktakeIdAsync(
         ISqlSugarClient db,
         DocumentAggregate doc,
         long tenantId,
         CancellationToken ct)
-    {
-        var fromExtra = StocktakeFieldHelper.ReadLong(doc.ExtraFields, "stocktake_id");
-        if (fromExtra is > 0)
-        {
-            return fromExtra.Value;
-        }
-
-        var hdr = await db.Queryable<WmsStkAdjustHeader>()
-            .Where(a => a.Id == doc.Id && a.TenantId == tenantId && !a.IsDeleted)
-            .Select(a => new { a.StocktakeId })
-            .FirstAsync(ct);
-
-        return hdr?.StocktakeId ?? 0;
-    }
+        => StocktakeFieldHelper.ResolveAdjustStocktakeIdAsync(db, doc, tenantId, ct);
 }
