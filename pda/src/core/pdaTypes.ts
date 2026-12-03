@@ -27,6 +27,7 @@ export interface PdaRequestStatusDto<T = unknown> {
 export interface PdaCommandResponseDto<T = unknown> {
   duplicated?: boolean;
   idempotencyKey?: string;
+  docNo?: string | null;
   data?: T;
   result?: T;
   document?: PdaDocumentDetailDto;
@@ -211,6 +212,22 @@ export interface PdaScanRequest {
   lineId?: string;
 }
 
+export interface PdaAvailableLotDto {
+  materialId: string;
+  materialCode?: string | null;
+  materialName?: string | null;
+  warehouseId: string;
+  warehouseCode?: string | null;
+  warehouseName?: string | null;
+  locationId: string;
+  locationCode?: string | null;
+  locationName?: string | null;
+  lotNo: string;
+  onHand: number;
+  available: number;
+  expireDate?: string | null;
+}
+
 export interface PdaScanCheckResultDto {
   valid: boolean;
   errorCode?: string | null;
@@ -229,6 +246,7 @@ export interface PdaScanCheckResultDto {
     | 'unknown'
     | string;
   barcode?: BcBarcodeDto | null;
+  lot?: PdaAvailableLotDto | null;
   container?: BcContainerDto | null;
   expandedBarcodes: BcBarcodeDto[];
   material?: ScanMaterialDto | null;
@@ -248,16 +266,19 @@ export interface PdaDocLineDto {
   materialName?: string | null;
   materialSpec?: string | null;
   controlType?: string | null;
+  inspectMode?: string | null;
   uomId?: string | null;
   uomCode?: string | null;
   uomName?: string | null;
   qty: number;
   executedQty: number;
   receivedQty?: number;
+  inspectQty?: number;
   qualifiedQty?: number;
   unqualifiedQty?: number;
   returnedQty?: number;
   remainingQty?: number;
+  defectDesc?: string | null;
   bookQty?: number | null;
   firstCountQty?: number | null;
   recountQty?: number | null;
@@ -332,6 +353,15 @@ export interface PdaTodoDocDto {
 export interface PdaDocumentDetailDto extends PdaTodoDocDto {
   lines: PdaDocLineDto[];
   barcodes: PdaDocBarcodeDto[];
+  inspectPlanCode?: string | null;
+  samplingMode?: string | null;
+  sampleQty?: number | null;
+  aqlCodeLetter?: string | null;
+  aqlAc?: number | null;
+  aqlRe?: number | null;
+  aqlSeverity?: string | null;
+  conclusion?: string | null;
+  defectDesc?: string | null;
 }
 
 /** 后端 PDA 详情接口中单行明细的包装结构：业务行在 line 内，外侧为可读名称补充。 */
@@ -341,6 +371,7 @@ export interface PdaDocumentLineDetailWireDto {
   materialName?: string | null;
   materialSpec?: string | null;
   controlType?: string | null;
+  inspectMode?: string | null;
   uomCode?: string | null;
   uomName?: string | null;
   warehouseCode?: string | null;
@@ -414,6 +445,21 @@ export interface PdaDocumentActionRequest {
   allowFifoOverride?: boolean;
   overrideReason?: string;
   payload?: Record<string, unknown>;
+}
+
+export interface PdaIqcInspectLineInput {
+  lineId: string;
+  qualifiedQty: number;
+  unqualifiedQty: number;
+  defectDesc?: string | null;
+}
+
+export interface PdaIqcInspectRequest {
+  expectedVersion?: number;
+  conclusion: 'qualified' | 'partial_qualified' | 'unqualified' | string;
+  defectDesc?: string | null;
+  remark?: string | null;
+  lines: PdaIqcInspectLineInput[];
 }
 
 export interface PdaStocktakeCountItem {

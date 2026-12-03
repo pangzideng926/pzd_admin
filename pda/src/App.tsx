@@ -1,8 +1,9 @@
 import { useEffect, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
 import { registerPdaHttpHandlers } from '@/core/pdaHttp';
+import { buildLoginRedirectUrl } from '@/core/pdaRedirect';
 import BarcodeWorkPage from '@/pages/BarcodeWorkPage';
 import ContainerWorkPage from '@/pages/ContainerWorkPage';
 import HomePage from '@/pages/HomePage';
@@ -30,8 +31,10 @@ const queryClient = new QueryClient({
 
 function RequirePdaAuth({ children }: { children: ReactNode }) {
   const accessToken = usePdaAuthStore((s) => s.accessToken);
+  const location = useLocation();
   if (!accessToken) {
-    return <Navigate to="/login" replace />;
+    const fullPath = `${location.pathname}${location.search}${location.hash}`;
+    return <Navigate to={buildLoginRedirectUrl(fullPath)} replace />;
   }
   return <>{children}</>;
 }
@@ -41,7 +44,7 @@ function PdaRoutes() {
 
   useEffect(() => {
     registerPdaHttpHandlers({
-      onLoginRedirect: () => navigate('/login', { replace: true }),
+      onLoginRedirect: (loginUrl) => navigate(loginUrl, { replace: true }),
     });
   }, [navigate]);
 

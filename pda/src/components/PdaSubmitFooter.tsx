@@ -1,5 +1,5 @@
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
-import type { PdaSubmitPhase } from '@/core/pdaSubmitGuard';
+import { extractSubmitDocNo, type PdaSubmitPhase } from '@/core/pdaSubmitGuard';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
 
 interface PdaSubmitFooterProps {
@@ -15,6 +15,8 @@ interface PdaSubmitFooterProps {
   onQueryResult: () => void;
   onConfirmReset: () => void;
   successText?: string;
+  docNo?: string | null;
+  result?: unknown;
 }
 
 export function PdaSubmitFooter({
@@ -30,8 +32,11 @@ export function PdaSubmitFooter({
   onQueryResult,
   onConfirmReset,
   successText = '作业提交成功',
+  docNo,
+  result,
 }: PdaSubmitFooterProps) {
   const isOnline = usePdaAuthStore((s) => s.isOnline);
+  const resolvedDocNo = docNo ?? extractSubmitDocNo(result);
 
   return (
     <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
@@ -78,10 +83,13 @@ export function PdaSubmitFooter({
       {status === 'success' ? (
         <div
           role="status"
+          data-testid="pda-submit-success-banner"
           className="flex items-start gap-2 rounded-lg border border-emerald-300 bg-emerald-50 p-2.5 text-xs font-semibold text-emerald-900"
         >
           <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-          <span>{confirmedFromQuery ? `${successText}（来自超时结果查询）` : successText}</span>
+          <span>
+            {`${successText}${resolvedDocNo ? `：${resolvedDocNo}` : ''}${confirmedFromQuery ? '（来自超时结果查询）' : ''}`}
+          </span>
         </div>
       ) : null}
 

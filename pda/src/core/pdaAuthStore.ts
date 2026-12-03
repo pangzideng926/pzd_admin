@@ -115,6 +115,7 @@ export const usePdaAuthStore = create<PdaAuthState>()(
         refreshToken: state.refreshToken,
         activeTenantId: state.activeTenantId,
         tenantCode: state.tenantCode,
+        user: state.user,
       }),
     },
   ),

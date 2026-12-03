@@ -147,6 +147,45 @@ function extractErrorMessage(error: unknown): string {
   return '作业提交失败，请检查数据后重试';
 }
 
+export function extractSubmitDocNo(res: unknown): string | null {
+  if (!res || typeof res !== 'object') {
+    return null;
+  }
+  const r = res as Record<string, unknown>;
+  const data = r.data && typeof r.data === 'object' ? (r.data as Record<string, unknown>) : null;
+  const result =
+    r.result && typeof r.result === 'object' ? (r.result as Record<string, unknown>) : null;
+  const document =
+    r.document && typeof r.document === 'object' ? (r.document as Record<string, unknown>) : null;
+  const dataDoc =
+    data?.document && typeof data.document === 'object'
+      ? (data.document as Record<string, unknown>)
+      : null;
+  const resultDoc =
+    result?.document && typeof result.document === 'object'
+      ? (result.document as Record<string, unknown>)
+      : null;
+
+  const candidates: unknown[] = [
+    r.docNo,
+    document?.docNo,
+    dataDoc?.docNo,
+    data?.docNo,
+    resultDoc?.docNo,
+    result?.docNo,
+    data?.reportNo,
+    data?.callNo,
+    data?.taskNo,
+    data?.pickNo,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim().length > 0) {
+      return c.trim();
+    }
+  }
+  return null;
+}
+
 export interface UsePdaSubmitOptions {
   actionLabel?: string;
 }
@@ -317,6 +356,7 @@ export function usePdaSubmit<T = unknown>(options?: UsePdaSubmitOptions) {
     status: effectiveStatus,
     idempotencyKey: effectiveKey,
     result: effectiveResult,
+    docNo: extractSubmitDocNo(effectiveResult),
     error: effectiveError,
     queryMessage: effectiveQueryMessage,
     notFoundConfirmed: effectiveNotFound,

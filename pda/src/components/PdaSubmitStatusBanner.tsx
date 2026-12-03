@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import {
+  extractSubmitDocNo,
   queryGlobalPendingSubmit,
   usePdaPendingSubmitStore,
 } from '@/core/pdaSubmitGuard';
@@ -63,6 +64,7 @@ export function PdaSubmitStatusBanner() {
   }
 
   if (lastConfirmedResult) {
+    const docNo = extractSubmitDocNo(lastConfirmedResult);
     return (
       <div
         role="status"
@@ -70,7 +72,11 @@ export function PdaSubmitStatusBanner() {
       >
         <div className="flex items-center gap-1.5">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-          <span>已确认服务端完成上次提交（首次结果已同步）</span>
+          <span>
+            {docNo
+              ? `已确认服务端完成上次提交：${docNo}（首次结果已同步）`
+              : '已确认服务端完成上次提交（首次结果已同步）'}
+          </span>
         </div>
         <button
           type="button"

@@ -80,7 +80,8 @@ export function upsertManualEntry(
   }
   const cleanLot = input.lotNo?.trim() || null;
   const cleanProduceDate = input.produceDate?.trim() || null;
-  const key = `manual::${input.materialId}::${cleanLot ?? ''}::${input.sourceLineId ?? ''}`;
+  const locPart = input.locationId ? `::${input.warehouseId ?? ''}::${input.locationId}` : '';
+  const key = `manual::${input.materialId}::${cleanLot ?? ''}::${input.sourceLineId ?? ''}${locPart}`;
   const existingIdx = current.findIndex((item) => item.key === key);
   if (existingIdx >= 0) {
     const next = [...current];
@@ -159,6 +160,46 @@ export function mergeScanResultIntoEntries(
       locationId: matchedLine?.locationId ?? null,
       sourceLineId: matchedLine?.id ?? null,
       mode: 'add',
+    });
+
+    return {
+      ok: true,
+      addedCount: 1,
+      entries: nextEntries,
+    };
+  }
+
+  if (scanRes.kind === 'lot' && scanRes.lot && !scanRes.barcode) {
+    const lot = scanRes.lot;
+    const matchedLine = expectedLines?.find((l) => l.materialId === lot.materialId);
+    if (expectedLines && expectedLines.length > 0 && !matchedLine) {
+      return {
+        ok: false,
+        error: `扫到的批次物料是 ${lot.materialCode ?? lot.materialId}（${lot.materialName ?? ''}），与订单物料不符`,
+        addedCount: 0,
+        entries: current,
+      };
+    }
+    const lineRemaining = matchedLine
+      ? (matchedLine.remainingQty ?? Math.max(0, matchedLine.qty - matchedLine.executedQty))
+      : lot.available;
+    const defaultQty =
+      lineRemaining > 0 && lot.available > 0
+        ? Math.min(lineRemaining, lot.available)
+        : lot.available > 0
+          ? lot.available
+          : 1;
+    const nextEntries = upsertManualEntry(current, {
+      materialId: lot.materialId,
+      materialCode: lot.materialCode,
+      materialName: lot.materialName,
+      controlType: 'lot',
+      lotNo: lot.lotNo,
+      qty: defaultQty,
+      warehouseId: lot.warehouseId,
+      locationId: lot.locationId,
+      sourceLineId: matchedLine?.id ?? null,
+      mode: 'replace',
     });
 
     return {
@@ -267,13 +308,29 @@ export function buildSubmitPayloadFromEntries(
     sourcePage?: string;
     sourceId?: string;
     allowAutoGenerateUnit?: boolean;
+    preferItemLocation?: boolean;
   },
 ): { lines: PdaDocumentSubmitLineInput[]; barcodes: PdaDocBarcodeDto[] } {
   const groupMap = new Map<string, PdaDocumentSubmitLineInput>();
   const groupSortByKey = new Map<string, number>();
 
+  const resolveWh = (item: ScannedEntry) =>
+    opts.preferItemLocation
+      ? (item.warehouseId ?? opts.warehouseId ?? undefined)
+      : (opts.warehouseId ?? item.warehouseId ?? undefined);
+  const resolveLoc = (item: ScannedEntry) =>
+    opts.preferItemLocation
+      ? (item.locationId ?? opts.locationId ?? undefined)
+      : (opts.locationId ?? item.locationId ?? undefined);
+
+  const buildLineKey = (item: ScannedEntry) => {
+    const wh = resolveWh(item) ?? '';
+    const loc = resolveLoc(item) ?? '';
+    return `${item.materialId}::${item.lotNo ?? ''}::${item.sourceLineId ?? ''}::${wh}::${loc}`;
+  };
+
   for (const item of entries) {
-    const key = `${item.materialId}::${item.lotNo ?? ''}::${item.sourceLineId ?? ''}`;
+    const key = buildLineKey(item);
     const isManualUnit =
       opts.allowAutoGenerateUnit === true &&
       item.entryMode === 'manual' &&
@@ -293,8 +350,8 @@ export function buildSubmitPayloadFromEntries(
         materialId: item.materialId,
         qty: item.qty,
         lotNo: item.lotNo ?? undefined,
-        warehouseId: opts.warehouseId ?? item.warehouseId ?? undefined,
-        locationId: opts.locationId ?? item.locationId ?? undefined,
+        warehouseId: resolveWh(item),
+        locationId: resolveLoc(item),
         toWarehouseId: opts.toWarehouseId ?? undefined,
         toLocationId: opts.toLocationId ?? undefined,
         sourcePage: opts.sourcePage,
@@ -312,7 +369,7 @@ export function buildSubmitPayloadFromEntries(
     .map((item) => ({
       // item.lineId 是来源单据行 ID，不是本次新建目标单据行 ID；
       // 提交条码必须按 lineSort 映射到本次 lines，否则后端会报“条码记录关联的明细行不存在”。
-      lineSort: groupSortByKey.get(`${item.materialId}::${item.lotNo ?? ''}::${item.sourceLineId ?? ''}`),
+      lineSort: groupSortByKey.get(buildLineKey(item)),
       barcodeId: item.barcodeId ?? undefined,
       barcodeCode: item.barcodeCode,
       containerId: item.containerId ?? undefined,
@@ -322,8 +379,8 @@ export function buildSubmitPayloadFromEntries(
       materialName: item.materialName ?? undefined,
       lotNo: item.lotNo ?? undefined,
       qty: item.qty,
-      warehouseId: opts.warehouseId ?? item.warehouseId ?? undefined,
-      locationId: opts.locationId ?? item.locationId ?? undefined,
+      warehouseId: resolveWh(item),
+      locationId: resolveLoc(item),
     }));
 
   return {

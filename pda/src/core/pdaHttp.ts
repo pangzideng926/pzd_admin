@@ -2,6 +2,7 @@ import { ApiClientError, createHttpClient } from '@shared/api/client';
 import { createAuthApi } from '@shared/api/endpoints';
 import type { LoginRequest, TokenPair } from '@shared/api/types';
 import { usePdaAuthStore } from './pdaAuthStore';
+import { buildLoginRedirectUrl } from './pdaRedirect';
 import type {
   BarcodeDetailDto,
   BarcodeGenerateResultDto,
@@ -12,6 +13,7 @@ import type {
   LookupMaterialDto,
   LookupWarehouseDto,
   PagedResponse,
+  PdaAvailableLotDto,
   PdaBootstrapDto,
   PdaCommandResponseDto,
   PdaDocLineDto,
@@ -20,6 +22,7 @@ import type {
   PdaDocumentDetailWireDto,
   PdaDocumentLineDetailWireDto,
   PdaDocumentSubmitRequest,
+  PdaIqcInspectRequest,
   PdaMeResponse,
   PdaPickLineRequest,
   PdaPickPackRequest,
@@ -39,9 +42,11 @@ import type {
   ReplenishTaskDto,
 } from './pdaTypes';
 
-let navigateToLogin: (() => void) | null = null;
+let navigateToLogin: ((loginUrl: string) => void) | null = null;
 
-export function registerPdaHttpHandlers(handlers: { onLoginRedirect?: () => void }) {
+export function registerPdaHttpHandlers(handlers: {
+  onLoginRedirect?: (loginUrl: string) => void;
+}) {
   if (handlers.onLoginRedirect) {
     navigateToLogin = handlers.onLoginRedirect;
   }
@@ -58,12 +63,17 @@ export const pdaHttpClient = createHttpClient({
   },
   onAuthFailed: () => {
     usePdaAuthStore.getState().clearAuth();
+    const currentPath =
+      typeof window !== 'undefined'
+        ? `${window.location.pathname}${window.location.search}${window.location.hash}`
+        : '';
+    const target = buildLoginRedirectUrl(currentPath);
     if (navigateToLogin) {
-      navigateToLogin();
+      navigateToLogin(target);
       return;
     }
     if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
-      window.location.replace('/login');
+      window.location.replace(target);
     }
   },
 });
@@ -106,6 +116,21 @@ function numericField(...values: unknown[]): number | null | undefined {
   return undefined;
 }
 
+function stringField(...values: unknown[]): string | null | undefined {
+  for (const value of values) {
+    if (value === undefined) {
+      continue;
+    }
+    if (value === null) {
+      return null;
+    }
+    if (typeof value === 'string') {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 function normalizeDocumentLine(
   item: PdaDocumentLineDetailWireDto | PdaDocLineDto,
 ): PdaDocLineDto {
@@ -118,6 +143,7 @@ function normalizeDocumentLine(
     materialName: wire.materialName ?? line.materialName,
     materialSpec: wire.materialSpec ?? line.materialSpec,
     controlType: wire.controlType ?? line.controlType,
+    inspectMode: wire.inspectMode ?? line.inspectMode ?? null,
     uomCode: wire.uomCode ?? line.uomCode,
     uomName: wire.uomName ?? line.uomName,
     warehouseCode: wire.warehouseCode ?? line.warehouseCode,
@@ -129,6 +155,25 @@ function normalizeDocumentLine(
     toLocationCode: wire.toLocationCode ?? line.toLocationCode,
     toLocationName: wire.toLocationName ?? line.toLocationName,
   };
+
+  const inspectQty = numericField(line.inspectQty, extraFields.inspectQty, extraFields.inspect_qty);
+  if (inspectQty !== undefined && inspectQty !== null) normalized.inspectQty = inspectQty;
+  const qualifiedQty = numericField(
+    line.qualifiedQty,
+    extraFields.qualifiedQty,
+    extraFields.qualified_qty,
+  );
+  if (qualifiedQty !== undefined && qualifiedQty !== null) normalized.qualifiedQty = qualifiedQty;
+  const unqualifiedQty = numericField(
+    line.unqualifiedQty,
+    extraFields.unqualifiedQty,
+    extraFields.unqualified_qty,
+  );
+  if (unqualifiedQty !== undefined && unqualifiedQty !== null) {
+    normalized.unqualifiedQty = unqualifiedQty;
+  }
+  const defectDesc = stringField(line.defectDesc, extraFields.defectDesc, extraFields.defect_desc);
+  if (defectDesc !== undefined) normalized.defectDesc = defectDesc;
 
   const bookQty = numericField(line.bookQty, extraFields.bookQty, extraFields.book_qty);
   if (bookQty !== undefined) normalized.bookQty = bookQty;
@@ -152,17 +197,56 @@ function normalizeDocumentLine(
   return normalized;
 }
 
+function enrichHeaderExtraFields(doc: PdaDocumentDetailDto): PdaDocumentDetailDto {
+  const extra = doc.extraFields ?? {};
+  const inspectPlanCode = stringField(
+    doc.inspectPlanCode,
+    extra.inspectPlanCode,
+    extra.inspect_plan_code,
+  );
+  const samplingMode = stringField(doc.samplingMode, extra.samplingMode, extra.sampling_mode);
+  const sampleQty = numericField(doc.sampleQty, extra.sampleQty, extra.sample_qty);
+  const aqlCodeLetter = stringField(
+    doc.aqlCodeLetter,
+    extra.aqlCodeLetter,
+    extra.aql_code_letter,
+  );
+  const aqlAc = numericField(doc.aqlAc, extra.aqlAc, extra.aql_ac);
+  const aqlRe = numericField(doc.aqlRe, extra.aqlRe, extra.aql_re);
+  const aqlSeverity = stringField(doc.aqlSeverity, extra.aqlSeverity, extra.aql_severity);
+  const conclusion = stringField(doc.conclusion, extra.conclusion);
+  const defectDesc = stringField(doc.defectDesc, extra.defectDesc, extra.defect_desc);
+
+  return {
+    ...doc,
+    ...(inspectPlanCode !== undefined ? { inspectPlanCode } : {}),
+    ...(samplingMode !== undefined ? { samplingMode } : {}),
+    ...(sampleQty !== undefined ? { sampleQty } : {}),
+    ...(aqlCodeLetter !== undefined ? { aqlCodeLetter } : {}),
+    ...(aqlAc !== undefined ? { aqlAc } : {}),
+    ...(aqlRe !== undefined ? { aqlRe } : {}),
+    ...(aqlSeverity !== undefined ? { aqlSeverity } : {}),
+    ...(conclusion !== undefined ? { conclusion } : {}),
+    ...(defectDesc !== undefined ? { defectDesc } : {}),
+  };
+}
+
 /** 将后端 { document, lines: [{ line, ...names }] } 详情结构归一化为页面使用的平铺单据。 */
 export function normalizePdaDocumentDetail(
   payload: PdaDocumentDetailDto | PdaDocumentDetailWireDto,
 ): PdaDocumentDetailDto {
   if (!('document' in payload) || !payload.document) {
-    return payload as PdaDocumentDetailDto;
+    const flat = payload as PdaDocumentDetailDto;
+    return enrichHeaderExtraFields({
+      ...flat,
+      lines: Array.isArray(flat.lines) ? flat.lines.map((row) => normalizeDocumentLine(row)) : [],
+      barcodes: flat.barcodes ?? [],
+    });
   }
 
   const detailRows = Array.isArray(payload.lines) ? payload.lines : [];
   const lines = detailRows.map((row) => normalizeDocumentLine(row));
-  return {
+  return enrichHeaderExtraFields({
     ...payload.document,
     partnerName: payload.partnerName ?? payload.document.partnerName ?? null,
     warehouseName: payload.warehouseName ?? payload.document.warehouseName ?? null,
@@ -170,7 +254,7 @@ export function normalizePdaDocumentDetail(
     lines,
     barcodes: payload.document.barcodes ?? [],
     linesCount: lines.length,
-  };
+  });
 }
 
 export const pdaApi = {
@@ -250,6 +334,18 @@ export const pdaApi = {
   ): Promise<PdaCommandResponseDto<PdaDocumentDetailDto>> {
     return pdaHttpClient.post<PdaCommandResponseDto<PdaDocumentDetailDto>>(
       `/pda/documents/${encodeURIComponent(docType)}/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`,
+      data,
+      { headers: requireIdempotencyHeaders(idempotencyKey) },
+    );
+  },
+
+  submitIqcInspection(
+    id: string,
+    data: PdaIqcInspectRequest,
+    idempotencyKey: string,
+  ): Promise<PdaCommandResponseDto<PdaDocumentDetailDto>> {
+    return pdaHttpClient.post<PdaCommandResponseDto<PdaDocumentDetailDto>>(
+      `/pda/documents/pur_iqc/${encodeURIComponent(id)}/inspect`,
       data,
       { headers: requireIdempotencyHeaders(idempotencyKey) },
     );
@@ -394,6 +490,20 @@ export const pdaApi = {
       '/pda/inventory/balances',
       { params: query },
     );
+  },
+
+  getAvailableLots(
+    materialId: string,
+    warehouseId?: string,
+    keyword?: string,
+  ): Promise<PdaAvailableLotDto[]> {
+    return pdaHttpClient.get<PdaAvailableLotDto[]>('/pda/inventory/available-lots', {
+      params: {
+        materialId,
+        ...(warehouseId ? { warehouseId } : {}),
+        ...(keyword ? { keyword } : {}),
+      },
+    });
   },
 
   getBarcodeDetail(code: string): Promise<BarcodeDetailDto> {

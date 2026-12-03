@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from 'react';
 import { Building2, KeyRound, Loader2, ShieldCheck, Smartphone, User } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useOnlineStatus, usePdaAuthStore } from '@/core/pdaAuthStore';
 import { pdaApi } from '@/core/pdaHttp';
+import { resolveSafeRedirectPath } from '@/core/pdaRedirect';
 
 export default function LoginPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const isOnline = useOnlineStatus();
   const storedTenant = usePdaAuthStore((s) => s.tenantCode);
   const setTokens = usePdaAuthStore((s) => s.setTokens);
@@ -56,7 +58,8 @@ export default function LoginPage() {
         setMe(me);
       }
 
-      navigate('/', { replace: true });
+      const nextPath = resolveSafeRedirectPath(searchParams.get('redirect'));
+      navigate(nextPath, { replace: true });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '登录失败，请检查账号或密码');
     } finally {
