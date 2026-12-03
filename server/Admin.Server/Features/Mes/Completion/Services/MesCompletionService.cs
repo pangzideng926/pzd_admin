@@ -215,6 +215,7 @@ public sealed class MesCompletionService(
         var autoGenBarcodes = request.AutoGenerateBarcodes
             || string.Equals(controlType, MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase);
         var alreadyReceiptedQty = await GetAuditedReceiptedQtyAsync(tenantId, wo.Id, excludeReceiptId: null, ct);
+        var normalCapQty = await ResolveNormalCompletionCapQtyAsync(tenantId, wo, ct);
 
         var entity = new MesCompletionReceipt
         {
@@ -233,7 +234,7 @@ public sealed class MesCompletionService(
             Qty = qty,
             AutoGenerateBarcodes = autoGenBarcodes,
             GeneratedBarcodesJson = null,
-            IsOverProduce = request.IsOverProduce || (alreadyReceiptedQty + qty > wo.PlanQty),
+            IsOverProduce = request.IsOverProduce || (alreadyReceiptedQty + qty > normalCapQty),
             OverProduceAuthorizedBy = request.OverProduceAuthorizedBy,
             OverProduceReason = MesCompletionHelper.NormalizeOptional(request.OverProduceReason),
             FqcInspectionId = request.FqcInspectionId is > 0 ? request.FqcInspectionId : null,
@@ -317,9 +318,10 @@ public sealed class MesCompletionService(
         receipt.ExpireDate = expireDate;
         receipt.Qty = qty;
         var alreadyReceiptedQty = await GetAuditedReceiptedQtyAsync(tenantId, wo.Id, excludeReceiptId: receipt.Id, ct);
+        var normalCapQty = await ResolveNormalCompletionCapQtyAsync(tenantId, wo, ct);
         receipt.AutoGenerateBarcodes = request.AutoGenerateBarcodes
             || string.Equals(controlType, MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase);
-        receipt.IsOverProduce = request.IsOverProduce || (alreadyReceiptedQty + qty > wo.PlanQty);
+        receipt.IsOverProduce = request.IsOverProduce || (alreadyReceiptedQty + qty > normalCapQty);
         receipt.OverProduceAuthorizedBy = request.OverProduceAuthorizedBy;
         receipt.OverProduceReason = MesCompletionHelper.NormalizeOptional(request.OverProduceReason);
         receipt.FqcInspectionId = request.FqcInspectionId is > 0 ? request.FqcInspectionId : null;
@@ -470,10 +472,11 @@ public sealed class MesCompletionService(
                     StatusCodes.Status422UnprocessableEntity);
             }
 
-            // 2. 超产授权校验（按已审核完工入库单累计量口径判定，避免与工序报工写入的 wo.CompletedQty 重复累加）
+            // 2. 超产授权校验（按已审核完工入库单累计量口径判定，并受末道已报工良品数上限约束）
+            var normalCapQty = await ResolveNormalCompletionCapQtyAsync(tenantId, wo, ct);
             var alreadyReceiptedQty = await GetAuditedReceiptedQtyAsync(tenantId, wo.Id, excludeReceiptId: receipt.Id, ct);
             var newReceiptedQty = Math.Round(alreadyReceiptedQty + receipt.Qty, 6, MidpointRounding.AwayFromZero);
-            var isOverProduce = receipt.IsOverProduce || newReceiptedQty > wo.PlanQty;
+            var isOverProduce = receipt.IsOverProduce || newReceiptedQty > normalCapQty;
             var effectiveOverReason = MesCompletionHelper.NormalizeOptional(request?.OverProduceReason) ?? receipt.OverProduceReason;
             var effectiveAuthBy = request?.OverProduceAuthorizedBy ?? receipt.OverProduceAuthorizedBy;
 
@@ -482,7 +485,7 @@ public sealed class MesCompletionService(
                 if (string.IsNullOrWhiteSpace(effectiveOverReason))
                 {
                     throw new BizException(
-                        $"累计完工入库量 {newReceiptedQty:0.####} 超出工单计划量 {wo.PlanQty:0.####}，必须填写超产原因",
+                        $"累计完工入库量 {newReceiptedQty:0.####} 超出工单可正常入库上限 {normalCapQty:0.####}（计划 {wo.PlanQty:0.####}，已报工良品 {wo.GoodQty:0.####}），必须填写超产原因",
                         StatusCodes.Status422UnprocessableEntity,
                         StatusCodes.Status422UnprocessableEntity);
                 }
@@ -1093,6 +1096,31 @@ public sealed class MesCompletionService(
                .Where(w => w.Id == workOrderId && w.TenantId == tenantId && !w.IsDeleted)
                .FirstAsync(ct)
            ?? throw new BizException("关联生产工单不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+    /// <summary>
+    /// 确定工单可正常完工入库的上限数量：
+    /// 若工单已有末道工序完工报工（<c>wo.GoodQty &gt; 0</c> 或末道工序已有产出），上限取 <c>min(PlanQty, GoodQty)</c>；
+    /// 若工单尚无工序或无报工直接完工入库，则沿用 <c>PlanQty</c> 以兼容既有直接入库流程。
+    /// </summary>
+    private async Task<decimal> ResolveNormalCompletionCapQtyAsync(
+        long tenantId,
+        MesWorkOrder wo,
+        CancellationToken ct)
+    {
+        var finalOp = await db.Queryable<MesWorkOrderOperation>()
+            .Where(o => o.TenantId == tenantId && o.WorkOrderId == wo.Id && !o.IsDeleted)
+            .OrderByDescending(o => o.StepSeq)
+            .FirstAsync(ct);
+
+        var hasFinalReport = wo.GoodQty > 0m
+            || (finalOp is not null && (finalOp.GoodQty + finalOp.NgQty + finalOp.ScrapQty) > 0m);
+
+        var cap = hasFinalReport
+            ? Math.Min(wo.PlanQty, wo.GoodQty)
+            : wo.PlanQty;
+
+        return Math.Round(Math.Max(0m, cap), 6, MidpointRounding.AwayFromZero);
+    }
 
     /// <summary>统计工单已审核生效的完工入库单累计数量（不含已取消/草稿与指定排除单据）。</summary>
     private async Task<decimal> GetAuditedReceiptedQtyAsync(

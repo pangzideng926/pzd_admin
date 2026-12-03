@@ -1223,4 +1223,219 @@ public sealed class MesMaterialAndWipTests
             }
         }
     }
+
+    [Fact]
+    public async Task TwoOperationRouting_ReportBackflush_ShouldOnlyDeductOnceAtFinalOperation_AndEliminatePhantomWip()
+    {
+        using var app = new MaterialTestAppFactory();
+        await app.InitializeAsync();
+        var client = app.CreateClient();
+        await app.SetTenantMesEnabledAsync(true);
+        var token = await LoginAsync(client);
+
+        long tenantId, orgId, uomId, whMainId, locMainId, whLineSideId, locLineSideId, whFgId, locFgId;
+        long wcId, op1Id, op2Id, fgId, rmBfId;
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            var now = DateTime.UtcNow;
+
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var tenant = await db.Queryable<SysTenant>().Where(t => t.Code == "default" && !t.IsDeleted).FirstAsync();
+                tenantId = tenant.Id;
+                var admin = await db.Queryable<SysUser>().Where(u => u.TenantId == tenantId && u.Account == "admin" && !u.IsDeleted).FirstAsync();
+                orgId = admin.OrgId;
+
+                var uom = new MdUom { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"PCS-2OP-{Guid.NewGuid():N}"[..12], Name = "件", Precision = 4, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                await db.Insertable(uom).ExecuteCommandAsync();
+                uomId = uom.Id;
+
+                var whMain = new MdWarehouse { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"WHM-2OP-{Guid.NewGuid():N}"[..12], Name = "主仓", Type = WarehouseTypes.Normal, LocationRequired = true, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                var whLine = new MdWarehouse { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"WHL-2OP-{Guid.NewGuid():N}"[..12], Name = "线边仓", Type = WarehouseTypes.Lineside, LocationRequired = true, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                var whFg = new MdWarehouse { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"WHF-2OP-{Guid.NewGuid():N}"[..12], Name = "成品仓", Type = WarehouseTypes.Normal, LocationRequired = true, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                await db.Insertable(new[] { whMain, whLine, whFg }).ExecuteCommandAsync();
+                whMainId = whMain.Id;
+                whLineSideId = whLine.Id;
+                whFgId = whFg.Id;
+
+                var locMain = new MdLocation { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, WarehouseId = whMainId, Code = "M-01", Name = "主仓位01", IsDefault = true, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                var locLine = new MdLocation { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, WarehouseId = whLineSideId, Code = "L-01", Name = "线边位01", IsDefault = true, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                var locFg = new MdLocation { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, WarehouseId = whFgId, Code = "F-01", Name = "成品位01", IsDefault = true, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                await db.Insertable(new[] { locMain, locLine, locFg }).ExecuteCommandAsync();
+                locMainId = locMain.Id;
+                locLineSideId = locLine.Id;
+                locFgId = locFg.Id;
+
+                var wc = new MesWorkCenter { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"WC-2OP-{Guid.NewGuid():N}"[..12], Name = "双工序线", CenterType = WorkCenterTypes.Line, WarehouseId = whLineSideId, LocationId = locLineSideId, DailyCapacityHours = 16m, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                await db.Insertable(wc).ExecuteCommandAsync();
+                wcId = wc.Id;
+
+                var fg = new MdMaterial { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"FG-2OP-{Guid.NewGuid():N}"[..12], Name = "成品2OP", Source = MaterialSources.SelfMade, StockUomId = uomId, DefaultWarehouseId = whFgId, DefaultLocationId = locFgId, InspectMode = MaterialInspectModes.Exempt, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                var rmBf = new MdMaterial { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"RM-2OP-{Guid.NewGuid():N}"[..12], Name = "倒扣件RM02", Source = MaterialSources.Purchase, StockUomId = uomId, DefaultWarehouseId = whLineSideId, DefaultLocationId = locLineSideId, IsBackflush = true, InspectMode = MaterialInspectModes.Exempt, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                await db.Insertable(new[] { fg, rmBf }).ExecuteCommandAsync();
+                fgId = fg.Id;
+                rmBfId = rmBf.Id;
+
+                var op1 = new MdOperation { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"OP1-2OP-{Guid.NewGuid():N}"[..12], Name = "前道加工", Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                var op2 = new MdOperation { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"OP2-2OP-{Guid.NewGuid():N}"[..12], Name = "末道装配", Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                await db.Insertable(new[] { op1, op2 }).ExecuteCommandAsync();
+                op1Id = op1.Id;
+                op2Id = op2.Id;
+            }
+        }
+
+        // 禁用 FQC 门禁以免干扰完工入库流程
+        await SetGlobalParamAsync(app, tenantId, "qm.gate.fqc_enabled", "false");
+
+        // 线边仓期初库存 RM-02 = 100
+        await SeedStockAsync(app, tenantId, rmBfId, whLineSideId, locLineSideId, 100m, "LOT-2OP-01", DateTime.UtcNow.AddDays(-2));
+
+        // BOM: UnitQty = 4, ScrapRate = 0.05 -> 单件倒扣 = 4.2, PlanQty=10 -> 计划 42
+        var bomRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_bom", token, new
+        {
+            parent_material_id = fgId.ToString(CultureInfo.InvariantCulture),
+            bom_version = "V1.0",
+            effective_date = "2026-01-01",
+            is_default = true,
+            status = 1,
+            lines = new object[]
+            {
+                new { child_material_id = rmBfId.ToString(CultureInfo.InvariantCulture), qty = 4m, uom_id = uomId.ToString(CultureInfo.InvariantCulture), scrap_rate = 0.05m, issue_mode = "backflush" }
+            }
+        }));
+        var bomId = ReadLong(JsonSerializer.Deserialize<JsonElement>(await bomRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data").GetProperty("id"));
+        (await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/bom/{bomId}/audit", token))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 两道工序工艺路线（Op10 -> Op20）
+        var rtRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_routing", token, new
+        {
+            code = $"RT-2OP-{Guid.NewGuid():N}"[..12],
+            name = "两道工序工艺",
+            material_id = fgId.ToString(CultureInfo.InvariantCulture),
+            routing_version = "V1.0",
+            effective_from = "2026-01-01",
+            is_default = true,
+            status = 1,
+            steps = new object[]
+            {
+                new { seq = 10, operation_id = op1Id.ToString(CultureInfo.InvariantCulture), work_center_id = wcId.ToString(CultureInfo.InvariantCulture), successor_step_seq = 20, is_report = true, is_inspect = false },
+                new { seq = 20, operation_id = op2Id.ToString(CultureInfo.InvariantCulture), work_center_id = wcId.ToString(CultureInfo.InvariantCulture), predecessor_step_seq = 10, is_report = true, is_inspect = false }
+            }
+        }));
+        var rtId = ReadLong(JsonSerializer.Deserialize<JsonElement>(await rtRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data").GetProperty("id"));
+        (await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/routing/{rtId}/audit", token))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var woRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/work-orders", token, new
+        {
+            materialId = fgId,
+            planQty = 10m,
+            workCenterId = wcId,
+            lineSideWarehouseId = whLineSideId,
+            releaseImmediately = true
+        }));
+        var woData = JsonSerializer.Deserialize<JsonElement>(await woRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        var woId = ReadLong(woData.GetProperty("id"));
+        var woMatBfId = ReadLong(woData.GetProperty("materials")[0].GetProperty("id"));
+
+        // 1. Op10 报工 10 -> 中间工序不应触发倒扣料，库存仍为 100，BackflushQty = 0
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/start", token, new { workOrderId = woId, stepSeq = 10, startQty = 10m }))).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/complete", token, new { workOrderId = woId, stepSeq = 10, goodQty = 10m, ngQty = 0m, scrapQty = 0m, workMinutes = 20m }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var balAfterOp10 = await db.Queryable<InvBalance>().Where(b => b.TenantId == tenantId && b.MaterialId == rmBfId && b.LotNo == "LOT-2OP-01").FirstAsync();
+                balAfterOp10.OnHand.Should().Be(100m);
+
+                var woMatAfterOp10 = await db.Queryable<MesWorkOrderMaterial>().Where(m => m.Id == woMatBfId).FirstAsync();
+                woMatAfterOp10.BackflushQty.Should().Be(0m);
+
+                var bfCount = await db.Queryable<MesBackflushLog>().Where(l => l.TenantId == tenantId && l.WorkOrderId == woId && !l.IsDeleted).CountAsync();
+                bfCount.Should().Be(0);
+            }
+        }
+
+        // 2. Op20 末道工序报工 良 8 / 不良 1 / 报废 1（产出 = 8 + 1 = 9）-> 仅扣一次 9 * 4 * 1.05 = 37.8
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/start", token, new { workOrderId = woId, stepSeq = 20, startQty = 10m }))).StatusCode.Should().Be(HttpStatusCode.OK);
+        var op20CompRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/complete", token, new { workOrderId = woId, stepSeq = 20, goodQty = 8m, ngQty = 1m, scrapQty = 1m, workMinutes = 30m }));
+        var op20CompRaw = await op20CompRes.Content.ReadAsStringAsync();
+        op20CompRes.StatusCode.Should().Be(HttpStatusCode.OK, op20CompRaw);
+        var report20Id = ReadLong(JsonSerializer.Deserialize<JsonElement>(op20CompRaw, JsonOptions).GetProperty("data").GetProperty("id"));
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var balAfterOp20 = await db.Queryable<InvBalance>().Where(b => b.TenantId == tenantId && b.MaterialId == rmBfId && b.LotNo == "LOT-2OP-01").FirstAsync();
+                balAfterOp20.OnHand.Should().Be(62.2m);
+
+                var woMatAfterOp20 = await db.Queryable<MesWorkOrderMaterial>().Where(m => m.Id == woMatBfId).FirstAsync();
+                woMatAfterOp20.BackflushQty.Should().Be(37.8m);
+            }
+        }
+
+        // 3. 完工入库 8 件良品 -> 不应重复倒扣，且 WIP 核销后余额归零无虚假残留
+        var crRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/completions", token, new
+        {
+            workOrderId = woId,
+            warehouseId = whFgId,
+            locationId = locFgId,
+            lotNo = "FG-2OP-LOT1",
+            qty = 8m
+        }));
+        var crRaw = await crRes.Content.ReadAsStringAsync();
+        crRes.StatusCode.Should().Be(HttpStatusCode.OK, crRaw);
+        var crId = ReadLong(JsonSerializer.Deserialize<JsonElement>(crRaw, JsonOptions).GetProperty("data").GetProperty("id"));
+
+        var crAuditRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{crId}/audit", token, new { }));
+        crAuditRes.StatusCode.Should().Be(HttpStatusCode.OK, await crAuditRes.Content.ReadAsStringAsync());
+
+        var wipSummaryRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/mes/wip/work-orders/{woId}/summary", token));
+        wipSummaryRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var wipSummary = JsonSerializer.Deserialize<JsonElement>(await wipSummaryRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        wipSummary.GetProperty("isBalanced").GetBoolean().Should().BeTrue();
+        wipSummary.GetProperty("totalWipQty").GetDecimal().Should().Be(0m);
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var balFinal = await db.Queryable<InvBalance>().Where(b => b.TenantId == tenantId && b.MaterialId == rmBfId && b.LotNo == "LOT-2OP-01").FirstAsync();
+                balFinal.OnHand.Should().Be(62.2m);
+            }
+        }
+
+        // 4. 反审核完工入库并撤销末序报工 -> 完整冲回至初始 100 库存与 0 WIP
+        (await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{crId}/unaudit", token))).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/reports/{report20Id}/reverse", token, new { reason = "撤销末序报工" }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var balRestored = await db.Queryable<InvBalance>().Where(b => b.TenantId == tenantId && b.MaterialId == rmBfId && b.LotNo == "LOT-2OP-01").FirstAsync();
+                balRestored.OnHand.Should().Be(100m);
+
+                var woMatRestored = await db.Queryable<MesWorkOrderMaterial>().Where(m => m.Id == woMatBfId).FirstAsync();
+                woMatRestored.BackflushQty.Should().Be(0m);
+
+                var wipRestored = await db.Queryable<MesWipBalance>().Where(w => w.TenantId == tenantId && w.WorkOrderId == woId && w.MaterialId == rmBfId).FirstAsync();
+                wipRestored.BackflushQty.Should().Be(0m);
+                wipRestored.ScrapQty.Should().Be(0m);
+                wipRestored.WipQty.Should().Be(0m);
+            }
+        }
+    }
 }

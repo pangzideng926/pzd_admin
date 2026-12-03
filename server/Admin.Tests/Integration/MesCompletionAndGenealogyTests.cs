@@ -1175,4 +1175,213 @@ public sealed class MesCompletionAndGenealogyTests
         menusOnJson.Should().Contain("/mes/completions");
         menusOnJson.Should().Contain("/mes/genealogy");
     }
+
+    [Fact]
+    public async Task CompletionReceipt_WhenFinalOperationReportedPartialGood_ShouldCapNormalQtyAtGoodQtyAndBlockUnauthorizedOverProduce()
+    {
+        using var app = new CompletionTestAppFactory();
+        await app.InitializeAsync();
+        await app.SetTenantMesEnabledAsync(true);
+
+        var client = app.CreateClient();
+        var adminToken = await LoginAsync(client);
+        var fx = await SeedBaseWarehouseAndUomAsync(app);
+
+        var fgMat = CreateMaterial(fx.TenantId, fx.OrgId, fx.UomId, "FG-CAP", "报工上限成品", MaterialControlTypes.Lot, MaterialSources.SelfMade, fx.WhFgId, fx.LocFgId);
+        var rmMat = CreateMaterial(fx.TenantId, fx.OrgId, fx.UomId, "RM-CAP", "原料", MaterialControlTypes.Lot, MaterialSources.Purchase, fx.WhMainId, fx.LocMainId);
+
+        long op1Id, op2Id, wcId, opUserId;
+        var opAccount = $"op_cap_{Guid.NewGuid():N}"[..12];
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            var now = DateTime.UtcNow;
+
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                await db.Insertable(new[] { fgMat, rmMat }).ExecuteCommandAsync();
+
+                var op1 = new MdOperation { Id = SnowFlakeSingle.Instance.NextId(), TenantId = fx.TenantId, OrgId = fx.OrgId, Code = $"OP1-{Guid.NewGuid():N}"[..10], Name = "前序", Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                var op2 = new MdOperation { Id = SnowFlakeSingle.Instance.NextId(), TenantId = fx.TenantId, OrgId = fx.OrgId, Code = $"OP2-{Guid.NewGuid():N}"[..10], Name = "末序", Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                var wc = new MesWorkCenter { Id = SnowFlakeSingle.Instance.NextId(), TenantId = fx.TenantId, OrgId = fx.OrgId, Code = $"WC-CAP-{Guid.NewGuid():N}"[..12], Name = "测试产线", CenterType = WorkCenterTypes.Line, WarehouseId = fx.WhLineSideId, LocationId = fx.LocLineSideId, DailyCapacityHours = 16m, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                await db.Insertable(new[] { op1, op2 }).ExecuteCommandAsync();
+                await db.Insertable(wc).ExecuteCommandAsync();
+                op1Id = op1.Id;
+                op2Id = op2.Id;
+                wcId = wc.Id;
+
+                var role = new SysRole
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    Code = $"comp_cap_{Guid.NewGuid():N}"[..16],
+                    Name = "普通完工入库员",
+                    DataScope = DataScopeType.All,
+                    Status = 1,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                await db.Insertable(role).ExecuteCommandAsync();
+
+                var perms = new[]
+                {
+                    MesCompletionPermissions.CompletionSelect,
+                    MesCompletionPermissions.CompletionCreate,
+                    MesCompletionPermissions.CompletionAudit,
+                    MesWorkOrderPermissions.Select
+                };
+                var menuIds = await db.Queryable<SysMenu>()
+                    .Where(m => !m.IsDeleted && m.PermissionCode != null && perms.Contains(m.PermissionCode))
+                    .Select(m => m.Id)
+                    .ToListAsync();
+
+                await db.Insertable(menuIds.Select(mid => new SysRoleMenu
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    RoleId = role.Id,
+                    MenuId = mid,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                }).ToList()).ExecuteCommandAsync();
+
+                var opUser = new SysUser
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    OrgId = fx.OrgId,
+                    Account = opAccount,
+                    Name = "普通完工员",
+                    PasswordHash = BCrypt.Net.BCrypt.HashPassword("Op@123456"),
+                    Status = 1,
+                    IsTenantAdmin = false,
+                    IsSuperAdmin = false,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                await db.Insertable(opUser).ExecuteCommandAsync();
+                opUserId = opUser.Id;
+
+                await db.Insertable(new SysUserRole
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    UserId = opUserId,
+                    RoleId = role.Id,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                }).ExecuteCommandAsync();
+
+                await db.Insertable(new SysUserWarehouse
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    UserId = opUserId,
+                    WarehouseId = fx.WhFgId,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                }).ExecuteCommandAsync();
+            }
+        }
+
+        // 关闭 FQC 门禁以专注测试报工良品上限与超产拦截
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Put, $"/api/v1/params/{QmsEngineParamKeys.GateFqcEnabled}/values", adminToken, new
+        {
+            scopeType = "Global",
+            scopeId = 0,
+            value = "false"
+        }));
+
+        // 创建并审核工艺路线（Op10 -> Op20）
+        var rtData = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/lc/md_routing", adminToken, new
+        {
+            code = $"RT-CAP-{Guid.NewGuid():N}"[..14],
+            name = "两道工序路线",
+            material_id = fgMat.Id.ToString(CultureInfo.InvariantCulture),
+            routing_version = "V1.0",
+            effective_from = "2026-01-01",
+            is_default = true,
+            status = 1,
+            steps = new object[]
+            {
+                new { seq = 10, operation_id = op1Id.ToString(CultureInfo.InvariantCulture), work_center_id = wcId.ToString(CultureInfo.InvariantCulture), successor_step_seq = 20, is_report = true, is_inspect = false },
+                new { seq = 20, operation_id = op2Id.ToString(CultureInfo.InvariantCulture), work_center_id = wcId.ToString(CultureInfo.InvariantCulture), predecessor_step_seq = 10, is_report = true, is_inspect = false }
+            }
+        }));
+        var routingId = ReadLong(rtData.GetProperty("id"));
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/mes/routing/{routingId}/audit", adminToken));
+
+        // 创建并下达计划 10 的工单
+        var woData = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/work-orders", adminToken, new CreateWorkOrderRequest
+        {
+            MaterialId = fgMat.Id,
+            UomId = fx.UomId,
+            PlanQty = 10m,
+            RoutingId = routingId,
+            WorkCenterId = wcId,
+            LineSideWarehouseId = fx.WhLineSideId,
+            ReleaseImmediately = true
+        }));
+        var woId = ReadLong(woData.GetProperty("id"));
+        var op10Id = ReadLong(woData.GetProperty("operations")[0].GetProperty("id"));
+        var op20Id = ReadLong(woData.GetProperty("operations")[1].GetProperty("id"));
+
+        // 工序 10 开工并报工良品 10
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/reports/start", adminToken, new { workOrderId = woId, woOperationId = op10Id, startQty = 10m }));
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/reports/complete", adminToken, new { workOrderId = woId, woOperationId = op10Id, goodQty = 10m, ngQty = 0m, scrapQty = 0m, workMinutes = 20m }));
+
+        // 工序 20 开工并报工 良 8 / 不良 1 / 报废 1（末序 GoodQty = 8）
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/reports/start", adminToken, new { workOrderId = woId, woOperationId = op20Id, startQty = 10m }));
+        await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/reports/complete", adminToken, new { workOrderId = woId, woOperationId = op20Id, goodQty = 8m, ngQty = 1m, scrapQty = 1m, workMinutes = 20m }));
+
+        var opToken = await LoginAsync(client, opAccount, "Op@123456");
+
+        // 首张完工入库单 Qty = 8（未超末序良品 8）-> 正常通过
+        var cr1 = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/completions", opToken, new CreateCompletionReceiptRequest
+        {
+            WorkOrderId = woId,
+            WarehouseId = fx.WhFgId,
+            LocationId = fx.LocFgId,
+            LotNo = "FG-CAP-01",
+            Qty = 8m
+        }));
+        cr1.GetProperty("isOverProduce").GetBoolean().Should().BeFalse();
+        var cr1Id = ReadLong(cr1.GetProperty("id"));
+        var cr1Audited = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr1Id}/audit", opToken, new AuditCompletionReceiptRequest()));
+        cr1Audited.GetProperty("docStatus").GetInt32().Should().Be(MesCompletionDocStatuses.Audited);
+
+        // 第二张完工入库单 Qty = 1（累计 8 + 1 = 9 > 末序良品 8，即使未超计划 10 也视为超产）
+        var cr2 = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, "/api/v1/mes/completions", opToken, new CreateCompletionReceiptRequest
+        {
+            WorkOrderId = woId,
+            WarehouseId = fx.WhFgId,
+            LocationId = fx.LocFgId,
+            LotNo = "FG-CAP-02",
+            Qty = 1m
+        }));
+        cr2.GetProperty("isOverProduce").GetBoolean().Should().BeTrue();
+        var cr2Id = ReadLong(cr2.GetProperty("id"));
+
+        // 即使是管理员未填写超产原因也不允许审核通过 -> 422
+        var adminNoReasonRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr2Id}/audit", adminToken, new AuditCompletionReceiptRequest()));
+        adminNoReasonRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await adminNoReasonRes.Content.ReadAsStringAsync());
+
+        // 有超产原因但操作员无授权权限 -> 422
+        var opWithReasonRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr2Id}/audit", opToken, new AuditCompletionReceiptRequest
+        {
+            OverProduceReason = "返工复检合格多出1件"
+        }));
+        opWithReasonRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await opWithReasonRes.Content.ReadAsStringAsync());
+
+        // 有超产原因且管理员授权审核 -> 200 OK
+        var okRes = await SendAndUnwrapOkAsync(client, Authorized(HttpMethod.Post, $"/api/v1/mes/completions/{cr2Id}/audit", adminToken, new AuditCompletionReceiptRequest
+        {
+            OverProduceReason = "返工复检合格多出1件并获主管批准"
+        }));
+        okRes.GetProperty("docStatus").GetInt32().Should().Be(MesCompletionDocStatuses.Audited);
+        okRes.GetProperty("isOverProduce").GetBoolean().Should().BeTrue();
+        okRes.GetProperty("workOrderCompletedQty").GetDecimal().Should().Be(9m);
+    }
 }

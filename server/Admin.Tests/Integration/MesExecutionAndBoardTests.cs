@@ -15,6 +15,7 @@ using Admin.Server.Features.Mes.Execution.Entities;
 using Admin.Server.Features.Mes.Execution.Services;
 using Admin.Server.Features.Mes.WorkOrders;
 using Admin.Server.Features.Mes.WorkOrders.Entities;
+using Admin.Server.Features.Quality.Engine.Entities;
 using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.SerialRules.Entities;
 using Admin.Server.Features.System.Tasks.Entities;
@@ -328,6 +329,14 @@ public sealed class MesExecutionAndBoardTests
                 await db.Insertable(barcode).ExecuteCommandAsync();
             }
         }
+
+        // S5 现场执行与看板测试专注验证派工/报工/冲回/WIP，不走 S6 IPQC 检验判定，故关闭 IPQC 门禁
+        (await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/params/{QmsEngineParamKeys.GateIpqcEnabled}/values", token, new
+        {
+            scopeType = "Global",
+            scopeId = 0L,
+            value = "false"
+        }))).StatusCode.Should().Be(HttpStatusCode.OK);
 
         // 创建并审核工艺路线（Op10: setup 60min, run 60min/件; Op20: predecessor 10, setup 30min, run 30min/件）
         var routingRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_routing", token, new

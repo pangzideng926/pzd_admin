@@ -171,7 +171,7 @@ public sealed class MesReportService(
 
         ValidateWorkOrderAndOpExecutable(wo, targetOp, "开工");
 
-        await EnsureNoFrozenIpqcAsync(tenantId, wo.Id, ops, targetOp, ct);
+        await EnsureNoFrozenIpqcAsync(tenantId, wo.Id, wo.MaterialId, ops, targetOp, ct);
 
         if (!request.AllowParallel && targetOp.PredecessorStepSeq is > 0)
         {
@@ -350,7 +350,7 @@ public sealed class MesReportService(
 
         ValidateWorkOrderAndOpExecutable(wo, targetOp, "完工报工");
 
-        await EnsureNoFrozenIpqcAsync(tenantId, wo.Id, ops, targetOp, ct);
+        await EnsureNoFrozenIpqcAsync(tenantId, wo.Id, wo.MaterialId, ops, targetOp, ct);
 
         var nextOpTotal = targetOp.GoodQty + targetOp.NgQty + targetOp.ScrapQty + reportTotal;
 
@@ -1280,6 +1280,7 @@ public sealed class MesReportService(
     private async Task EnsureNoFrozenIpqcAsync(
         long tenantId,
         long workOrderId,
+        long materialId,
         IReadOnlyList<MesWorkOrderOperation> ops,
         MesWorkOrderOperation targetOp,
         CancellationToken ct)
@@ -1313,6 +1314,118 @@ public sealed class MesReportService(
                 StatusCodes.Status422UnprocessableEntity,
                 StatusCodes.Status422UnprocessableEntity);
         }
+
+        if (!await IsIpqcGateActiveAsync(tenantId, materialId, ct))
+        {
+            return;
+        }
+
+        var pending = await db.Queryable<QmStageInspection>()
+            .Where(x => x.TenantId == tenantId
+                        && !x.IsDeleted
+                        && x.WorkOrderId == workOrderId
+                        && x.Stage == QmsStages.Ipqc
+                        && x.Result == QmsStageInspectResults.Pending
+                        && (x.WoOperationId == null || relevantOpIds.Contains(x.WoOperationId.Value)))
+            .OrderByDescending(x => x.Id)
+            .FirstAsync(ct);
+
+        if (pending is not null)
+        {
+            var msg = pending.WoOperationId == targetOp.Id
+                ? $"当前工序存在待判定的 IPQC 检验单「{pending.InspectNo}」，请先完成首检/过程检判定后再继续报工"
+                : $"前道工序存在待判定的 IPQC 检验单「{pending.InspectNo}」，请先完成首检/过程检判定后再继续下道工序报工";
+            throw new BizException(
+                msg,
+                StatusCodes.Status422UnprocessableEntity,
+                StatusCodes.Status422UnprocessableEntity);
+        }
+    }
+
+    private async Task<bool> IsIpqcGateActiveAsync(long tenantId, long materialId, CancellationToken ct)
+    {
+        var material = materialId > 0
+            ? await db.Queryable<MdMaterial>()
+                .Where(m => m.TenantId == tenantId && m.Id == materialId && !m.IsDeleted)
+                .FirstAsync(ct)
+            : null;
+
+        string? treePath = null;
+        if (material?.CategoryId is > 0)
+        {
+            var category = await db.Queryable<MdMaterialCategory>()
+                .Where(c => c.TenantId == tenantId && c.Id == material.CategoryId.Value && !c.IsDeleted)
+                .FirstAsync(ct);
+            treePath = category?.TreePath;
+        }
+
+        var paramCtx = new ParamResolveContext(
+            MaterialId: materialId > 0 ? materialId : null,
+            CategoryAncestorIds: material?.CategoryId is > 0 ? [material.CategoryId.Value] : null,
+            CategoryTreePath: treePath);
+
+        try
+        {
+            var enabled = await paramResolver.GetAsync<bool>(QmsEngineParamKeys.GateIpqcEnabled, paramCtx, ct);
+            if (!enabled)
+            {
+                return false;
+            }
+        }
+        catch (BizException ex) when (ex.Code == 404)
+        {
+            // 参数未注册时默认开启
+        }
+
+        if (materialId > 0 && db.DbMaintenance.IsAnyTable("qm_gate_override", false))
+        {
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+            var overrides = await db.Queryable<QmGateOverride>()
+                .Where(o => o.TenantId == tenantId
+                            && !o.IsDeleted
+                            && o.Status == MasterDataStatus.Enabled
+                            && (o.Stage == QmsStages.Ipqc || o.Stage == QmsStages.AllStages)
+                            && o.MaterialId == materialId
+                            && o.PartnerId == null)
+                .ToListAsync(ct);
+
+            var active = overrides
+                .Where(o => IsOverrideEffectiveOn(o.EffectiveFrom, o.EffectiveTo, now))
+                .OrderByDescending(o => o.Stage == QmsStages.Ipqc)
+                .ThenByDescending(o => o.UpdatedAt)
+                .FirstOrDefault();
+
+            if (active is { IsBypassed: true })
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsOverrideEffectiveOn(DateTime? from, DateTime? to, DateTime now)
+    {
+        if (from.HasValue)
+        {
+            var start = from.Value.TimeOfDay == TimeSpan.Zero ? from.Value.Date : from.Value;
+            var target = from.Value.TimeOfDay == TimeSpan.Zero ? now.Date : now;
+            if (target < start) return false;
+        }
+
+        if (to.HasValue)
+        {
+            if (to.Value.TimeOfDay == TimeSpan.Zero)
+            {
+                if (now.Date > to.Value.Date) return false;
+            }
+            else if (now > to.Value)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string? NormalizeOptional(string? value)

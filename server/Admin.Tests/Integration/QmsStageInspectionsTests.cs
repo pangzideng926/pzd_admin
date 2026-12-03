@@ -893,4 +893,161 @@ public sealed class QmsStageInspectionsTests
         var bypassedAuditB = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/sal_delivery/status", token, new { ids = new[] { delBId }, to = 2 }));
         bypassedAuditB.StatusCode.Should().Be(HttpStatusCode.OK, await bypassedAuditB.Content.ReadAsStringAsync());
     }
+
+    [Fact]
+    public async Task Ipqc_PendingFirstInspection_ShouldBlockNextOperationUntilJudged_AndRespectGateSwitch()
+    {
+        using var app = new StageInspectionsAppFactory();
+        await app.InitializeAsync();
+        await app.SetTenantMesEnabledAsync(true);
+        var client = app.CreateClient();
+        var token = await LoginAdminAsync(client);
+        var fx = await SeedMasterAsync(app);
+
+        await CreateAndAuditPlanAsync(client, token, "IPQC", fx.MaterialId, fx.InspectItemMeasureId, fx.InspectItemAppearId);
+
+        // 开启 IPQC 门禁参数
+        (await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/params/{QmsEngineParamKeys.GateIpqcEnabled}/values", token, new ParamValueSaveRequest
+        {
+            ScopeType = ParamScopeTypes.Global,
+            ScopeId = 0,
+            Value = "true"
+        }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 创建两道工序工艺路线（Op10 首检 -> Op20 末检）及工单
+        var routingRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_routing", token, new
+        {
+            code = $"RT-PEND-{Guid.NewGuid():N}"[..14],
+            name = "IPQC待判定拦截工艺",
+            material_id = fx.MaterialId.ToString(CultureInfo.InvariantCulture),
+            routing_version = "V1.0",
+            effective_from = "2026-01-01",
+            is_default = true,
+            status = 1,
+            steps = new object[]
+            {
+                new { seq = 10, operation_id = fx.Op1Id.ToString(CultureInfo.InvariantCulture), work_center_id = fx.WorkCenterId.ToString(CultureInfo.InvariantCulture), qc_checkpoint_type = "first", successor_step_seq = 20, is_report = true, is_inspect = true, setup_minutes = 5m, run_minutes = 2m },
+                new { seq = 20, operation_id = fx.Op2Id.ToString(CultureInfo.InvariantCulture), work_center_id = fx.WorkCenterId.ToString(CultureInfo.InvariantCulture), qc_checkpoint_type = "final", predecessor_step_seq = 10, is_report = true, is_inspect = true, setup_minutes = 5m, run_minutes = 2m }
+            }
+        }));
+        var routingId = ReadLong(JsonSerializer.Deserialize<JsonElement>(await routingRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data").GetProperty("id"));
+        (await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/mes/routing/{routingId}/audit", token)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var woRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/work-orders", token, new
+        {
+            materialId = fx.MaterialId,
+            planQty = 10m,
+            routingId,
+            workCenterId = fx.WorkCenterId,
+            priority = 20,
+            releaseImmediately = true
+        }));
+        var woData = JsonSerializer.Deserialize<JsonElement>(await woRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        var woId = ReadLong(woData.GetProperty("id"));
+        var opsArr = woData.GetProperty("operations");
+        var op10Id = ReadLong(opsArr[0].GetProperty("id"));
+        var op20Id = ReadLong(opsArr[1].GetProperty("id"));
+
+        // Op10 开工与完工报工 -> 自动生成 Result="pending" 的 IPQC 首检单
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/start", token, new
+        {
+            workOrderId = woId,
+            woOperationId = op10Id,
+            startQty = 10m
+        }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/complete", token, new
+        {
+            workOrderId = woId,
+            woOperationId = op10Id,
+            goodQty = 10m,
+            ngQty = 0m,
+            scrapQty = 0m,
+            workMinutes = 20m
+        }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var listRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/qms/stage-inspections?stage=IPQC&workOrderId={woId}", token));
+        var ipqcPaged = JsonSerializer.Deserialize<ApiResult<PagedResult<StageInspectionDto>>>(await listRes.Content.ReadAsStringAsync(), JsonOptions)!.Data!;
+        ipqcPaged.Items.Should().ContainSingle();
+        var pendingIpqc = ipqcPaged.Items[0];
+        pendingIpqc.Result.Should().Be("pending");
+
+        // 首检尚未判定时，直接对 Op20 开工与完工报工均应返回 422
+        var blockedStartRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/start", token, new
+        {
+            workOrderId = woId,
+            woOperationId = op20Id,
+            startQty = 10m
+        }));
+        var blockedStartBody = await blockedStartRes.Content.ReadAsStringAsync();
+        blockedStartRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, blockedStartBody);
+        blockedStartBody.Should().Contain(pendingIpqc.InspectNo);
+
+        var blockedCompleteRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/complete", token, new
+        {
+            workOrderId = woId,
+            woOperationId = op20Id,
+            goodQty = 10m,
+            ngQty = 0m,
+            scrapQty = 0m,
+            workMinutes = 20m
+        }));
+        var blockedCompleteBody = await blockedCompleteRes.Content.ReadAsStringAsync();
+        blockedCompleteRes.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, blockedCompleteBody);
+        blockedCompleteBody.Should().Contain(pendingIpqc.InspectNo);
+
+        // 判定首检合格 -> Op20 开工与完工报工恢复 200 OK
+        (await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/qms/stage-inspections/{pendingIpqc.Id}/judge", token, new JudgeStageInspectionRequest
+        {
+            Result = "pass",
+            QualifiedQty = pendingIpqc.SampleQty,
+            UnqualifiedQty = 0m
+        }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/start", token, new
+        {
+            workOrderId = woId,
+            woOperationId = op20Id,
+            startQty = 10m
+        }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/complete", token, new
+        {
+            workOrderId = woId,
+            woOperationId = op20Id,
+            goodQty = 10m,
+            ngQty = 0m,
+            scrapQty = 0m,
+            workMinutes = 20m
+        }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 当关闭 qm.gate.ipqc_enabled 后，即使存在未判定 IPQC 检验单也不再阻断下道工序
+        var wo2Res = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/work-orders", token, new
+        {
+            materialId = fx.MaterialId,
+            planQty = 10m,
+            routingId,
+            workCenterId = fx.WorkCenterId,
+            priority = 20,
+            releaseImmediately = true
+        }));
+        var wo2Data = JsonSerializer.Deserialize<JsonElement>(await wo2Res.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        var wo2Id = ReadLong(wo2Data.GetProperty("id"));
+        var wo2Op10Id = ReadLong(wo2Data.GetProperty("operations")[0].GetProperty("id"));
+        var wo2Op20Id = ReadLong(wo2Data.GetProperty("operations")[1].GetProperty("id"));
+
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/start", token, new { workOrderId = wo2Id, woOperationId = wo2Op10Id, startQty = 10m }))).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/complete", token, new { workOrderId = wo2Id, woOperationId = wo2Op10Id, goodQty = 10m, ngQty = 0m, scrapQty = 0m, workMinutes = 15m }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/params/{QmsEngineParamKeys.GateIpqcEnabled}/values", token, new ParamValueSaveRequest
+        {
+            ScopeType = ParamScopeTypes.Global,
+            ScopeId = 0,
+            Value = "false"
+        }))).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/start", token, new { workOrderId = wo2Id, woOperationId = wo2Op20Id, startQty = 10m }))).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/mes/reports/complete", token, new { workOrderId = wo2Id, woOperationId = wo2Op20Id, goodQty = 10m, ngQty = 0m, scrapQty = 0m, workMinutes = 15m }))).StatusCode.Should().Be(HttpStatusCode.OK);
+    }
 }
