@@ -130,6 +130,8 @@ public interface ITransitionQuantityEngine
         decimal remaining,
         IReadOnlyCollection<string>? ruleCodes = null,
         string actionVerb = "转",
+        string? excludeTargetPage = null,
+        long? excludeTargetId = null,
         CancellationToken ct = default);
 }
 
@@ -177,7 +179,7 @@ public sealed class TransitionQuantityEngine(
     }
 
     /// <summary>
-    /// 基于来源行字典与关联/回写记录集合计算单行剩余数量（自动按规则或共享 <c>Pool</c> 合并过滤）。
+    /// 基于来源行字典与关联/回写记录集合计算单行剩余数量（自动按规则或共享 <c>Pool</c> 合并过滤，并按逐条链接计算未回写占用）。
     /// </summary>
     public static RemainingCalculationResult CalculateRemaining(
         TransitionRemainingFormula formula,
@@ -189,9 +191,28 @@ public sealed class TransitionQuantityEngine(
         IReadOnlyCollection<string>? poolRuleCodes = null)
     {
         ArgumentNullException.ThrowIfNull(rule);
-
         var effectiveRuleCodes = BuildEffectiveRuleCodeSet(rule, poolRuleCodes);
+        return CalculateRemainingForRuleSet(
+            formula,
+            sourceRow,
+            sourceFields,
+            activeLinks,
+            writebackLogs,
+            effectiveRuleCodes);
+    }
 
+    private static RemainingCalculationResult CalculateRemainingForRuleSet(
+        TransitionRemainingFormula formula,
+        IReadOnlyDictionary<string, object?> sourceRow,
+        IReadOnlyList<FieldConfig>? sourceFields,
+        IReadOnlyList<LcDocLink> activeLinks,
+        IReadOnlyList<LcWritebackLog> writebackLogs,
+        IReadOnlyCollection<string> effectiveRuleCodes)
+    {
+        ArgumentNullException.ThrowIfNull(formula);
+        ArgumentNullException.ThrowIfNull(sourceRow);
+
+        var matchedLinks = new List<LcDocLink>();
         var totalActiveLinkedQty = 0m;
         foreach (var link in activeLinks)
         {
@@ -201,13 +222,18 @@ public sealed class TransitionQuantityEngine(
             if (!MatchesRuleSet(link.RuleCode, effectiveRuleCodes))
                 continue;
 
-            totalActiveLinkedQty += link.Qty;
+            matchedLinks.Add(link);
+            totalActiveLinkedQty += Math.Max(0m, link.Qty);
         }
 
         var minusFieldNames = ResolveTargetFieldNames(formula.Minus, sourceFields);
-        var netWrittenBackToMinus = ComputeNetWritebackSum(writebackLogs, effectiveRuleCodes, minusFieldNames);
+        var effectiveWrittenBack = ComputeScopedWritebackSum(
+            matchedLinks,
+            writebackLogs,
+            effectiveRuleCodes,
+            minusFieldNames);
 
-        return CalculateRemaining(formula, sourceRow, sourceFields, totalActiveLinkedQty, netWrittenBackToMinus);
+        return CalculateRemaining(formula, sourceRow, sourceFields, totalActiveLinkedQty, effectiveWrittenBack);
     }
 
     /// <summary>
@@ -453,31 +479,41 @@ public sealed class TransitionQuantityEngine(
         ArgumentNullException.ThrowIfNull(sourceRow);
 
         var poolRuleCodes = await ResolvePoolRuleCodesAsync(rule, ct);
-        var links = await QueryActiveLinksForSourceAsync(sourcePage, sourceId, sourceLineId, ct);
+        var effectiveRuleCodes = BuildEffectiveRuleCodeSet(rule, poolRuleCodes);
+        var rawLinks = await QueryActiveLinksForSourceAsync(sourcePage, sourceId, sourceLineId, ct);
         if (!string.IsNullOrWhiteSpace(excludeTargetPage) && excludeTargetId.HasValue)
         {
-            links = links
+            rawLinks = rawLinks
                 .Where(l => !(string.Equals(l.ToPage, excludeTargetPage, StringComparison.OrdinalIgnoreCase)
                               && l.ToId == excludeTargetId.Value))
                 .ToList();
         }
         if (rule.Supersede && !string.IsNullOrWhiteSpace(rule.Code))
         {
-            links = links
+            rawLinks = rawLinks
                 .Where(l => !string.Equals(l.RuleCode, rule.Code, StringComparison.OrdinalIgnoreCase))
                 .ToList();
         }
 
-        var writebacks = await QueryWritebackLogsAsync(sourcePage, sourceId, sourceLineId, ct);
-
-        var srcCalc = CalculateRemaining(
-            rule.Remaining,
+        var links = await NormalizeLinksByTargetDocStateAsync(rawLinks, ct);
+        var rawWritebacks = await QueryWritebackLogsAsync(sourcePage, sourceId, sourceLineId, ct);
+        var adjustedSourceRow = ExcludeTargetWritebacksFromCalculation(
             sourceRow,
+            sourceFields,
+            rule.Remaining,
+            rawWritebacks,
+            effectiveRuleCodes,
+            excludeTargetPage,
+            excludeTargetId,
+            out var writebacks);
+
+        var srcCalc = CalculateRemainingForRuleSet(
+            rule.Remaining,
+            adjustedSourceRow,
             sourceFields,
             links,
             writebacks,
-            rule,
-            poolRuleCodes);
+            effectiveRuleCodes);
 
         var limitValues = new List<decimal>();
         if (rule.Limits is { Count: > 0 })
@@ -491,7 +527,7 @@ public sealed class TransitionQuantityEngine(
                     sourcePage,
                     sourceId,
                     sourceLineId,
-                    sourceRow,
+                    adjustedSourceRow,
                     sourceFields,
                     links,
                     writebacks,
@@ -517,9 +553,19 @@ public sealed class TransitionQuantityEngine(
         decimal remaining,
         IReadOnlyCollection<string>? ruleCodes = null,
         string actionVerb = "转",
+        string? excludeTargetPage = null,
+        long? excludeTargetId = null,
         CancellationToken ct = default)
     {
-        var links = await QueryActiveLinksForSourceAsync(sourcePage, sourceId, sourceLineId, ct);
+        var rawLinks = await QueryActiveLinksForSourceAsync(sourcePage, sourceId, sourceLineId, ct);
+        if (!string.IsNullOrWhiteSpace(excludeTargetPage) && excludeTargetId.HasValue)
+        {
+            rawLinks = rawLinks
+                .Where(l => !(string.Equals(l.ToPage, excludeTargetPage, StringComparison.OrdinalIgnoreCase)
+                              && l.ToId == excludeTargetId.Value))
+                .ToList();
+        }
+        var links = await NormalizeLinksByTargetDocStateAsync(rawLinks, ct);
         var filtered = links
             .Where(l => !l.IsDeleted && l.IsActive && !l.IsSuperseded)
             .Where(l => ruleCodes is null || ruleCodes.Count == 0 || MatchesRuleSet(l.RuleCode, ruleCodes))
@@ -634,23 +680,25 @@ public sealed class TransitionQuantityEngine(
                         .ToList();
                 }
 
-                var countedLinks = originLinks
-                    .Where(l => !l.IsDeleted && l.IsActive && !l.IsSuperseded && MatchesRuleSet(l.RuleCode, effectiveRuleSet))
-                    .ToList();
-                var totalActive = countedLinks.Sum(l => l.Qty);
-
+                originLinks = await NormalizeLinksByTargetDocStateAsync(originLinks, ct);
                 var originWritebacks = await QueryWritebackLogsAsync(originPage, originId, originLineId, ct);
-                var countedTargets = countedLinks
-                    .Select(l => (Page: l.ToPage.ToLowerInvariant(), l.ToId))
-                    .ToHashSet();
-                var scopedWritebacks = countedTargets.Count == 0
-                    ? new List<LcWritebackLog>()
-                    : originWritebacks
-                        .Where(w => countedTargets.Contains((w.TargetPage.ToLowerInvariant(), w.TargetId)))
-                        .ToList();
-                var netWrittenBack = ComputeNetWritebackSum(scopedWritebacks, effectiveRuleSet, minusNames);
+                var adjustedOriginRow = ExcludeTargetWritebacksFromCalculation(
+                    originRow,
+                    originFields,
+                    limitFormula,
+                    originWritebacks,
+                    effectiveRuleSet,
+                    excludeTargetPage,
+                    excludeTargetId,
+                    out var effectiveOriginWritebacks);
 
-                var calc = CalculateRemaining(limitFormula, originRow, originFields, totalActive, netWrittenBack);
+                var calc = CalculateRemainingForRuleSet(
+                    limitFormula,
+                    adjustedOriginRow,
+                    originFields,
+                    originLinks,
+                    effectiveOriginWritebacks,
+                    effectiveRuleSet);
                 totalOriginRemaining += calc.Remaining;
             }
 
@@ -833,10 +881,115 @@ public sealed class TransitionQuantityEngine(
         CancellationToken ct)
     {
         return await db.Queryable<LcDocLink>()
-            .Where(l => l.IsActive && !l.IsSuperseded && l.FromPage == sourcePage && l.FromId == sourceId)
+            .Where(l => !l.IsDeleted && l.IsActive && !l.IsSuperseded && l.FromPage == sourcePage && l.FromId == sourceId)
             .WhereIF(sourceLineId.HasValue, l => l.FromLineId == sourceLineId!.Value)
             .WhereIF(!sourceLineId.HasValue, l => l.FromLineId == null)
             .ToListAsync(ct);
+    }
+
+    private async Task<List<LcDocLink>> NormalizeLinksByTargetDocStateAsync(
+        List<LcDocLink> links,
+        CancellationToken ct)
+    {
+        if (links.Count == 0)
+        {
+            return links;
+        }
+
+        var tenantId = currentTenant.TenantId ?? 0;
+        var invalidLinkIds = new HashSet<long>();
+        var targetPages = links
+            .Where(l => !string.IsNullOrWhiteSpace(l.ToPage) && l.ToId > 0)
+            .GroupBy(l => l.ToPage.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var group in targetPages)
+        {
+            var pageConfig = await LoadPublishedPageConfigAsync(group.Key, ct);
+            if (pageConfig is null)
+            {
+                continue;
+            }
+
+            var distinctIds = group.Select(l => l.ToId).Distinct().ToList();
+            if (distinctIds.Count == 0)
+            {
+                continue;
+            }
+
+            try
+            {
+                var schema = LowCodeTableSchemaHelper.ResolveHeaderSchema(pageConfig.Basic.Code, pageConfig, systemSourceRegistry);
+                var hasDocStatus = LowCodeTableSchemaHelper.HasDocStatusColumn(pageConfig, schema.SystemSource);
+                var pars = new List<SugarParameter> { new("@tenantId", tenantId) };
+                var inParams = new List<string>(distinctIds.Count);
+                for (var i = 0; i < distinctIds.Count; i++)
+                {
+                    var pName = $"@id{i}";
+                    inParams.Add(pName);
+                    pars.Add(new SugarParameter(pName, distinctIds[i]));
+                }
+
+                var statusCol = hasDocStatus ? ", \"doc_status\"" : string.Empty;
+                var sql = $"SELECT \"id\", \"is_deleted\"{statusCol} FROM \"{schema.PhysicalTable.Replace("\"", "\"\"")}\" "
+                          + $"WHERE \"tenant_id\" = @tenantId AND \"id\" IN ({string.Join(",", inParams)})";
+                var table = await db.Ado.GetDataTableAsync(sql, pars.ToArray());
+
+                var states = new Dictionary<long, (bool IsDeleted, int DocStatus)>();
+                foreach (global::System.Data.DataRow row in table.Rows)
+                {
+                    var id = Convert.ToInt64(row["id"], CultureInfo.InvariantCulture);
+                    var isDeleted = row["is_deleted"] != DBNull.Value
+                        && Convert.ToInt32(row["is_deleted"], CultureInfo.InvariantCulture) != 0;
+                    var docStatus = hasDocStatus && row["doc_status"] != DBNull.Value
+                        ? Convert.ToInt32(row["doc_status"], CultureInfo.InvariantCulture)
+                        : 0;
+                    states[id] = (isDeleted, docStatus);
+                }
+
+                foreach (var link in group)
+                {
+                    if (states.TryGetValue(link.ToId, out var state)
+                        && (state.IsDeleted || (hasDocStatus && state.DocStatus >= 3)))
+                    {
+                        invalidLinkIds.Add(link.Id);
+                    }
+                }
+            }
+            catch
+            {
+                // 物理表或列不存在时保留原链接，避免影响纯模型测试
+            }
+        }
+
+        // 若目标明细行存在未删除的 LcRevokeLog（如系统单据内核通过 /documents/*/actions/revoke_line 撤销），同样释放该行占单
+        var lineLinks = links.Where(l => !invalidLinkIds.Contains(l.Id) && l.ToLineId is > 0).ToList();
+        if (lineLinks.Count > 0 && db.DbMaintenance.IsAnyTable("lc_revoke_log", false))
+        {
+            var lineIds = lineLinks.Select(l => l.ToLineId!.Value).Distinct().ToList();
+            var revoked = await db.Queryable<LcRevokeLog>()
+                .Where(r => r.TenantId == tenantId && !r.IsDeleted && r.LineId > 0 && lineIds.Contains(r.LineId))
+                .Select(r => new { r.PageCode, r.RecordId, r.LineId })
+                .ToListAsync(ct);
+
+            if (revoked.Count > 0)
+            {
+                var revokedSet = revoked
+                    .Select(r => (r.PageCode.ToLowerInvariant(), r.RecordId, r.LineId))
+                    .ToHashSet();
+                foreach (var link in lineLinks)
+                {
+                    if (revokedSet.Contains((link.ToPage.ToLowerInvariant(), link.ToId, link.ToLineId!.Value)))
+                    {
+                        invalidLinkIds.Add(link.Id);
+                    }
+                }
+            }
+        }
+
+        return invalidLinkIds.Count == 0
+            ? links
+            : links.Where(l => !invalidLinkIds.Contains(l.Id)).ToList();
     }
 
     private async Task<List<LcWritebackLog>> QueryWritebackLogsAsync(
@@ -1120,6 +1273,228 @@ public sealed class TransitionQuantityEngine(
         return set;
     }
 
+    private static IReadOnlyDictionary<string, object?> ExcludeTargetWritebacksFromCalculation(
+        IReadOnlyDictionary<string, object?> sourceRow,
+        IReadOnlyList<FieldConfig>? sourceFields,
+        TransitionRemainingFormula formula,
+        IReadOnlyList<LcWritebackLog> writebacks,
+        IReadOnlyCollection<string> effectiveRuleCodes,
+        string? excludeTargetPage,
+        long? excludeTargetId,
+        out IReadOnlyList<LcWritebackLog> effectiveWritebacks)
+    {
+        effectiveWritebacks = writebacks;
+        if (string.IsNullOrWhiteSpace(excludeTargetPage) || !excludeTargetId.HasValue || writebacks.Count == 0)
+        {
+            return sourceRow;
+        }
+
+        var minusFieldNames = ResolveTargetFieldNames(formula.Minus, sourceFields);
+        if (minusFieldNames.Count == 0)
+        {
+            return sourceRow;
+        }
+
+        var byId = BuildWritebackLogMap(writebacks);
+        var excludedLogIds = new HashSet<long>();
+        var deltaByField = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var log in writebacks)
+        {
+            if (log.IsDeleted)
+                continue;
+
+            if (!string.Equals(log.TargetPage, excludeTargetPage, StringComparison.OrdinalIgnoreCase)
+                || log.TargetId != excludeTargetId.Value)
+                continue;
+
+            if (!MatchesRuleSet(log.RuleCode, effectiveRuleCodes))
+                continue;
+
+            if (!minusFieldNames.Contains(log.WritebackField))
+                continue;
+
+            if (log.Id > 0)
+            {
+                excludedLogIds.Add(log.Id);
+            }
+
+            var delta = ComputeSingleLogDelta(log, byId);
+            if (delta != 0m)
+            {
+                deltaByField[log.WritebackField] = deltaByField.GetValueOrDefault(log.WritebackField) + delta;
+            }
+        }
+
+        if (excludedLogIds.Count == 0 && deltaByField.Count == 0)
+        {
+            return sourceRow;
+        }
+
+        effectiveWritebacks = writebacks
+            .Where(w => !(string.Equals(w.TargetPage, excludeTargetPage, StringComparison.OrdinalIgnoreCase)
+                          && w.TargetId == excludeTargetId.Value
+                          && MatchesRuleSet(w.RuleCode, effectiveRuleCodes)
+                          && minusFieldNames.Contains(w.WritebackField)))
+            .ToList();
+
+        if (deltaByField.Count == 0)
+        {
+            return sourceRow;
+        }
+
+        var adjusted = new Dictionary<string, object?>(sourceRow, StringComparer.OrdinalIgnoreCase);
+        foreach (var (fieldName, delta) in deltaByField)
+        {
+            var matchedKey = adjusted.Keys.FirstOrDefault(k => string.Equals(k, fieldName, StringComparison.OrdinalIgnoreCase));
+            if (matchedKey is null && sourceFields is { Count: > 0 })
+            {
+                var fieldMeta = sourceFields.FirstOrDefault(f =>
+                    string.Equals(f.Code, fieldName, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(f.Slot, fieldName, StringComparison.OrdinalIgnoreCase));
+                if (fieldMeta is not null)
+                {
+                    matchedKey = adjusted.Keys.FirstOrDefault(k =>
+                        string.Equals(k, fieldMeta.Code, StringComparison.OrdinalIgnoreCase)
+                        || (!string.IsNullOrWhiteSpace(fieldMeta.Slot)
+                            && string.Equals(k, fieldMeta.Slot, StringComparison.OrdinalIgnoreCase)));
+                }
+            }
+
+            if (matchedKey is not null)
+            {
+                var cur = ToDecimalOrZero(adjusted[matchedKey]);
+                adjusted[matchedKey] = cur - delta;
+            }
+        }
+
+        return adjusted;
+    }
+
+    private static decimal ComputeScopedWritebackSum(
+        IReadOnlyList<LcDocLink> matchedLinks,
+        IReadOnlyList<LcWritebackLog> logs,
+        IReadOnlyCollection<string> effectiveRuleCodes,
+        HashSet<string> targetFieldNames)
+    {
+        if (logs.Count == 0 || targetFieldNames.Count == 0)
+            return 0m;
+
+        var byId = BuildWritebackLogMap(logs);
+        var exactBuckets = new Dictionary<(string Page, long Id, long? LineId, string RuleCode), decimal>();
+        var docLineBuckets = new Dictionary<(string Page, long Id, long? LineId), decimal>();
+        var docHeaderBuckets = new Dictionary<(string Page, long Id), decimal>();
+        decimal untargetedNet = 0m;
+
+        foreach (var log in logs)
+        {
+            if (log.IsDeleted)
+                continue;
+
+            if (!MatchesRuleSet(log.RuleCode, effectiveRuleCodes))
+                continue;
+
+            if (!targetFieldNames.Contains(log.WritebackField))
+                continue;
+
+            var delta = ComputeSingleLogDelta(log, byId);
+            if (delta == 0m)
+                continue;
+
+            if (string.IsNullOrWhiteSpace(log.TargetPage) || log.TargetId <= 0)
+            {
+                untargetedNet += delta;
+                continue;
+            }
+
+            var pageKey = log.TargetPage.Trim().ToLowerInvariant();
+            var ruleKey = log.RuleCode?.Trim().ToLowerInvariant() ?? string.Empty;
+
+            if (log.TargetLineId.HasValue)
+            {
+                var exactKey = (pageKey, log.TargetId, log.TargetLineId, ruleKey);
+                exactBuckets[exactKey] = exactBuckets.GetValueOrDefault(exactKey) + delta;
+
+                var lineKey = (pageKey, log.TargetId, log.TargetLineId);
+                docLineBuckets[lineKey] = docLineBuckets.GetValueOrDefault(lineKey) + delta;
+            }
+            else
+            {
+                var exactKey = (pageKey, log.TargetId, (long?)null, ruleKey);
+                exactBuckets[exactKey] = exactBuckets.GetValueOrDefault(exactKey) + delta;
+
+                var hdrKey = (pageKey, log.TargetId);
+                docHeaderBuckets[hdrKey] = docHeaderBuckets.GetValueOrDefault(hdrKey) + delta;
+            }
+        }
+
+        // 将各桶净回写量截断到 >= 0 后作为可抵扣预算，避免单条超额或作废/撤回残留日志串抵其他未执行草稿
+        foreach (var k in exactBuckets.Keys.ToList())
+            exactBuckets[k] = Math.Max(0m, exactBuckets[k]);
+        foreach (var k in docLineBuckets.Keys.ToList())
+            docLineBuckets[k] = Math.Max(0m, docLineBuckets[k]);
+        foreach (var k in docHeaderBuckets.Keys.ToList())
+            docHeaderBuckets[k] = Math.Max(0m, docHeaderBuckets[k]);
+
+        decimal matchedWrittenSum = 0m;
+        foreach (var link in matchedLinks)
+        {
+            var linkQty = Math.Max(0m, link.Qty);
+            if (linkQty <= 0m)
+                continue;
+
+            var pageKey = link.ToPage.Trim().ToLowerInvariant();
+            var ruleKey = link.RuleCode?.Trim().ToLowerInvariant() ?? string.Empty;
+            decimal consumed = 0m;
+
+            var exactKey = (pageKey, link.ToId, link.ToLineId, ruleKey);
+            if (exactBuckets.TryGetValue(exactKey, out var exactAvail) && exactAvail > 0m)
+            {
+                var take = Math.Min(linkQty - consumed, exactAvail);
+                exactBuckets[exactKey] = exactAvail - take;
+                if (link.ToLineId.HasValue)
+                {
+                    var lineKey = (pageKey, link.ToId, link.ToLineId);
+                    if (docLineBuckets.TryGetValue(lineKey, out var lAvail))
+                        docLineBuckets[lineKey] = Math.Max(0m, lAvail - take);
+                }
+                else
+                {
+                    var hdrKey = (pageKey, link.ToId);
+                    if (docHeaderBuckets.TryGetValue(hdrKey, out var hAvail))
+                        docHeaderBuckets[hdrKey] = Math.Max(0m, hAvail - take);
+                }
+                consumed += take;
+            }
+
+            if (consumed < linkQty && link.ToLineId.HasValue)
+            {
+                var lineKey = (pageKey, link.ToId, link.ToLineId);
+                if (docLineBuckets.TryGetValue(lineKey, out var lAvail) && lAvail > 0m)
+                {
+                    var take = Math.Min(linkQty - consumed, lAvail);
+                    docLineBuckets[lineKey] = lAvail - take;
+                    consumed += take;
+                }
+            }
+
+            if (consumed < linkQty)
+            {
+                var hdrKey = (pageKey, link.ToId);
+                if (docHeaderBuckets.TryGetValue(hdrKey, out var hAvail) && hAvail > 0m)
+                {
+                    var take = Math.Min(linkQty - consumed, hAvail);
+                    docHeaderBuckets[hdrKey] = hAvail - take;
+                    consumed += take;
+                }
+            }
+
+            matchedWrittenSum += consumed;
+        }
+
+        return matchedWrittenSum + Math.Max(0m, untargetedNet);
+    }
+
     private static decimal ComputeNetWritebackSum(
         IReadOnlyList<LcWritebackLog> logs,
         IReadOnlyCollection<string> effectiveRuleCodes,
@@ -1128,15 +1503,7 @@ public sealed class TransitionQuantityEngine(
         if (logs.Count == 0 || targetFieldNames.Count == 0)
             return 0m;
 
-        var byId = new Dictionary<long, LcWritebackLog>();
-        foreach (var log in logs)
-        {
-            if (log.Id > 0)
-            {
-                byId[log.Id] = log;
-            }
-        }
-
+        var byId = BuildWritebackLogMap(logs);
         decimal sum = 0m;
         foreach (var log in logs)
         {
@@ -1149,38 +1516,52 @@ public sealed class TransitionQuantityEngine(
             if (!targetFieldNames.Contains(log.WritebackField))
                 continue;
 
-            if (log.OldValue.HasValue && log.NewValue.HasValue)
-            {
-                sum += log.NewValue.Value - log.OldValue.Value;
-                continue;
-            }
-
-            if (!log.IsReversal)
-            {
-                sum += string.Equals(log.Op, "subtract", StringComparison.OrdinalIgnoreCase)
-                    ? -log.DeltaQty
-                    : log.DeltaQty;
-            }
-            else
-            {
-                if (log.DeltaQty < 0m)
-                {
-                    sum += log.DeltaQty;
-                }
-                else if (log.ReversalOfId.HasValue
-                    && byId.TryGetValue(log.ReversalOfId.Value, out var orig)
-                    && string.Equals(orig.Op, "subtract", StringComparison.OrdinalIgnoreCase))
-                {
-                    sum += log.DeltaQty;
-                }
-                else
-                {
-                    sum -= log.DeltaQty;
-                }
-            }
+            sum += ComputeSingleLogDelta(log, byId);
         }
 
         return sum;
+    }
+
+    private static Dictionary<long, LcWritebackLog> BuildWritebackLogMap(IReadOnlyList<LcWritebackLog> logs)
+    {
+        var byId = new Dictionary<long, LcWritebackLog>();
+        foreach (var log in logs)
+        {
+            if (log.Id > 0)
+            {
+                byId[log.Id] = log;
+            }
+        }
+        return byId;
+    }
+
+    private static decimal ComputeSingleLogDelta(LcWritebackLog log, IReadOnlyDictionary<long, LcWritebackLog> byId)
+    {
+        if (log.OldValue.HasValue && log.NewValue.HasValue)
+        {
+            return log.NewValue.Value - log.OldValue.Value;
+        }
+
+        if (!log.IsReversal)
+        {
+            return string.Equals(log.Op, "subtract", StringComparison.OrdinalIgnoreCase)
+                ? -log.DeltaQty
+                : log.DeltaQty;
+        }
+
+        if (log.DeltaQty < 0m)
+        {
+            return log.DeltaQty;
+        }
+
+        if (log.ReversalOfId.HasValue
+            && byId.TryGetValue(log.ReversalOfId.Value, out var orig)
+            && string.Equals(orig.Op, "subtract", StringComparison.OrdinalIgnoreCase))
+        {
+            return log.DeltaQty;
+        }
+
+        return -log.DeltaQty;
     }
 
     private static decimal ResolveOverLimitPercent(

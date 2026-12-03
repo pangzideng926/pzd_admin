@@ -110,6 +110,11 @@ public sealed class OthApplyWritebackExtension(
             return;
         }
 
+        var fallbackTargetLines = doc.Lines
+            .Where(l => l.SourceLineId is > 0)
+            .GroupBy(l => l.SourceLineId!.Value)
+            .ToDictionary(g => g.Key, g => g.First().Id);
+
         if (isInbound)
         {
             await ApplyWritebackToApplyAsync<WmsOthInApplyLine, WmsOthInApplyHeader>(
@@ -139,6 +144,7 @@ public sealed class OthApplyWritebackExtension(
                         .ExecuteCommandAsync(ct),
                 h => h.AutoClosed,
                 now,
+                fallbackTargetLines,
                 ct);
         }
         else
@@ -170,6 +176,7 @@ public sealed class OthApplyWritebackExtension(
                         .ExecuteCommandAsync(ct),
                 h => h.AutoClosed,
                 now,
+                fallbackTargetLines,
                 ct);
         }
     }
@@ -188,6 +195,7 @@ public sealed class OthApplyWritebackExtension(
         Func<TApplyHeader, int, int, long?, DateTime?, bool, long, DateTime, Task> updateHeaderAsync,
         Func<TApplyHeader, bool> isAutoClosedGetter,
         DateTime now,
+        IReadOnlyDictionary<long, long>? fallbackTargetLineBySrcLine,
         CancellationToken ct)
         where TApplyLine : WmsDocumentLineBase, new()
         where TApplyHeader : WmsDocumentHeaderBase, new()
@@ -226,26 +234,61 @@ public sealed class OthApplyWritebackExtension(
             && db.DbMaintenance.IsAnyTable("lc_doc_link", false)
             && db.DbMaintenance.IsAnyTable("lc_writeback_log", false))
         {
+            // 兼容 RevokeLine 等在 AfterAction 前已将链路置为 IsActive=false 的场景，按 IsActive 降序优先匹配有效链路
             var links = await db.Queryable<LcDocLink>()
                 .Where(l => l.TenantId == tenantId
                          && !l.IsDeleted
-                         && l.IsActive
                          && !l.IsSuperseded
                          && l.ToPage == targetDocType
                          && l.ToId == targetDocId
                          && l.FromPage == applyDocType)
+                .OrderByDescending(l => l.IsActive)
+                .OrderByDescending(l => l.Id)
                 .ToListAsync(ct);
-            if (links.Count > 0)
+
+            var linkBySrcLine = links
+                .Where(l => l.FromLineId is > 0)
+                .GroupBy(l => l.FromLineId!.Value)
+                .ToDictionary(g => g.Key, g => g.First());
+
+            string? fallbackRuleCode = null;
+            if (linkBySrcLine.Count == 0 && db.DbMaintenance.IsAnyTable("lc_transition", false))
             {
-                var linkBySrcLine = links
-                    .Where(l => l.FromLineId is > 0)
-                    .GroupBy(l => l.FromLineId!.Value)
-                    .ToDictionary(g => g.Key, g => g.First());
+                var trans = await db.Queryable<LcTransition>()
+                    .Where(t => !t.IsDeleted && t.Enabled && t.SourcePage == applyDocType && t.TargetPage == targetDocType)
+                    .OrderBy(t => t.Id)
+                    .FirstAsync(ct);
+                fallbackRuleCode = trans?.Code;
+            }
+
+            if (linkBySrcLine.Count > 0 || !string.IsNullOrWhiteSpace(fallbackRuleCode))
+            {
                 var logs = new List<LcWritebackLog>(writebackLogsInput.Count);
                 foreach (var (wbRecId, wbLineId, oldVal, newVal) in writebackLogsInput)
                 {
                     var delta = newVal - oldVal;
-                    if (delta == 0m || !linkBySrcLine.TryGetValue(wbLineId, out var link))
+                    if (delta == 0m)
+                    {
+                        continue;
+                    }
+
+                    string? ruleCode;
+                    long? targetLineId = null;
+                    if (linkBySrcLine.TryGetValue(wbLineId, out var link))
+                    {
+                        ruleCode = link.RuleCode;
+                        targetLineId = link.ToLineId;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(fallbackRuleCode))
+                    {
+                        ruleCode = fallbackRuleCode;
+                        if (fallbackTargetLineBySrcLine is not null
+                            && fallbackTargetLineBySrcLine.TryGetValue(wbLineId, out var tlid))
+                        {
+                            targetLineId = tlid;
+                        }
+                    }
+                    else
                     {
                         continue;
                     }
@@ -259,11 +302,11 @@ public sealed class OthApplyWritebackExtension(
                         CreatedAt = now,
                         UpdatedAt = now,
                         IsDeleted = false,
-                        UniqueKey = $"ext:{targetDocType}:{targetDocId}:{link.ToLineId ?? 0}:{link.RuleCode}:{applyDocType}:{wbLineId}:executed_qty:{Guid.NewGuid():N}",
-                        RuleCode = link.RuleCode ?? string.Empty,
+                        UniqueKey = $"ext:{targetDocType}:{targetDocId}:{targetLineId ?? 0}:{ruleCode}:{applyDocType}:{wbLineId}:executed_qty:{Guid.NewGuid():N}",
+                        RuleCode = ruleCode ?? string.Empty,
                         TargetPage = targetDocType,
                         TargetId = targetDocId,
-                        TargetLineId = link.ToLineId,
+                        TargetLineId = targetLineId,
                         WritebackPage = applyDocType,
                         WritebackDetail = "lines",
                         WritebackRecordId = wbRecId,

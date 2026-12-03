@@ -34,6 +34,162 @@ internal static class PurchaseExtensionHelper
         return executedQty < qty ? DocProgresses.Partial : DocProgresses.Completed;
     }
 
+    internal sealed record ChainWritebackEntry(
+        long WritebackRecordId,
+        long WritebackLineId,
+        string FieldName,
+        decimal OldValue,
+        decimal NewValue,
+        IReadOnlyList<(string TargetPage, long TargetLineId)> CandidateTargets);
+
+    public static async Task RecordChainWritebackLogsAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        long userId,
+        string writebackPage,
+        IReadOnlyList<ChainWritebackEntry> entries,
+        DateTime now,
+        CancellationToken ct,
+        string? fallbackTargetPage = null,
+        long? fallbackTargetId = null)
+    {
+        if (entries.Count == 0
+            || !db.DbMaintenance.IsAnyTable("lc_doc_link", false)
+            || !db.DbMaintenance.IsAnyTable("lc_writeback_log", false))
+        {
+            return;
+        }
+
+        var lineIds = entries.Select(e => e.WritebackLineId).Distinct().ToList();
+        var links = await db.Queryable<LcDocLink>()
+            .Where(l => l.TenantId == tenantId
+                     && !l.IsDeleted
+                     && !l.IsSuperseded
+                     && l.FromPage == writebackPage
+                     && l.FromLineId != null
+                     && lineIds.Contains(l.FromLineId.Value))
+            .OrderByDescending(l => l.IsActive)
+            .OrderByDescending(l => l.Id)
+            .ToListAsync(ct);
+
+        var linksBySrcLine = links
+            .Where(l => l.FromLineId is > 0)
+            .GroupBy(l => l.FromLineId!.Value)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        string? fallbackRuleCode = null;
+        if (linksBySrcLine.Count == 0
+            && !string.IsNullOrWhiteSpace(fallbackTargetPage)
+            && fallbackTargetId is > 0
+            && db.DbMaintenance.IsAnyTable("lc_transition", false))
+        {
+            var trans = await db.Queryable<LcTransition>()
+                .Where(t => !t.IsDeleted && t.Enabled && t.SourcePage == writebackPage && t.TargetPage == fallbackTargetPage)
+                .OrderBy(t => t.Id)
+                .FirstAsync(ct);
+            fallbackRuleCode = trans?.Code;
+        }
+
+        if (linksBySrcLine.Count == 0 && string.IsNullOrWhiteSpace(fallbackRuleCode))
+        {
+            return;
+        }
+
+        var logs = new List<LcWritebackLog>(entries.Count);
+        foreach (var entry in entries)
+        {
+            var delta = entry.NewValue - entry.OldValue;
+            if (delta == 0m)
+            {
+                continue;
+            }
+
+            LcDocLink? matched = null;
+            if (linksBySrcLine.TryGetValue(entry.WritebackLineId, out var candidates))
+            {
+                foreach (var (targetPage, targetLineId) in entry.CandidateTargets)
+                {
+                    matched = candidates.FirstOrDefault(l =>
+                        string.Equals(l.ToPage, targetPage, StringComparison.OrdinalIgnoreCase)
+                        && l.ToLineId == targetLineId);
+                    if (matched is not null)
+                    {
+                        break;
+                    }
+                }
+                matched ??= candidates.FirstOrDefault();
+            }
+
+            string? resolvedRuleCode;
+            string resolvedTargetPage;
+            long resolvedTargetId;
+            long? resolvedTargetLineId = null;
+
+            if (matched is not null)
+            {
+                resolvedRuleCode = matched.RuleCode;
+                resolvedTargetPage = matched.ToPage;
+                resolvedTargetId = matched.ToId;
+                resolvedTargetLineId = matched.ToLineId;
+            }
+            else if (!string.IsNullOrWhiteSpace(fallbackRuleCode)
+                     && !string.IsNullOrWhiteSpace(fallbackTargetPage)
+                     && fallbackTargetId is > 0)
+            {
+                resolvedRuleCode = fallbackRuleCode;
+                resolvedTargetPage = fallbackTargetPage;
+                resolvedTargetId = fallbackTargetId.Value;
+                foreach (var (tp, tlid) in entry.CandidateTargets)
+                {
+                    if (string.Equals(tp, fallbackTargetPage, StringComparison.OrdinalIgnoreCase))
+                    {
+                        resolvedTargetLineId = tlid;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                continue;
+            }
+
+            logs.Add(new LcWritebackLog
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenantId,
+                CreatedBy = userId,
+                UpdatedBy = userId,
+                CreatedAt = now,
+                UpdatedAt = now,
+                IsDeleted = false,
+                UniqueKey = $"ext:{resolvedTargetPage}:{resolvedTargetId}:{resolvedTargetLineId ?? 0}:{resolvedRuleCode}:{writebackPage}:{entry.WritebackLineId}:{entry.FieldName}:{Guid.NewGuid():N}",
+                RuleCode = resolvedRuleCode ?? string.Empty,
+                TargetPage = resolvedTargetPage,
+                TargetId = resolvedTargetId,
+                TargetLineId = resolvedTargetLineId,
+                WritebackPage = writebackPage,
+                WritebackDetail = "lines",
+                WritebackRecordId = entry.WritebackRecordId,
+                WritebackLineId = entry.WritebackLineId,
+                WritebackField = entry.FieldName,
+                Op = "add",
+                DeltaQty = Math.Abs(delta),
+                OldValue = entry.OldValue,
+                NewValue = entry.NewValue,
+                IsReversal = delta < 0m,
+                ReversalOfId = null,
+                TriggeredOn = "domain_ext",
+                CommandId = Guid.NewGuid().ToString("N")[..16],
+                At = now
+            });
+        }
+
+        if (logs.Count > 0)
+        {
+            await db.Insertable(logs).ExecuteCommandAsync(ct);
+        }
+    }
+
     public static int ComputeHeaderProgress(IEnumerable<WmsDocumentLineBase> lines)
     {
         var list = lines.ToList();
@@ -1461,7 +1617,7 @@ public sealed class ReceiptChainWritebackExtension(
 
         if (chains.Count > 0)
         {
-            await ApplyChainDeltasAsync(db, context.TenantId, context.UserId, chains, isReverse: false, now, ct, skipIqcLineUpdate: isConcession);
+            await ApplyChainDeltasAsync(db, context.TenantId, context.UserId, doc.DocType, doc.Id, chains, isReverse: false, now, ct, skipIqcLineUpdate: isConcession);
         }
 
         // 标记已回写（同时同步内存 ExtraFields，以兼容 AutoAudit 随后的 UpdateExecutionStateAsync）
@@ -1518,7 +1674,7 @@ public sealed class ReceiptChainWritebackExtension(
 
         if (chains.Count > 0)
         {
-            await ApplyChainDeltasAsync(db, context.TenantId, context.UserId, chains, isReverse: true, now, ct, skipIqcLineUpdate: isConcession);
+            await ApplyChainDeltasAsync(db, context.TenantId, context.UserId, doc.DocType, doc.Id, chains, isReverse: true, now, ct, skipIqcLineUpdate: isConcession);
         }
 
         var reversedIds = reversalMap.Keys.ToList();
@@ -1619,10 +1775,94 @@ public sealed class ReceiptChainWritebackExtension(
         return new(receiptLineId, deltaQty, iqcLineId, receiveLineId, deliveryLineId, orderLineId);
     }
 
+    private static List<(string TargetPage, long TargetLineId)> BuildCandidateTargets(
+        string stagePage,
+        UpstreamChain chain,
+        string targetDocType)
+    {
+        var list = new List<(string, long)>(4);
+        switch (stagePage)
+        {
+            case PurchaseDocTypes.Iqc:
+                list.Add((targetDocType, chain.ReceiptLineId));
+                break;
+
+            case PurchaseDocTypes.Receive:
+                if (chain.IqcLineId is > 0) list.Add((PurchaseDocTypes.Iqc, chain.IqcLineId.Value));
+                list.Add((targetDocType, chain.ReceiptLineId));
+                break;
+
+            case PurchaseDocTypes.Delivery:
+                if (chain.ReceiveLineId is > 0) list.Add((PurchaseDocTypes.Receive, chain.ReceiveLineId.Value));
+                if (chain.IqcLineId is > 0) list.Add((PurchaseDocTypes.Iqc, chain.IqcLineId.Value));
+                list.Add((targetDocType, chain.ReceiptLineId));
+                break;
+
+            case PurchaseDocTypes.Order:
+                if (chain.DeliveryLineId is > 0) list.Add((PurchaseDocTypes.Delivery, chain.DeliveryLineId.Value));
+                if (chain.ReceiveLineId is > 0) list.Add((PurchaseDocTypes.Receive, chain.ReceiveLineId.Value));
+                if (chain.IqcLineId is > 0) list.Add((PurchaseDocTypes.Iqc, chain.IqcLineId.Value));
+                list.Add((targetDocType, chain.ReceiptLineId));
+                break;
+        }
+        return list;
+    }
+
+    private static void AppendChainWritebackEntries(
+        List<PurchaseExtensionHelper.ChainWritebackEntry> entries,
+        string stagePage,
+        long headerId,
+        long lineId,
+        decimal oldVal,
+        decimal newVal,
+        IReadOnlyList<UpstreamChain> matchingChains,
+        string targetDocType)
+    {
+        var totalActualDelta = newVal - oldVal;
+        if (totalActualDelta == 0m || matchingChains.Count == 0)
+        {
+            return;
+        }
+
+        if (matchingChains.Count == 1)
+        {
+            entries.Add(new PurchaseExtensionHelper.ChainWritebackEntry(
+                headerId,
+                lineId,
+                "executed_qty",
+                oldVal,
+                newVal,
+                BuildCandidateTargets(stagePage, matchingChains[0], targetDocType)));
+            return;
+        }
+
+        var sumChainQty = matchingChains.Sum(c => Math.Abs(c.DeltaQty));
+        var cur = oldVal;
+        for (var i = 0; i < matchingChains.Count; i++)
+        {
+            var chain = matchingChains[i];
+            var next = i == matchingChains.Count - 1
+                ? newVal
+                : sumChainQty > 0m
+                    ? cur + totalActualDelta * (Math.Abs(chain.DeltaQty) / sumChainQty)
+                    : cur;
+            entries.Add(new PurchaseExtensionHelper.ChainWritebackEntry(
+                headerId,
+                lineId,
+                "executed_qty",
+                cur,
+                next,
+                BuildCandidateTargets(stagePage, chain, targetDocType)));
+            cur = next;
+        }
+    }
+
     private async Task ApplyChainDeltasAsync(
         ISqlSugarClient db,
         long tenantId,
         long userId,
+        string targetDocType,
+        long targetDocId,
         List<UpstreamChain> chains,
         bool isReverse,
         DateTime now,
@@ -1648,8 +1888,10 @@ public sealed class ReceiptChainWritebackExtension(
                 .ToListAsync(ct);
 
             var touchedHeaderIds = new HashSet<long>();
+            var wbEntries = new List<PurchaseExtensionHelper.ChainWritebackEntry>(lines.Count);
             foreach (var l in lines)
             {
+                var oldVal = l.ExecutedQty;
                 l.ExecutedQty = Math.Max(0m, l.ExecutedQty + iqcDeltas[l.Id]);
                 l.Progress = PurchaseExtensionHelper.ComputeLineProgress(l.Qty, l.ExecutedQty);
                 l.UpdatedBy = userId;
@@ -1658,7 +1900,12 @@ public sealed class ReceiptChainWritebackExtension(
                     .UpdateColumns(x => new { x.ExecutedQty, x.Progress, x.UpdatedBy, x.UpdatedAt })
                     .ExecuteCommandAsync(ct);
                 touchedHeaderIds.Add(l.HeaderId);
+                AppendChainWritebackEntries(
+                    wbEntries, PurchaseDocTypes.Iqc, l.HeaderId, l.Id, oldVal, l.ExecutedQty,
+                    chains.Where(c => c.IqcLineId == l.Id).ToList(), targetDocType);
             }
+
+            await PurchaseExtensionHelper.RecordChainWritebackLogsAsync(db, tenantId, userId, PurchaseDocTypes.Iqc, wbEntries, now, ct, targetDocType, targetDocId);
 
             foreach (var hid in touchedHeaderIds.OrderBy(x => x))
             {
@@ -1688,8 +1935,10 @@ public sealed class ReceiptChainWritebackExtension(
                 .ToListAsync(ct);
 
             var touchedHeaderIds = new HashSet<long>();
+            var wbEntries = new List<PurchaseExtensionHelper.ChainWritebackEntry>(lines.Count);
             foreach (var l in lines)
             {
+                var oldVal = l.ExecutedQty;
                 l.ExecutedQty = Math.Max(0m, l.ExecutedQty + recDeltas[l.Id]);
                 l.ReceivedQty = Math.Max(l.ReceivedQty, l.ExecutedQty);
                 l.Progress = PurchaseExtensionHelper.ComputeLineProgress(l.Qty, l.ExecutedQty);
@@ -1699,7 +1948,12 @@ public sealed class ReceiptChainWritebackExtension(
                     .UpdateColumns(x => new { x.ExecutedQty, x.ReceivedQty, x.Progress, x.UpdatedBy, x.UpdatedAt })
                     .ExecuteCommandAsync(ct);
                 touchedHeaderIds.Add(l.HeaderId);
+                AppendChainWritebackEntries(
+                    wbEntries, PurchaseDocTypes.Receive, l.HeaderId, l.Id, oldVal, l.ExecutedQty,
+                    chains.Where(c => c.ReceiveLineId == l.Id).ToList(), targetDocType);
             }
+
+            await PurchaseExtensionHelper.RecordChainWritebackLogsAsync(db, tenantId, userId, PurchaseDocTypes.Receive, wbEntries, now, ct, targetDocType, targetDocId);
 
             foreach (var hid in touchedHeaderIds.OrderBy(x => x))
             {
@@ -1729,8 +1983,10 @@ public sealed class ReceiptChainWritebackExtension(
                 .ToListAsync(ct);
 
             var touchedHeaderIds = new HashSet<long>();
+            var wbEntries = new List<PurchaseExtensionHelper.ChainWritebackEntry>(lines.Count);
             foreach (var l in lines)
             {
+                var oldVal = l.ExecutedQty;
                 var d = dlvDeltas[l.Id];
                 l.ExecutedQty = Math.Max(0m, l.ExecutedQty + d);
                 l.ReceivedQty = Math.Max(0m, l.ReceivedQty + d);
@@ -1741,7 +1997,12 @@ public sealed class ReceiptChainWritebackExtension(
                     .UpdateColumns(x => new { x.ExecutedQty, x.ReceivedQty, x.Progress, x.UpdatedBy, x.UpdatedAt })
                     .ExecuteCommandAsync(ct);
                 touchedHeaderIds.Add(l.HeaderId);
+                AppendChainWritebackEntries(
+                    wbEntries, PurchaseDocTypes.Delivery, l.HeaderId, l.Id, oldVal, l.ExecutedQty,
+                    chains.Where(c => c.DeliveryLineId == l.Id).ToList(), targetDocType);
             }
+
+            await PurchaseExtensionHelper.RecordChainWritebackLogsAsync(db, tenantId, userId, PurchaseDocTypes.Delivery, wbEntries, now, ct, targetDocType, targetDocId);
 
             foreach (var hid in touchedHeaderIds.OrderBy(x => x))
             {
@@ -1771,8 +2032,10 @@ public sealed class ReceiptChainWritebackExtension(
                 .ToListAsync(ct);
 
             var touchedHeaderIds = new HashSet<long>();
+            var wbEntries = new List<PurchaseExtensionHelper.ChainWritebackEntry>(lines.Count);
             foreach (var l in lines)
             {
+                var oldVal = l.ExecutedQty;
                 var d = ordDeltas[l.Id];
                 l.ExecutedQty = Math.Max(0m, l.ExecutedQty + d);
                 l.ReceivedQty = Math.Max(0m, l.ReceivedQty + d);
@@ -1783,7 +2046,12 @@ public sealed class ReceiptChainWritebackExtension(
                     .UpdateColumns(x => new { x.ExecutedQty, x.ReceivedQty, x.Progress, x.UpdatedBy, x.UpdatedAt })
                     .ExecuteCommandAsync(ct);
                 touchedHeaderIds.Add(l.HeaderId);
+                AppendChainWritebackEntries(
+                    wbEntries, PurchaseDocTypes.Order, l.HeaderId, l.Id, oldVal, l.ExecutedQty,
+                    chains.Where(c => c.OrderLineId == l.Id).ToList(), targetDocType);
             }
+
+            await PurchaseExtensionHelper.RecordChainWritebackLogsAsync(db, tenantId, userId, PurchaseDocTypes.Order, wbEntries, now, ct, targetDocType, targetDocId);
 
             var orderedHeaderIds = touchedHeaderIds.OrderBy(x => x).ToList();
             await dbLockManager.LockRowsAsync(db, PurchaseTables.OrderHeader, orderedHeaderIds, ct);
@@ -1936,6 +2204,8 @@ public sealed class ReturnWritebackExtension(
         var tempReceiptDeltas = new Dictionary<long, decimal>();
         var iqcDeltas = new Dictionary<long, decimal>();
         var orderDeltas = new Dictionary<long, decimal>();
+        var directReturnTargetsBySrc = new Dictionary<(string SrcPage, long SrcLineId), List<(string TargetPage, long TargetLineId)>>();
+        var orderReturnTargetsByOrderLine = new Dictionary<long, List<(string TargetPage, long TargetLineId)>>();
 
         foreach (var line in doc.Lines)
         {
@@ -1948,6 +2218,14 @@ public sealed class ReturnWritebackExtension(
 
             var srcPage = line.SourcePage.Trim().ToLowerInvariant();
             var srcLineId = line.SourceLineId.Value;
+
+            var srcKey = (srcPage, srcLineId);
+            if (!directReturnTargetsBySrc.TryGetValue(srcKey, out var dirList))
+            {
+                dirList = [];
+                directReturnTargetsBySrc[srcKey] = dirList;
+            }
+            dirList.Add((PurchaseDocTypes.Return, line.Id));
 
             switch (srcPage)
             {
@@ -1967,6 +2245,13 @@ public sealed class ReturnWritebackExtension(
             if (orderLineId is > 0)
             {
                 orderDeltas[orderLineId.Value] = orderDeltas.GetValueOrDefault(orderLineId.Value) + delta;
+                if (!orderReturnTargetsByOrderLine.TryGetValue(orderLineId.Value, out var ordList))
+                {
+                    ordList = [];
+                    orderReturnTargetsByOrderLine[orderLineId.Value] = ordList;
+                }
+                ordList.Add((srcPage, srcLineId));
+                ordList.Add((PurchaseDocTypes.Return, line.Id));
             }
         }
 
@@ -1977,15 +2262,23 @@ public sealed class ReturnWritebackExtension(
             var rows = await db.Queryable<WmsPurReceiptLine>()
                 .Where(l => ids.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
                 .ToListAsync(ct);
+            var wbEntries = new List<PurchaseExtensionHelper.ChainWritebackEntry>(rows.Count);
             foreach (var r in rows)
             {
+                var oldVal = r.ReturnedQty;
                 r.ReturnedQty = Math.Max(0m, r.ReturnedQty + receiptDeltas[r.Id]);
                 r.UpdatedBy = context.UserId;
                 r.UpdatedAt = now;
                 await db.Updateable(r)
                     .UpdateColumns(x => new { x.ReturnedQty, x.UpdatedBy, x.UpdatedAt })
                     .ExecuteCommandAsync(ct);
+                if (r.ReturnedQty != oldVal && directReturnTargetsBySrc.TryGetValue((PurchaseDocTypes.Receipt, r.Id), out var targets))
+                {
+                    wbEntries.Add(new PurchaseExtensionHelper.ChainWritebackEntry(
+                        r.HeaderId, r.Id, "returned_qty", oldVal, r.ReturnedQty, targets));
+                }
             }
+            await PurchaseExtensionHelper.RecordChainWritebackLogsAsync(db, context.TenantId, context.UserId, PurchaseDocTypes.Receipt, wbEntries, now, ct);
         }
 
         if (tempReceiptDeltas.Count > 0)
@@ -1995,15 +2288,23 @@ public sealed class ReturnWritebackExtension(
             var rows = await db.Queryable<WmsPurTempReceiptLine>()
                 .Where(l => ids.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
                 .ToListAsync(ct);
+            var wbEntries = new List<PurchaseExtensionHelper.ChainWritebackEntry>(rows.Count);
             foreach (var r in rows)
             {
+                var oldVal = r.ReturnedQty;
                 r.ReturnedQty = Math.Max(0m, r.ReturnedQty + tempReceiptDeltas[r.Id]);
                 r.UpdatedBy = context.UserId;
                 r.UpdatedAt = now;
                 await db.Updateable(r)
                     .UpdateColumns(x => new { x.ReturnedQty, x.UpdatedBy, x.UpdatedAt })
                     .ExecuteCommandAsync(ct);
+                if (r.ReturnedQty != oldVal && directReturnTargetsBySrc.TryGetValue((PurchaseDocTypes.TempReceipt, r.Id), out var targets))
+                {
+                    wbEntries.Add(new PurchaseExtensionHelper.ChainWritebackEntry(
+                        r.HeaderId, r.Id, "returned_qty", oldVal, r.ReturnedQty, targets));
+                }
             }
+            await PurchaseExtensionHelper.RecordChainWritebackLogsAsync(db, context.TenantId, context.UserId, PurchaseDocTypes.TempReceipt, wbEntries, now, ct);
         }
 
         if (iqcDeltas.Count > 0)
@@ -2013,15 +2314,23 @@ public sealed class ReturnWritebackExtension(
             var rows = await db.Queryable<WmsPurIqcLine>()
                 .Where(l => ids.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
                 .ToListAsync(ct);
+            var wbEntries = new List<PurchaseExtensionHelper.ChainWritebackEntry>(rows.Count);
             foreach (var r in rows)
             {
+                var oldVal = r.ReturnedQty;
                 r.ReturnedQty = Math.Max(0m, r.ReturnedQty + iqcDeltas[r.Id]);
                 r.UpdatedBy = context.UserId;
                 r.UpdatedAt = now;
                 await db.Updateable(r)
                     .UpdateColumns(x => new { x.ReturnedQty, x.UpdatedBy, x.UpdatedAt })
                     .ExecuteCommandAsync(ct);
+                if (r.ReturnedQty != oldVal && directReturnTargetsBySrc.TryGetValue((PurchaseDocTypes.Iqc, r.Id), out var targets))
+                {
+                    wbEntries.Add(new PurchaseExtensionHelper.ChainWritebackEntry(
+                        r.HeaderId, r.Id, "returned_qty", oldVal, r.ReturnedQty, targets));
+                }
             }
+            await PurchaseExtensionHelper.RecordChainWritebackLogsAsync(db, context.TenantId, context.UserId, PurchaseDocTypes.Iqc, wbEntries, now, ct);
         }
 
         if (orderDeltas.Count > 0)
@@ -2031,15 +2340,23 @@ public sealed class ReturnWritebackExtension(
             var rows = await db.Queryable<WmsPurOrderLine>()
                 .Where(l => ids.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
                 .ToListAsync(ct);
+            var wbEntries = new List<PurchaseExtensionHelper.ChainWritebackEntry>(rows.Count);
             foreach (var r in rows)
             {
+                var oldVal = r.ReturnedQty;
                 r.ReturnedQty = Math.Max(0m, r.ReturnedQty + orderDeltas[r.Id]);
                 r.UpdatedBy = context.UserId;
                 r.UpdatedAt = now;
                 await db.Updateable(r)
                     .UpdateColumns(x => new { x.ReturnedQty, x.UpdatedBy, x.UpdatedAt })
                     .ExecuteCommandAsync(ct);
+                if (r.ReturnedQty != oldVal && orderReturnTargetsByOrderLine.TryGetValue(r.Id, out var targets))
+                {
+                    wbEntries.Add(new PurchaseExtensionHelper.ChainWritebackEntry(
+                        r.HeaderId, r.Id, "returned_qty", oldVal, r.ReturnedQty, targets));
+                }
             }
+            await PurchaseExtensionHelper.RecordChainWritebackLogsAsync(db, context.TenantId, context.UserId, PurchaseDocTypes.Order, wbEntries, now, ct);
         }
     }
 }

@@ -167,7 +167,8 @@ internal static class SalesExtensionHelper
         string writebackPage,
         IReadOnlyList<(long WritebackRecordId, long WritebackLineId, string FieldName, decimal OldVal, decimal NewVal)> updates,
         DateTime now,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyDictionary<long, long>? fallbackTargetLineBySrcLine = null)
     {
         if (updates.Count == 0
             || !db.DbMaintenance.IsAnyTable("lc_doc_link", false)
@@ -176,31 +177,65 @@ internal static class SalesExtensionHelper
             return;
         }
 
+        // 兼容 RevokeLine 等在 AfterAction 前已将链路置为 IsActive=false 的场景，按 IsActive 降序优先匹配有效链路
         var links = await db.Queryable<LcDocLink>()
             .Where(l => l.TenantId == tenantId
                      && !l.IsDeleted
-                     && l.IsActive
                      && !l.IsSuperseded
                      && l.ToPage == targetPage
                      && l.ToId == targetId
                      && l.FromPage == writebackPage)
+            .OrderByDescending(l => l.IsActive)
+            .OrderByDescending(l => l.Id)
             .ToListAsync(ct);
-
-        if (links.Count == 0)
-        {
-            return;
-        }
 
         var linkBySrcLine = links
             .Where(l => l.FromLineId is > 0)
             .GroupBy(l => l.FromLineId!.Value)
             .ToDictionary(g => g.Key, g => g.First());
 
+        // 兼容 autoAudit 在 SaveAsync 内部早于 InsertSourceDocLinksAsync 执行的场景：兜底从 lc_transition 解析 RuleCode
+        string? fallbackRuleCode = null;
+        if (linkBySrcLine.Count == 0 && db.DbMaintenance.IsAnyTable("lc_transition", false))
+        {
+            var trans = await db.Queryable<LcTransition>()
+                .Where(t => !t.IsDeleted && t.Enabled && t.SourcePage == writebackPage && t.TargetPage == targetPage)
+                .OrderBy(t => t.Id)
+                .FirstAsync(ct);
+            fallbackRuleCode = trans?.Code;
+        }
+
+        if (linkBySrcLine.Count == 0 && string.IsNullOrWhiteSpace(fallbackRuleCode))
+        {
+            return;
+        }
+
         var logs = new List<LcWritebackLog>(updates.Count);
         foreach (var (wbRecId, wbLineId, fieldName, oldVal, newVal) in updates)
         {
             var delta = newVal - oldVal;
-            if (delta == 0m || !linkBySrcLine.TryGetValue(wbLineId, out var link))
+            if (delta == 0m)
+            {
+                continue;
+            }
+
+            string? ruleCode;
+            long? targetLineId = null;
+            if (linkBySrcLine.TryGetValue(wbLineId, out var link))
+            {
+                ruleCode = link.RuleCode;
+                targetLineId = link.ToLineId;
+            }
+            else if (!string.IsNullOrWhiteSpace(fallbackRuleCode))
+            {
+                ruleCode = fallbackRuleCode;
+                if (fallbackTargetLineBySrcLine is not null
+                    && fallbackTargetLineBySrcLine.TryGetValue(wbLineId, out var tlid))
+                {
+                    targetLineId = tlid;
+                }
+            }
+            else
             {
                 continue;
             }
@@ -214,11 +249,11 @@ internal static class SalesExtensionHelper
                 CreatedAt = now,
                 UpdatedAt = now,
                 IsDeleted = false,
-                UniqueKey = $"ext:{targetPage}:{targetId}:{link.ToLineId ?? 0}:{link.RuleCode}:{writebackPage}:{wbLineId}:{fieldName}:{Guid.NewGuid():N}",
-                RuleCode = link.RuleCode ?? string.Empty,
+                UniqueKey = $"ext:{targetPage}:{targetId}:{targetLineId ?? 0}:{ruleCode}:{writebackPage}:{wbLineId}:{fieldName}:{Guid.NewGuid():N}",
+                RuleCode = ruleCode ?? string.Empty,
                 TargetPage = targetPage,
                 TargetId = targetId,
-                TargetLineId = link.ToLineId,
+                TargetLineId = targetLineId,
                 WritebackPage = writebackPage,
                 WritebackDetail = "lines",
                 WritebackRecordId = wbRecId,
@@ -349,6 +384,20 @@ public sealed class SalesDeliveryWritebackExtension(
             {
                 l.ExtraFields["chain_written_back"] = flag;
             }
+
+            if (context.Action == DocAction.RevokeLine && db.DbMaintenance.IsAnyTable("lc_doc_link", false))
+            {
+                await db.Updateable<LcDocLink>()
+                    .SetColumns(l => new LcDocLink { IsActive = false, UpdatedBy = context.UserId, UpdatedAt = now })
+                    .Where(l => l.TenantId == context.TenantId
+                             && !l.IsDeleted
+                             && l.ToPage == doc.DocType
+                             && l.ToId == doc.Id
+                             && l.ToLineId != null
+                             && touchedDeliveryLineIds.Contains(l.ToLineId.Value)
+                             && l.IsActive)
+                    .ExecuteCommandAsync(ct);
+            }
         }
 
         if (orderDeltas.Count == 0)
@@ -379,8 +428,13 @@ public sealed class SalesDeliveryWritebackExtension(
             touchedHeaderIds.Add(ol.HeaderId);
         }
 
+        var fallbackTargetLines = doc.Lines
+            .Where(l => l.SourceLineId is > 0)
+            .GroupBy(l => l.SourceLineId!.Value)
+            .ToDictionary(g => g.Key, g => g.First().Id);
+
         await SalesExtensionHelper.RecordWritebackLogsForLinksAsync(
-            db, context.TenantId, context.UserId, doc.DocType, doc.Id, SalesDocTypes.Order, wbUpdates, now, ct);
+            db, context.TenantId, context.UserId, doc.DocType, doc.Id, SalesDocTypes.Order, wbUpdates, now, ct, fallbackTargetLines);
 
         if (touchedHeaderIds.Count == 0)
         {
@@ -766,8 +820,13 @@ public sealed class SalesReturnPostingExtension(
             }
         }
 
+        var fallbackReturnTargets = doc.Lines
+            .Where(l => l.SourceLineId is > 0)
+            .GroupBy(l => l.SourceLineId!.Value)
+            .ToDictionary(g => g.Key, g => g.First().Id);
+
         await SalesExtensionHelper.RecordWritebackLogsForLinksAsync(
-            db, context.TenantId, context.UserId, doc.DocType, doc.Id, SalesDocTypes.Delivery, dlUpdates, now, ct);
+            db, context.TenantId, context.UserId, doc.DocType, doc.Id, SalesDocTypes.Delivery, dlUpdates, now, ct, fallbackReturnTargets);
 
         if (orderDeltas.Count > 0)
         {

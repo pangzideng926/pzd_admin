@@ -1231,7 +1231,8 @@ public sealed class TransitionSideEffectHandler(
             return null;
 
         return await quantityEngine.BuildOccupiedDetailMessageAsync(
-            sourcePage, sourceId, sourceLineId, rowNo, remaining, poolRuleCodes, ct: ct);
+            sourcePage, sourceId, sourceLineId, rowNo, remaining, poolRuleCodes,
+            excludeTargetPage: excludeTargetPage, excludeTargetId: excludeTargetId, ct: ct);
     }
 
     private async Task EnsureNoActiveDownstreamLinksAsync(
