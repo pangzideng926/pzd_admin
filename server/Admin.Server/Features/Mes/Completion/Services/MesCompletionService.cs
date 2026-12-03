@@ -7,6 +7,8 @@ using Admin.Framework.Web;
 using Admin.Server.Features.Barcode.Dtos;
 using Admin.Server.Features.Barcode.Entities;
 using Admin.Server.Features.Barcode.Services;
+using Admin.Server.Features.Documents.Abstractions;
+using Admin.Server.Features.Documents.Entities;
 using Admin.Server.Features.Inventory.Dtos;
 using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.Inventory.Services;
@@ -23,6 +25,9 @@ using Admin.Server.Features.System.Params;
 using Admin.Server.Features.System.SerialRules;
 using Admin.Server.Features.System.Tenants;
 using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Features.Warehouse.OtherScrap.Entities;
+using Admin.Server.Features.Warehouse.Sales.Entities;
+using Admin.Server.Features.Warehouse.Transfer.Entities;
 using Microsoft.AspNetCore.Http;
 using SqlSugar;
 
@@ -47,7 +52,8 @@ public sealed class MesCompletionService(
     IParamResolver paramResolver,
     IPermissionProvider permissionProvider,
     IDataScopeContext? dataScopeContext = null,
-    TimeProvider? timeProvider = null) : IMesCompletionService
+    TimeProvider? timeProvider = null,
+    IInventoryReservationService? reservationService = null) : IMesCompletionService
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
@@ -730,6 +736,9 @@ public sealed class MesCompletionService(
 
             // 9. 自动写入生产谱系 mes_genealogy
             await genealogyService.RecordFromCompletionAsync(receipt, generatedBarcodes, ct);
+
+            // 10. 若工单由销售订单下推且开启库存预留，自动为来源销售订单创建预留
+            await AutoReserveForSourceSalesOrderAsync(tenantId, wo, receipt, effectiveLotNo, ct);
         }, ct);
 
         return await GetReceiptByIdAsync(id, ct);
@@ -758,6 +767,9 @@ public sealed class MesCompletionService(
             {
                 throw new BizException($"工单 '{wo.WoNo}' 已关闭或取消，禁止反审核完工入库单", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
             }
+
+            await ReleaseAutoCreatedReservationsForReceiptAsync(tenantId, wo, receipt, ct);
+            await EnsureReceiptUnauditStockAvailableAsync(tenantId, receipt, ct);
 
             // 1. 回冲成品入库库存（同步恢复已生成条码流转状态）
             var revResult = await postingKernel.PostAsync(new PostingBatchRequest
@@ -841,6 +853,338 @@ public sealed class MesCompletionService(
     }
 
     // ==================== 内部辅助方法 ====================
+
+    private static string BuildCompletionAutoReserveMarker(string receiptNo)
+        => $"完工入库单 {receiptNo} 自动";
+
+    private async Task AutoReserveForSourceSalesOrderAsync(
+        long tenantId,
+        MesWorkOrder wo,
+        MesCompletionReceipt receipt,
+        string effectiveLotNo,
+        CancellationToken ct)
+    {
+        if (reservationService is null
+            || !string.Equals(wo.SourcePage, SalesDocTypes.Order, StringComparison.OrdinalIgnoreCase)
+            || wo.SourceId is not > 0)
+        {
+            return;
+        }
+
+        if (!await reservationService.IsReservationEnabledAsync(tenantId, receipt.WarehouseId, ct))
+        {
+            return;
+        }
+
+        if (!db.DbMaintenance.IsAnyTable("inv_reservation", false)
+            || !db.DbMaintenance.IsAnyTable(SalesTables.OrderHeader, false)
+            || !db.DbMaintenance.IsAnyTable(SalesTables.OrderLine, false))
+        {
+            return;
+        }
+
+        var order = await db.Queryable<WmsSalOrderHeader>()
+            .Where(h => h.TenantId == tenantId
+                        && !h.IsDeleted
+                        && h.Id == wo.SourceId.Value
+                        && h.DocStatus == DocStatuses.Audited)
+            .FirstAsync(ct);
+
+        if (order is null)
+        {
+            return;
+        }
+
+        var lines = await db.Queryable<WmsSalOrderLine>()
+            .Where(l => l.TenantId == tenantId
+                        && !l.IsDeleted
+                        && l.HeaderId == order.Id
+                        && l.MaterialId == receipt.MaterialId)
+            .OrderBy(l => l.Sort)
+            .OrderBy(l => l.Id)
+            .ToListAsync(ct);
+
+        var openLines = lines
+            .Where(l => l.Qty - l.ExecutedQty > 0m)
+            .OrderByDescending(l => wo.SourceLineId.HasValue && l.Id == wo.SourceLineId.Value)
+            .ThenBy(l => l.Sort)
+            .ThenBy(l => l.Id)
+            .ToList();
+
+        if (openLines.Count == 0)
+        {
+            return;
+        }
+
+        var activeReservations = await db.Queryable<InvReservation>()
+            .Where(r => r.TenantId == tenantId
+                        && !r.IsDeleted
+                        && r.SourcePage == SalesDocTypes.Order
+                        && r.SourceId == order.Id
+                        && r.Status == InventoryReservationStatuses.Active)
+            .ToListAsync(ct);
+
+        var reservedByLine = activeReservations
+            .Where(r => r.SourceLineId.HasValue)
+            .GroupBy(r => r.SourceLineId!.Value)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.RemainingQty));
+
+        var remainingReceiptQty = receipt.Qty;
+        var requests = new List<ReserveStockRequest>();
+        var marker = BuildCompletionAutoReserveMarker(receipt.ReceiptNo);
+
+        foreach (var line in openLines)
+        {
+            if (remainingReceiptQty <= 0m)
+            {
+                break;
+            }
+
+            var unshippedQty = Math.Max(0m, line.Qty - line.ExecutedQty);
+            var alreadyReserved = reservedByLine.GetValueOrDefault(line.Id, 0m);
+            var lineNeedReserveQty = Math.Round(Math.Max(0m, unshippedQty - alreadyReserved), 6, MidpointRounding.AwayFromZero);
+            if (lineNeedReserveQty <= 0m)
+            {
+                continue;
+            }
+
+            var take = Math.Round(Math.Min(remainingReceiptQty, lineNeedReserveQty), 6, MidpointRounding.AwayFromZero);
+            if (take <= 0m)
+            {
+                continue;
+            }
+
+            requests.Add(new ReserveStockRequest
+            {
+                MaterialId = receipt.MaterialId,
+                WarehouseId = receipt.WarehouseId,
+                LocationId = receipt.LocationId,
+                LotNo = effectiveLotNo,
+                Qty = take,
+                SourcePage = SalesDocTypes.Order,
+                SourceId = order.Id,
+                SourceLineId = line.Id,
+                SourceNo = order.DocNo,
+                Remark = $"{marker}为销售订单 {order.DocNo} 创建预留"
+            });
+
+            remainingReceiptQty -= take;
+        }
+
+        if (requests.Count > 0)
+        {
+            await reservationService.ReserveBatchAsync(requests, ct);
+        }
+    }
+
+    private async Task ReleaseAutoCreatedReservationsForReceiptAsync(
+        long tenantId,
+        MesWorkOrder wo,
+        MesCompletionReceipt receipt,
+        CancellationToken ct)
+    {
+        if (reservationService is null || !db.DbMaintenance.IsAnyTable("inv_reservation", false))
+        {
+            return;
+        }
+
+        var normalizedLot = InventoryLotHelper.NormalizeLotNo(receipt.LotNo);
+        var marker = BuildCompletionAutoReserveMarker(receipt.ReceiptNo);
+
+        var query = db.Queryable<InvReservation>()
+            .Where(r => r.TenantId == tenantId
+                        && !r.IsDeleted
+                        && r.Status == InventoryReservationStatuses.Active
+                        && r.SourcePage == SalesDocTypes.Order
+                        && r.MaterialId == receipt.MaterialId
+                        && r.WarehouseId == receipt.WarehouseId
+                        && r.LocationId == receipt.LocationId
+                        && r.LotNo == normalizedLot);
+
+        if (string.Equals(wo.SourcePage, SalesDocTypes.Order, StringComparison.OrdinalIgnoreCase) && wo.SourceId is > 0)
+        {
+            var sourceId = wo.SourceId.Value;
+            query = query.Where(r => r.SourceId == sourceId);
+        }
+
+        var candidates = await query.OrderBy(r => r.Id).ToListAsync(ct);
+        var matched = candidates
+            .Where(r => r.RemainingQty > 0m
+                        && !string.IsNullOrWhiteSpace(r.Remark)
+                        && r.Remark.Contains(marker, StringComparison.Ordinal))
+            .ToList();
+
+        foreach (var res in matched)
+        {
+            await reservationService.ReleaseByIdAsync(
+                res.Id,
+                res.RemainingQty,
+                $"反审核完工入库单 {receipt.ReceiptNo} 自动释放预留",
+                ct);
+        }
+    }
+
+    private async Task EnsureReceiptUnauditStockAvailableAsync(
+        long tenantId,
+        MesCompletionReceipt receipt,
+        CancellationToken ct)
+    {
+        if (!db.DbMaintenance.IsAnyTable("inv_balance", false))
+        {
+            return;
+        }
+
+        var normalizedLot = InventoryLotHelper.NormalizeLotNo(receipt.LotNo);
+        var balance = await db.Queryable<InvBalance>()
+            .Where(b => b.TenantId == tenantId
+                        && !b.IsDeleted
+                        && b.MaterialId == receipt.MaterialId
+                        && b.WarehouseId == receipt.WarehouseId
+                        && b.LocationId == receipt.LocationId
+                        && b.LotNo == normalizedLot)
+            .FirstAsync(ct);
+
+        var available = balance?.Available ?? 0m;
+        if (available >= receipt.Qty)
+        {
+            return;
+        }
+
+        var downstreamDocs = await FindDownstreamOutboundDocNosAsync(tenantId, receipt, normalizedLot, ct);
+        if (downstreamDocs.Count > 0)
+        {
+            var docList = string.Join("、", downstreamDocs);
+            var lotDisplay = string.IsNullOrWhiteSpace(normalizedLot) ? "空批次" : normalizedLot;
+            throw new BizException(
+                $"完工入库单「{receipt.ReceiptNo}」的批次「{lotDisplay}」已被下游单据（{docList}）出库占用，当前可用库存 {available:0.####} 不足，请先反审核对应下游单据后再反审核完工入库",
+                StatusCodes.Status422UnprocessableEntity,
+                StatusCodes.Status422UnprocessableEntity);
+        }
+    }
+
+    private async Task<List<string>> FindDownstreamOutboundDocNosAsync(
+        long tenantId,
+        MesCompletionReceipt receipt,
+        string normalizedLot,
+        CancellationToken ct)
+    {
+        var results = new List<string>();
+        await CollectAuditedOutboundDocNosAsync<WmsSalDeliveryHeader, WmsSalDeliveryLine>(
+            tenantId, SalesTables.DeliveryHeader, SalesTables.DeliveryLine, receipt, normalizedLot, results, ct);
+        await CollectAuditedOutboundDocNosAsync<WmsTransferHeader, WmsTransferLine>(
+            tenantId, TransferTables.TransferHeader, TransferTables.TransferLine, receipt, normalizedLot, results, ct);
+        await CollectAuditedOutboundDocNosAsync<WmsOthOutHeader, WmsOthOutLine>(
+            tenantId, OtherScrapTables.OthOutHeader, OtherScrapTables.OthOutLine, receipt, normalizedLot, results, ct);
+        await CollectAuditedOutboundDocNosAsync<WmsMoveHeader, WmsMoveLine>(
+            tenantId, TransferTables.MoveHeader, TransferTables.MoveLine, receipt, normalizedLot, results, ct);
+        await CollectAuditedOutboundDocNosAsync<WmsScrapHeader, WmsScrapLine>(
+            tenantId, OtherScrapTables.ScrapHeader, OtherScrapTables.ScrapLine, receipt, normalizedLot, results, ct);
+
+        if (results.Count == 0
+            && db.DbMaintenance.IsAnyTable("inv_ledger", false)
+            && db.DbMaintenance.IsAnyTable("inv_posting", false))
+        {
+            var outLedgers = await db.Queryable<InvLedger>()
+                .Where(l => l.TenantId == tenantId
+                            && !l.IsDeleted
+                            && l.MaterialId == receipt.MaterialId
+                            && l.WarehouseId == receipt.WarehouseId
+                            && l.LocationId == receipt.LocationId
+                            && l.LotNo == normalizedLot
+                            && l.Direction == InventoryDirections.Out
+                            && l.SourceId != receipt.Id)
+                .OrderByDescending(l => l.Id)
+                .ToListAsync(ct);
+
+            if (outLedgers.Count > 0)
+            {
+                var postingIds = outLedgers.Select(l => l.PostingId).Distinct().ToList();
+                var activePostingIds = (await db.Queryable<InvPosting>()
+                        .Where(p => postingIds.Contains(p.Id) && !p.IsReversed)
+                        .Select(p => p.Id)
+                        .ToListAsync(ct))
+                    .ToHashSet();
+
+                foreach (var ledger in outLedgers)
+                {
+                    if (activePostingIds.Contains(ledger.PostingId)
+                        && !string.IsNullOrWhiteSpace(ledger.SourceNo)
+                        && !results.Contains(ledger.SourceNo, StringComparer.Ordinal))
+                    {
+                        results.Add(ledger.SourceNo);
+                    }
+                }
+            }
+        }
+
+        return results;
+    }
+
+    private async Task CollectAuditedOutboundDocNosAsync<THeader, TLine>(
+        long tenantId,
+        string headerTable,
+        string lineTable,
+        MesCompletionReceipt receipt,
+        string normalizedLot,
+        List<string> results,
+        CancellationToken ct)
+        where THeader : WmsDocumentHeaderBase, new()
+        where TLine : WmsDocumentLineBase, new()
+    {
+        if (!db.DbMaintenance.IsAnyTable(headerTable, false) || !db.DbMaintenance.IsAnyTable(lineTable, false))
+        {
+            return;
+        }
+
+        var candidateLines = await db.Queryable<TLine>()
+            .Where(l => l.TenantId == tenantId && !l.IsDeleted && l.MaterialId == receipt.MaterialId)
+            .ToListAsync(ct);
+
+        if (candidateLines.Count == 0)
+        {
+            return;
+        }
+
+        var matchedLines = candidateLines
+            .Where(l => (!l.LocationId.HasValue || l.LocationId.Value == receipt.LocationId)
+                        && (string.IsNullOrEmpty(normalizedLot)
+                            ? string.IsNullOrWhiteSpace(l.LotNo)
+                            : string.Equals(InventoryLotHelper.NormalizeLotNo(l.LotNo), normalizedLot, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        if (matchedLines.Count == 0)
+        {
+            return;
+        }
+
+        var headerIds = matchedLines.Select(l => l.HeaderId).Distinct().ToList();
+        var headers = (await db.Queryable<THeader>()
+                .Where(h => h.TenantId == tenantId
+                            && !h.IsDeleted
+                            && headerIds.Contains(h.Id)
+                            && (h.DocStatus == DocStatuses.Audited || h.DocStatus == DocStatuses.Closed))
+                .ToListAsync(ct))
+            .ToDictionary(h => h.Id);
+
+        foreach (var line in matchedLines)
+        {
+            if (!headers.TryGetValue(line.HeaderId, out var header))
+            {
+                continue;
+            }
+
+            var lineWh = line.WarehouseId ?? header.WarehouseId;
+            if (lineWh.HasValue && lineWh.Value != receipt.WarehouseId)
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(header.DocNo) && !results.Contains(header.DocNo, StringComparer.Ordinal))
+            {
+                results.Add(header.DocNo);
+            }
+        }
+    }
 
     private async Task<List<GeneratedBarcodeInfoDto>> ResolveOrGenerateBarcodesAsync(
         long tenantId,
