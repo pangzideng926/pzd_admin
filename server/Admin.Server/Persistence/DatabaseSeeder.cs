@@ -1,5 +1,7 @@
 using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
+using Admin.Server.Features.Documents.Abstractions;
+using Admin.Server.Features.Documents.SystemBinding;
 using Admin.Server.Features.LowCode.Config;
 using Admin.Server.Features.Barcode;
 using Admin.Server.Features.Inventory;
@@ -89,29 +91,107 @@ public static class DatabaseSeeder
 
             await SeedDefaultDictsAsync(db, defaultTenant.Tenant.Id, cancellationToken);
             await SeedDefaultDictsAsync(db, demoTenant.Tenant.Id, cancellationToken);
-            await MasterDataPageSeeder.SeedAsync(db, cancellationToken);
-            await BarcodeSeeder.SeedAsync(db, cancellationToken);
-            await InventorySeeder.SeedAsync(db, cancellationToken);
-            await PurchaseSeeder.SeedAsync(db, cancellationToken);
-            await SalesSeeder.SeedAsync(db, cancellationToken);
-            await PickingSeeder.SeedAsync(db, cancellationToken);
-            await OtherScrapSeeder.SeedAsync(db, cancellationToken);
-            await TransferSeeder.SeedAsync(db, cancellationToken);
-            await StocktakeSeeder.SeedAsync(db, cancellationToken);
-            await CycleCountSeeder.SeedAsync(db, cancellationToken);
-            await PutawayReplenishSeeder.SeedAsync(db, cancellationToken);
-            await OpeningSeeder.SeedAsync(db, cancellationToken);
-            await QualitySeeder.SeedAsync(db, cancellationToken);
-            await QmsEngineSeeder.SeedAsync(db, cancellationToken);
-            await QmsClosedLoopSeeder.SeedAsync(db, cancellationToken);
-            await QmsStageInspectionSeeder.SeedAsync(db, cancellationToken);
-            await MesSeeder.SeedAsync(db, cancellationToken);
-            await MesWorkOrderSeeder.SeedAsync(db, cancellationToken);
-            await MesMaterialSeeder.SeedAsync(db, cancellationToken);
-            await MesExecutionSeeder.SeedAsync(db, cancellationToken);
-            await MesCompletionSeeder.SeedAsync(db, cancellationToken);
-            await MesEquipmentSeeder.SeedAsync(db, cancellationToken);
-            await PageLookupEnhancementMigrator.MigrateAsync(db, cancellationToken);
+            await SeedAllModulesAsync(db, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// 为新建或指定租户幂等初始化全量业务模块页面、菜单授权、编号规则与默认字典（无需重启服务）。
+    /// </summary>
+    public static Task SeedTenantModulesAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        CancellationToken cancellationToken = default)
+        => SeedTenantModulesAsync(db, tenantId, docTypeRegistry: null, cancellationToken);
+
+    /// <summary>
+    /// 为新建或指定租户幂等初始化全量业务模块页面、菜单授权、编号规则、默认字典及单据号命名空间迁移。
+    /// </summary>
+    public static async Task SeedTenantModulesAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        IDocTypeRegistry? docTypeRegistry,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        using (db.WithoutTenantFilter())
+        using (db.WithoutDataScopeFilter())
+        {
+            await SeedActionsAsync(db, cancellationToken);
+            await SeedMenusAsync(db, cancellationToken);
+            await SeedDefaultDictsAsync(db, tenantId, cancellationToken);
+            await SeedAllModulesAsync(db, cancellationToken);
+            await EnsureTenantMenuGrantsAsync(db, tenantId, cancellationToken);
+            if (docTypeRegistry is not null)
+            {
+                await DocumentSerialNumberNamespaceMigrator.MigrateAsync(db, docTypeRegistry, cancellationToken);
+            }
+        }
+    }
+
+    private static async Task SeedAllModulesAsync(ISqlSugarClient db, CancellationToken cancellationToken)
+    {
+        await MasterDataPageSeeder.SeedAsync(db, cancellationToken);
+        await BarcodeSeeder.SeedAsync(db, cancellationToken);
+        await InventorySeeder.SeedAsync(db, cancellationToken);
+        await PurchaseSeeder.SeedAsync(db, cancellationToken);
+        await SalesSeeder.SeedAsync(db, cancellationToken);
+        await PickingSeeder.SeedAsync(db, cancellationToken);
+        await OtherScrapSeeder.SeedAsync(db, cancellationToken);
+        await TransferSeeder.SeedAsync(db, cancellationToken);
+        await StocktakeSeeder.SeedAsync(db, cancellationToken);
+        await CycleCountSeeder.SeedAsync(db, cancellationToken);
+        await PutawayReplenishSeeder.SeedAsync(db, cancellationToken);
+        await OpeningSeeder.SeedAsync(db, cancellationToken);
+        await QualitySeeder.SeedAsync(db, cancellationToken);
+        await QmsEngineSeeder.SeedAsync(db, cancellationToken);
+        await QmsClosedLoopSeeder.SeedAsync(db, cancellationToken);
+        await QmsStageInspectionSeeder.SeedAsync(db, cancellationToken);
+        await MesSeeder.SeedAsync(db, cancellationToken);
+        await MesWorkOrderSeeder.SeedAsync(db, cancellationToken);
+        await MesMaterialSeeder.SeedAsync(db, cancellationToken);
+        await MesExecutionSeeder.SeedAsync(db, cancellationToken);
+        await MesCompletionSeeder.SeedAsync(db, cancellationToken);
+        await MesEquipmentSeeder.SeedAsync(db, cancellationToken);
+        await PageLookupEnhancementMigrator.MigrateAsync(db, cancellationToken);
+    }
+
+    private static async Task EnsureTenantMenuGrantsAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        CancellationToken cancellationToken)
+    {
+        if (tenantId <= 0)
+            return;
+
+        var allMenus = await db.Queryable<SysMenu>()
+            .Where(m => !m.IsDeleted)
+            .ToListAsync(cancellationToken);
+
+        var excludedIds = TenantService.CollectExcludedPlatformMenuIds(allMenus);
+        var existingMenuIds = (await db.Queryable<SysTenantMenu>()
+                .Where(tm => tm.TenantId == tenantId && !tm.IsDeleted)
+                .Select(tm => tm.MenuId)
+                .ToListAsync(cancellationToken))
+            .ToHashSet();
+
+        var now = DateTime.UtcNow;
+        var missingGrants = allMenus
+            .Where(m => !excludedIds.Contains(m.Id) && !existingMenuIds.Contains(m.Id))
+            .Select(m => new SysTenantMenu
+            {
+                Id = SnowFlakeSingle.Instance.NextId(),
+                TenantId = tenantId,
+                MenuId = m.Id,
+                CreatedAt = now,
+                UpdatedAt = now
+            })
+            .ToList();
+
+        if (missingGrants.Count > 0)
+        {
+            await db.Insertable(missingGrants).ExecuteCommandAsync(cancellationToken);
         }
     }
 

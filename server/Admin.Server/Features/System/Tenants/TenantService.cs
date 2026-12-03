@@ -1,11 +1,13 @@
 using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
 using Admin.Framework.Web;
+using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.System.Auth;
 using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.Orgs.Entities;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Persistence;
 using Microsoft.Extensions.Caching.Memory;
 using SqlSugar;
 
@@ -26,7 +28,8 @@ public interface ITenantService
 public sealed class TenantService(
     ISqlSugarClient db,
     ICurrentUser currentUser,
-    IMemoryCache cache) : ITenantService
+    IMemoryCache cache,
+    IDocTypeRegistry? docTypeRegistry = null) : ITenantService
 {
     public async Task<PagedResult<TenantDto>> GetPagedAsync(TenantQuery query, CancellationToken cancellationToken = default)
     {
@@ -180,6 +183,9 @@ public sealed class TenantService(
         if (!tranResult.IsSuccess)
             throw tranResult.ErrorException ?? new InvalidOperationException("创建租户失败");
 
+        await DatabaseSeeder.SeedTenantModulesAsync(db, tenantId, docTypeRegistry, cancellationToken);
+
+        PermissionCacheKeys.BumpGlobalVersion(cache);
         PermissionCacheKeys.BumpTenantVersion(cache, tenantId);
         return ToDto(tenant);
     }

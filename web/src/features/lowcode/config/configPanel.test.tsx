@@ -876,4 +876,266 @@ describe('LowCodeConfigPage', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /^预览$/ })).toHaveAttribute('aria-selected', 'true');
   });
+
+  it('locks all optional system fields against deletion and renders field-level configChanges in publish dialog', async () => {
+    const user = userEvent.setup({ delay: null, skipHover: true });
+
+    mocks.systemSourcesList.mockResolvedValue([
+      {
+        code: 'oth_in_src',
+        name: '其他入库单数据源',
+        category: 'business',
+        auditMode: 'confirmAudit',
+        headerTable: 'wh_oth_in',
+        detailTables: [
+          {
+            code: 'lines',
+            title: '入库明细',
+            physicalTable: 'wh_oth_in_line',
+            fields: [
+              {
+                code: 'material_id',
+                label: '物料',
+                dataType: 'int',
+                control: 'lookup',
+                editable: true,
+                required: true,
+                unique: false,
+                filterable: false,
+                sortable: false,
+              },
+              {
+                code: 'lot_no',
+                label: '批次号',
+                dataType: 'string',
+                length: 64,
+                control: 'input',
+                editable: true,
+                required: false,
+                unique: false,
+                filterable: true,
+                sortable: false,
+              },
+            ],
+          },
+        ],
+        headerFields: [
+          {
+            code: 'doc_no',
+            label: '单据编号',
+            dataType: 'string',
+            length: 64,
+            control: 'serial',
+            editable: true,
+            required: true,
+            unique: true,
+            filterable: true,
+            sortable: true,
+          },
+          {
+            code: 'warehouse_id',
+            label: '仓库',
+            dataType: 'int',
+            control: 'lookup',
+            editable: true,
+            required: false,
+            unique: false,
+            filterable: true,
+            sortable: false,
+          },
+        ],
+        detailFieldsByTable: {
+          lines: [
+            {
+              code: 'material_id',
+              label: '物料',
+              dataType: 'int',
+              control: 'lookup',
+              editable: true,
+              required: true,
+              unique: false,
+              filterable: false,
+              sortable: false,
+            },
+            {
+              code: 'lot_no',
+              label: '批次号',
+              dataType: 'string',
+              length: 64,
+              control: 'input',
+              editable: true,
+              required: false,
+              unique: false,
+              filterable: true,
+              sortable: false,
+            },
+          ],
+        },
+        allowedActions: ['builtin.new', 'builtin.edit', 'builtin.view'],
+        statusFields: ['doc_status'],
+        filterableFields: ['doc_no', 'warehouse_id'],
+        sortableFields: ['doc_no'],
+      },
+    ]);
+
+    const othInConfig: PageConfig = makeSampleConfig({
+      basic: {
+        code: 'oth_in',
+        name: '其他入库单',
+        category: 'business',
+        storage: 'system',
+        systemSource: 'oth_in_src',
+        layout: 'masterDetail',
+        audit: 'confirmAudit',
+        openMode: 'drawer',
+      },
+      header: {
+        columns: 2,
+        groups: [],
+        fields: [
+          {
+            code: 'doc_no',
+            label: '单据编号',
+            dataType: 'string',
+            length: 64,
+            control: 'serial',
+            required: true,
+          },
+          {
+            code: 'warehouse_id',
+            label: '仓库',
+            dataType: 'int',
+            control: 'lookup',
+            required: false,
+            source: { type: 'page', pageCode: 'md_warehouse', valueField: 'id', labelField: 'name' },
+          },
+          {
+            code: 'ext_tag',
+            label: '扩展标签',
+            dataType: 'string',
+            length: 64,
+            control: 'input',
+            required: false,
+          },
+        ],
+      },
+      details: [
+        {
+          code: 'lines',
+          title: '入库明细',
+          kind: 'edit',
+          blankRow: true,
+          allowAdd: true,
+          allowDelete: true,
+          fields: [
+            {
+              code: 'material_id',
+              label: '物料',
+              dataType: 'int',
+              control: 'lookup',
+              required: true,
+              source: { type: 'page', pageCode: 'md_material', valueField: 'id', labelField: 'name' },
+            },
+            {
+              code: 'lot_no',
+              label: '批次号',
+              dataType: 'string',
+              length: 64,
+              control: 'input',
+              required: false,
+            },
+          ],
+        },
+      ],
+      actions: [
+        {
+          code: 'view',
+          label: '查看',
+          sort: 1,
+          scope: 'row',
+          handler: 'builtin.view',
+          permission: 'select',
+          enabled: true,
+        },
+      ],
+    });
+
+    const othInPage: PageDto = {
+      id: 'p-oth-in',
+      code: 'oth_in',
+      name: '其他入库单',
+      category: 'business',
+      storage: 'system',
+      systemSource: 'oth_in_src',
+      status: PageStatus.Published,
+      publishedVersion: 1,
+      draftJson: JSON.stringify(othInConfig),
+      config: othInConfig,
+    };
+
+    mocks.page.mockResolvedValue({
+      items: [othInPage],
+      total: 1,
+      page: 1,
+      pageSize: 100,
+    });
+    mocks.publishPreview.mockResolvedValue({
+      hasDestructiveChanges: false,
+      changes: [],
+      hasConfigChanges: true,
+      configChanges: [
+        {
+          scope: 'header',
+          targetCode: 'warehouse_id',
+          targetLabel: '入库仓库',
+          changeType: 'Modify',
+          fieldLabel: '标签',
+          before: '仓库',
+          after: '入库仓库',
+          description: "单头字段 'warehouse_id' 标签：'仓库' → '入库仓库'",
+        },
+      ],
+    });
+
+    renderConfigPage(<LowCodeConfigPage />);
+    await user.click(await screen.findByText('其他入库单'));
+
+    // 顶部展示系统内置页面锁定说明横幅
+    expect(
+      screen.getByText(/关键基础配置、系统明细表及全部系统字段已锁定不可删除/),
+    ).toBeInTheDocument();
+
+    // 单头非必填系统字段 warehouse_id 删除按钮必须禁用且有锁定提示；扩展字段仍可删除
+    await user.click(screen.getByRole('tab', { name: /单头 \(3\)/ }));
+    const deleteWarehouseBtn = await screen.findByRole('button', {
+      name: '删除单头字段 仓库',
+    });
+    expect(deleteWarehouseBtn).toBeDisabled();
+    expect(deleteWarehouseBtn).toHaveAttribute('title', '系统内置字段已锁定，不可删除');
+
+    const deleteExtBtn = screen.getByRole('button', {
+      name: '删除单头字段 扩展标签',
+    });
+    expect(deleteExtBtn).toBeEnabled();
+
+    // 单身非必填系统字段 lot_no 删除按钮同样禁用
+    await user.click(screen.getByRole('tab', { name: /单身 \(1\)/ }));
+    const deleteLotBtn = await screen.findByRole('button', {
+      name: '删除明细字段 批次号',
+    });
+    expect(deleteLotBtn).toBeDisabled();
+    expect(deleteLotBtn).toHaveAttribute('title', '系统内置字段已锁定，不可删除');
+
+    // 预览后打开发布弹窗：应展示配置/字段级变更，不误报无任何变更
+    await user.click(screen.getByRole('tab', { name: /^预览$/ }));
+    await user.click(screen.getByRole('button', { name: /^发布$/ }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      await within(dialog).findByText('配置/字段级变更（1 项）'),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("单头字段 'warehouse_id' 标签：'仓库' → '入库仓库'"),
+    ).toBeInTheDocument();
+  });
 });

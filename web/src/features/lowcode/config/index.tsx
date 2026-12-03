@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  Lock,
   Menu as MenuIconLucide,
   Plus,
   Rocket,
@@ -640,6 +641,17 @@ export default function LowCodeConfigPage() {
               </CardHeader>
 
               <CardContent className="space-y-4 pt-4">
+                {isSystemStorage ? (
+                  <Alert variant="info">
+                    <Lock className="h-4 w-4" />
+                    <AlertTitle>系统内置页面锁定说明</AlertTitle>
+                    <AlertDescription>
+                      系统内置页面：关键基础配置、系统明细表及全部系统字段已锁定不可删除；可调整字段标签/展示或新增{' '}
+                      <code className="font-mono">ext_</code> 扩展字段，修改后需先预览再发布。
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+
                 {validationErrors.length > 0 ? (
                   <Alert variant="destructive">
                     <AlertCircle className="h-4 w-4" />
@@ -1387,7 +1399,14 @@ export default function LowCodeConfigPage() {
                                         variant={isSys ? 'info' : 'purple'}
                                         className="px-1 py-0 text-[10px]"
                                       >
-                                        {isSys ? '系统字段' : '扩展列 (ext_)'}
+                                        {isSys ? (
+                                          <>
+                                            <Lock className="mr-0.5 inline h-2.5 w-2.5" />
+                                            系统字段
+                                          </>
+                                        ) : (
+                                          '扩展列 (ext_)'
+                                        )}
                                       </Badge>
                                     ) : null}
                                   </div>
@@ -1403,8 +1422,8 @@ export default function LowCodeConfigPage() {
                                   variant="ghost"
                                   size="icon-sm"
                                   className="h-6 w-6 shrink-0 text-destructive"
-                                  disabled={isSys && Boolean(sysHeaderFieldMap.get(item.field.code.toLowerCase())?.required)}
-                                  title={isSys && sysHeaderFieldMap.get(item.field.code.toLowerCase())?.required ? '系统必填字段不可删除' : undefined}
+                                  disabled={isSys}
+                                  title={isSys ? '系统内置字段已锁定，不可删除' : undefined}
                                   aria-label={`删除单头字段 ${item.field.label}`}
                                   onClick={() => handleRemoveHeaderField(idx)}
                                 >
@@ -1793,7 +1812,14 @@ export default function LowCodeConfigPage() {
                                                 variant={isSys ? 'info' : 'purple'}
                                                 className="px-1 py-0 text-[10px]"
                                               >
-                                                {isSys ? '系统字段' : '扩展列 (ext_)'}
+                                                {isSys ? (
+                                                  <>
+                                                    <Lock className="mr-0.5 inline h-2.5 w-2.5" />
+                                                    系统字段
+                                                  </>
+                                                ) : (
+                                                  '扩展列 (ext_)'
+                                                )}
                                               </Badge>
                                             ) : null}
                                           </div>
@@ -1809,8 +1835,8 @@ export default function LowCodeConfigPage() {
                                           variant="ghost"
                                           size="icon-sm"
                                           className="h-6 w-6 shrink-0 text-destructive"
-                                          disabled={isSys && Boolean(sysDetailMap?.get(item.field.code.toLowerCase())?.required)}
-                                          title={isSys && sysDetailMap?.get(item.field.code.toLowerCase())?.required ? '系统必填字段不可删除' : undefined}
+                                          disabled={isSys}
+                                          title={isSys ? '系统内置字段已锁定，不可删除' : undefined}
                                           aria-label={`删除明细字段 ${item.field.label}`}
                                           onClick={() => {
                                             const nextFields =

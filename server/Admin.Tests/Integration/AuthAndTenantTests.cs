@@ -674,4 +674,75 @@ public sealed class AuthAndTenantTests
         (await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/menus/tree", staffToken)))
             .StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
+
+    [Fact]
+    public async Task NewlyCreatedTenant_ShouldImmediatelyAccessLowCodePagesDictsSerialRulesAndMesWithoutRestart()
+    {
+        using var app = new SeededTestAppFactory();
+        var client = app.CreateClient();
+
+        var (superToken, _) = await LoginAsync(client, "default", "superadmin", "Admin@123");
+
+        // 1. 创建纯 WMS 新租户（enableMes: false），不重启宿主
+        var createWmsRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/tenants", superToken, new
+        {
+            name = "QA WMS租户",
+            code = "qa_wms",
+            status = 1,
+            enableMes = false,
+            adminAccount = "wms_admin",
+            adminPassword = "Wms@123",
+            adminName = "WMS管理员"
+        }));
+        createWmsRes.StatusCode.Should().Be(HttpStatusCode.OK, await createWmsRes.Content.ReadAsStringAsync());
+
+        var (wmsToken, _) = await LoginAsync(client, "qa_wms", "wms_admin", "Wms@123");
+
+        // 立即访问低代码页面（md_material / oth_in）、字典与编号规则均可用
+        var wmsMaterialRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_material/page", wmsToken, new { page = 1, pageSize = 10 }));
+        wmsMaterialRes.StatusCode.Should().Be(HttpStatusCode.OK, await wmsMaterialRes.Content.ReadAsStringAsync());
+
+        var wmsOthInRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/oth_in/page", wmsToken, new { page = 1, pageSize = 10 }));
+        wmsOthInRes.StatusCode.Should().Be(HttpStatusCode.OK, await wmsOthInRes.Content.ReadAsStringAsync());
+
+        var wmsSerialRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/serial-rules?page=1&pageSize=20", wmsToken));
+        wmsSerialRes.StatusCode.Should().Be(HttpStatusCode.OK, await wmsSerialRes.Content.ReadAsStringAsync());
+        (await wmsSerialRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("total").GetInt32().Should().BeGreaterThan(0);
+
+        var wmsDictRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/dicts/types?page=1&pageSize=20", wmsToken));
+        wmsDictRes.StatusCode.Should().Be(HttpStatusCode.OK, await wmsDictRes.Content.ReadAsStringAsync());
+        (await wmsDictRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("total").GetInt32().Should().BeGreaterThan(0);
+
+        // 未启用 MES 的租户访问 MES 页面/接口仍返回 403
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_bom/page", wmsToken, new { page = 1, pageSize = 10 })))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/mes/work-orders?page=1&pageSize=10", wmsToken)))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        // 2. 创建启用 MES 的新租户（enableMes: true），不重启宿主
+        var createMesRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/tenants", superToken, new
+        {
+            name = "QA MES租户",
+            code = "qa_mes",
+            status = 1,
+            enableMes = true,
+            adminAccount = "mes_admin",
+            adminPassword = "Mes@123",
+            adminName = "MES管理员"
+        }));
+        createMesRes.StatusCode.Should().Be(HttpStatusCode.OK, await createMesRes.Content.ReadAsStringAsync());
+
+        var (mesToken, _) = await LoginAsync(client, "qa_mes", "mes_admin", "Mes@123");
+
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_material/page", mesToken, new { page = 1, pageSize = 10 })))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/oth_in/page", mesToken, new { page = 1, pageSize = 10 })))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.SendAsync(Authorized(HttpMethod.Post, "/api/v1/lc/md_bom/page", mesToken, new { page = 1, pageSize = 10 })))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/mes/work-orders?page=1&pageSize=10", mesToken)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+    }
 }

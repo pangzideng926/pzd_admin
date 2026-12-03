@@ -13,12 +13,27 @@ public sealed class PublishPageRequest
 }
 
 /// <summary>
+/// 配置级/字段级变更明细项（补充物理 DDL 变更之外的页面配置差异预览）。
+/// </summary>
+public sealed record ConfigChangeItem(
+    string Scope,
+    string TargetCode,
+    string TargetLabel,
+    string ChangeType,
+    string FieldLabel,
+    string? Before,
+    string? After,
+    string Description);
+
+/// <summary>
 /// 发布预览返回 DTO。
 /// </summary>
 public sealed class PublishPreviewDto
 {
     public bool HasDestructiveChanges { get; init; }
     public IReadOnlyList<DdlChangeItem> Changes { get; init; } = [];
+    public bool HasConfigChanges { get; init; }
+    public IReadOnlyList<ConfigChangeItem> ConfigChanges { get; init; } = [];
 }
 
 /// <summary>

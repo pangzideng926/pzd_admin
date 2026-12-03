@@ -394,6 +394,65 @@ public sealed class PageConfigService(
                 throw new BizException($"系统内置页面不允许删除系统明细表 '{prevDetail.Title}' ({prevDetail.Code})");
             }
         }
+
+        if (systemSource is not null)
+        {
+            var sysHeaderCodes = systemSource.HeaderFields
+                .Select(f => f.Code)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var nextHeaderCodes = (newConfig.Header?.Fields ?? [])
+                .Select(f => f.Code?.Trim() ?? string.Empty)
+                .Where(c => !string.IsNullOrEmpty(c))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var prevField in prevConfig.Header?.Fields ?? [])
+            {
+                if (!string.IsNullOrWhiteSpace(prevField.Code)
+                    && sysHeaderCodes.Contains(prevField.Code)
+                    && !nextHeaderCodes.Contains(prevField.Code))
+                {
+                    throw new BizException($"系统内置页面不允许删除系统字段 '{prevField.Label}' ({prevField.Code})");
+                }
+            }
+
+            var nextDetailsByCode = (newConfig.Details ?? [])
+                .Where(d => !string.IsNullOrWhiteSpace(d.Code))
+                .GroupBy(d => d.Code.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var prevDetail in prevConfig.Details ?? [])
+            {
+                if (string.IsNullOrWhiteSpace(prevDetail.Code))
+                    continue;
+
+                var sysDetailEntry = systemSource.DetailFieldsByTable
+                    .FirstOrDefault(kv => string.Equals(kv.Key, prevDetail.Code, StringComparison.OrdinalIgnoreCase));
+                if (sysDetailEntry.Value is null)
+                    continue;
+
+                var sysDetailCodes = sysDetailEntry.Value
+                    .Select(f => f.Code)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                var nextDetailFieldCodes = nextDetailsByCode.TryGetValue(prevDetail.Code.Trim(), out var nextDetail)
+                    ? (nextDetail.Fields ?? [])
+                        .Select(f => f.Code?.Trim() ?? string.Empty)
+                        .Where(c => !string.IsNullOrEmpty(c))
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase)
+                    : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var prevField in prevDetail.Fields ?? [])
+                {
+                    if (!string.IsNullOrWhiteSpace(prevField.Code)
+                        && sysDetailCodes.Contains(prevField.Code)
+                        && !nextDetailFieldCodes.Contains(prevField.Code))
+                    {
+                        throw new BizException($"系统内置页面不允许删除系统字段 '{prevField.Label}' ({prevField.Code})");
+                    }
+                }
+            }
+        }
     }
 
     private static PageConfig? TryDeserializeConfig(string? json)

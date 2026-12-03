@@ -59,13 +59,47 @@ public sealed class PagePublishService(
     public async Task<PublishPreviewDto> PreviewAsync(long pageId, CancellationToken ct = default)
     {
         var page = await LoadPageAsync(pageId, ct);
-        var (_, diff) = await PreparePublishPlanAsync(page, ct);
+        var (draftConfig, diff) = await PreparePublishPlanAsync(page, ct);
+        var publishedConfig = await LoadPublishedConfigAsync(page, ct);
+        var configChanges = PageConfigDiffCalculator.Calculate(publishedConfig, draftConfig);
 
         return new PublishPreviewDto
         {
             HasDestructiveChanges = diff.HasDestructiveChanges,
-            Changes = diff.Changes
+            Changes = diff.Changes,
+            HasConfigChanges = configChanges.Count > 0,
+            ConfigChanges = configChanges
         };
+    }
+
+    private async Task<PageConfig?> LoadPublishedConfigAsync(LcPage page, CancellationToken ct)
+    {
+        if (page.PublishedVersion <= 0)
+        {
+            return null;
+        }
+
+        var publishedVersion = await db.Queryable<LcPageVersion>()
+            .Where(v => v.PageId == page.Id && v.Version == page.PublishedVersion && !v.IsDeleted)
+            .FirstAsync(ct)
+            ?? await db.Queryable<LcPageVersion>()
+                .Where(v => v.PageId == page.Id && !v.IsDeleted)
+                .OrderByDescending(v => v.Version)
+                .FirstAsync(ct);
+
+        if (publishedVersion is null || string.IsNullOrWhiteSpace(publishedVersion.ConfigJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<PageConfig>(publishedVersion.ConfigJson, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     public async Task<PublishOutcome> PublishAsync(

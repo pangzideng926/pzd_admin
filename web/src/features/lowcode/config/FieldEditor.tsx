@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Lock, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -783,9 +783,12 @@ export function FieldEditor({
           <div className="flex items-center gap-2">
             {isSystemField ? (
               <>
-                <Badge variant="info">系统字段</Badge>
+                <Badge variant="info">
+                  <Lock className="mr-1 inline h-3 w-3" />
+                  系统字段
+                </Badge>
                 <span className="text-muted-foreground">
-                  类型、长度、精度与系统必填约束已锁定
+                  系统内置字段已锁定，不可删除（编码、类型、长度、精度与系统必填约束受保护）
                 </span>
               </>
             ) : (

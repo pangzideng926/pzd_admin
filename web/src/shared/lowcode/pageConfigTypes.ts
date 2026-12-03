@@ -751,10 +751,24 @@ export interface DdlChangeItem {
   newValue?: string | null;
 }
 
+/** 配置级/字段级变更明细项 */
+export interface ConfigChangeItem {
+  scope: 'basic' | 'header' | 'detail' | 'action' | 'rule' | (string & {});
+  targetCode: string;
+  targetLabel: string;
+  changeType: 'Add' | 'Remove' | 'Modify' | (string & {});
+  fieldLabel: string;
+  before?: string | null;
+  after?: string | null;
+  description: string;
+}
+
 /** 发布预览 DTO */
 export interface PublishPreviewDto {
   hasDestructiveChanges: boolean;
   changes: DdlChangeItem[];
+  hasConfigChanges?: boolean;
+  configChanges?: ConfigChangeItem[];
 }
 
 /** 系统表绑定字段元数据描述 */

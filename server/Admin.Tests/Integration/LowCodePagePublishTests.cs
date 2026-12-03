@@ -696,4 +696,115 @@ public sealed class LowCodePagePublishTests
         var changeStorageRes = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/lc/pages/{pageId}", adminToken, new { config = changeStorageCfg }));
         changeStorageRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
+
+    [Fact]
+    public async Task SystemPage_Update_ShouldRejectDeletingAnySystemField_IncludingOptional()
+    {
+        using var app = new SeededLowCodeAppFactory();
+        var client = app.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, "default", "admin", "Admin@123");
+
+        // 获取种子内置的 oth_in 系统页面
+        var listRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/lc/pages?page=1&pageSize=20&keyword=oth_in", adminToken));
+        listRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var listData = (await listRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data").GetProperty("items");
+        var othInItem = listData.EnumerateArray().First(x => x.GetProperty("code").GetString() == "oth_in");
+        var pageId = othInItem.GetProperty("id").GetString()!;
+        var config = JsonSerializer.Deserialize<PageConfig>(othInItem.GetProperty("draftJson").GetString()!, JsonOptions)!;
+
+        // 1. 删除非必填单头系统字段 warehouse_id -> 应返回 400 并附明确锁定提示
+        var headerRemovedConfig = JsonSerializer.Deserialize<PageConfig>(othInItem.GetProperty("draftJson").GetString()!, JsonOptions)!;
+        headerRemovedConfig.Header.Fields.RemoveAll(f => string.Equals(f.Code, "warehouse_id", StringComparison.OrdinalIgnoreCase));
+
+        var removeHeaderRes = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/lc/pages/{pageId}", adminToken, new { config = headerRemovedConfig }));
+        removeHeaderRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var removeHeaderMsg = (await removeHeaderRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString();
+        removeHeaderMsg.Should().Contain("系统内置页面不允许删除系统字段");
+        removeHeaderMsg.Should().Contain("warehouse_id");
+
+        // 2. 删除非必填明细系统字段 lot_no -> 应返回 400 并附明确锁定提示
+        var detailRemovedConfig = JsonSerializer.Deserialize<PageConfig>(othInItem.GetProperty("draftJson").GetString()!, JsonOptions)!;
+        detailRemovedConfig.Details[0].Fields.RemoveAll(f => string.Equals(f.Code, "lot_no", StringComparison.OrdinalIgnoreCase));
+
+        var removeDetailRes = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/lc/pages/{pageId}", adminToken, new { config = detailRemovedConfig }));
+        removeDetailRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var removeDetailMsg = (await removeDetailRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString();
+        removeDetailMsg.Should().Contain("系统内置页面不允许删除系统字段");
+        removeDetailMsg.Should().Contain("lot_no");
+
+        // 3. 保留全部系统字段仅修改 remark 标签 -> 应保存成功
+        var validEditConfig = config;
+        validEditConfig.Header.Fields.First(f => f.Code == "remark").Label = "单据备注";
+        var validRes = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/lc/pages/{pageId}", adminToken, new { config = validEditConfig }));
+        validRes.StatusCode.Should().Be(HttpStatusCode.OK, await validRes.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task PublishPreview_ShouldReturnConfigChanges_WhenConfigOrLabelsChangeWithoutDdlChange()
+    {
+        using var app = new SeededLowCodeAppFactory();
+        var client = app.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, "default", "admin", "Admin@123");
+
+        // 获取已发布的系统内置页面 oth_in（PublishedVersion == 1）
+        var listRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/lc/pages?page=1&pageSize=20&keyword=oth_in", adminToken));
+        listRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var othInItem = (await listRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("data").GetProperty("items")
+            .EnumerateArray().First(x => x.GetProperty("code").GetString() == "oth_in");
+        var pageId = othInItem.GetProperty("id").GetString()!;
+        var config = JsonSerializer.Deserialize<PageConfig>(othInItem.GetProperty("draftJson").GetString()!, JsonOptions)!;
+
+        // 修改页面名称、单头 remark 标签、单头字段列表展示、明细字段标签以及操作/规则配置（物理表结构不变）
+        config.Basic.Name = "其他入库单(已调整)";
+        var remarkField = config.Header.Fields.First(f => f.Code == "remark");
+        remarkField.Label = "单据备注";
+        remarkField.List = new FieldListConfig { Show = true, Width = 240 };
+
+        var detailLineRemark = config.Details[0].Fields.First(f => f.Code == "remark");
+        detailLineRemark.Label = "明细备注";
+
+        config.Rules ??= [];
+        config.Rules.Add(new PageRuleConfig
+        {
+            Id = "rule_check_remark",
+            Type = "validate",
+            Scope = RuleScope.ForHeader(),
+            Level = "warn",
+            Message = "建议填写备注"
+        });
+
+        var updateRes = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/v1/lc/pages/{pageId}", adminToken, new { config }));
+        updateRes.StatusCode.Should().Be(HttpStatusCode.OK, await updateRes.Content.ReadAsStringAsync());
+
+        var previewRes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/lc/pages/{pageId}/publish-preview", adminToken));
+        previewRes.StatusCode.Should().Be(HttpStatusCode.OK, await previewRes.Content.ReadAsStringAsync());
+
+        var previewData = (await previewRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        previewData.GetProperty("hasDestructiveChanges").GetBoolean().Should().BeFalse();
+        previewData.GetProperty("changes").GetArrayLength().Should().Be(0);
+        previewData.GetProperty("hasConfigChanges").GetBoolean().Should().BeTrue();
+
+        var configChanges = previewData.GetProperty("configChanges").EnumerateArray().ToList();
+        configChanges.Should().Contain(c =>
+            c.GetProperty("scope").GetString() == "basic"
+            && c.GetProperty("changeType").GetString() == "Modify"
+            && c.GetProperty("before").GetString() == "其他入库单"
+            && c.GetProperty("after").GetString() == "其他入库单(已调整)");
+        configChanges.Should().Contain(c =>
+            c.GetProperty("scope").GetString() == "header"
+            && c.GetProperty("targetCode").GetString() == "remark"
+            && c.GetProperty("changeType").GetString() == "Modify"
+            && c.GetProperty("before").GetString() == "备注"
+            && c.GetProperty("after").GetString() == "单据备注");
+        configChanges.Should().Contain(c =>
+            c.GetProperty("scope").GetString() == "detail"
+            && c.GetProperty("changeType").GetString() == "Modify"
+            && c.GetProperty("before").GetString() == "备注"
+            && c.GetProperty("after").GetString() == "明细备注");
+        configChanges.Should().Contain(c =>
+            c.GetProperty("scope").GetString() == "rule"
+            && c.GetProperty("targetCode").GetString() == "rule_check_remark"
+            && c.GetProperty("changeType").GetString() == "Add");
+    }
 }

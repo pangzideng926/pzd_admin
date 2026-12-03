@@ -15,8 +15,30 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import type { DdlChangeItem, PageDto } from '@/shared/lowcode';
+import type { ConfigChangeItem, DdlChangeItem, PageDto } from '@/shared/lowcode';
 import { lowcodePagesApi } from '../api';
+
+const CONFIG_SCOPE_LABEL: Record<string, string> = {
+  basic: '基础配置',
+  header: '单头字段',
+  detail: '明细表',
+  action: '操作动作',
+  rule: '校验规则',
+};
+
+function getChangeTypeMeta(changeType: string): {
+  label: string;
+  variant: 'success' | 'destructive' | 'info';
+} {
+  switch (changeType) {
+    case 'Add':
+      return { label: '新增', variant: 'success' };
+    case 'Remove':
+      return { label: '移除', variant: 'destructive' };
+    default:
+      return { label: '修改', variant: 'info' };
+  }
+}
 
 export interface PublishDialogProps {
   open: boolean;
@@ -52,6 +74,7 @@ export function PublishDialog({
     queryKey: ['lowcode-pages', 'publish-preview', pageId],
     queryFn: () => lowcodePagesApi.publishPreview(pageId!),
     enabled: open && Boolean(pageId),
+    gcTime: 0,
     retry: false,
   });
 
@@ -77,6 +100,7 @@ export function PublishDialog({
   const preview = previewQuery.data;
   const hasDestructive = Boolean(preview?.hasDestructiveChanges);
   const changes: DdlChangeItem[] = preview?.changes ?? [];
+  const configChanges: ConfigChangeItem[] = preview?.configChanges ?? [];
 
   const handlePrimaryPublish = async () => {
     if (!pageId || !preview || previewBlocked) {
@@ -148,11 +172,18 @@ export function PublishDialog({
                 </Alert>
               ) : null}
 
-              {changes.length === 0 ? (
+              {changes.length === 0 && configChanges.length === 0 ? (
                 <Alert variant="info">
                   <Info className="h-4 w-4" />
                   <AlertDescription>
-                    物理表结构无变更，本次发布仅生成新版本快照并同步菜单与按钮权限。
+                    物理表结构及页面配置均无变更，本次发布将生成新版本快照并同步菜单与按钮权限。
+                  </AlertDescription>
+                </Alert>
+              ) : changes.length === 0 ? (
+                <Alert variant="info">
+                  <Info className="h-4 w-4" />
+                  <AlertDescription>
+                    物理表结构无 DDL 变更，检测到 {configChanges.length} 项配置/字段级变更，本次发布将生成新版本快照并同步配置。
                   </AlertDescription>
                 </Alert>
               ) : (
@@ -181,6 +212,52 @@ export function PublishDialog({
                   ))}
                 </ul>
               )}
+
+              {configChanges.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-foreground">
+                    配置/字段级变更（{configChanges.length} 项）
+                  </div>
+                  <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+                    {configChanges.map((item, idx) => {
+                      const typeMeta = getChangeTypeMeta(item.changeType);
+                      const scopeLabel = CONFIG_SCOPE_LABEL[item.scope] ?? item.scope;
+                      return (
+                        <li
+                          key={`${item.scope}-${item.targetCode}-${item.fieldLabel}-${idx}`}
+                          className="flex items-start gap-2.5 px-3.5 py-2.5 text-sm"
+                        >
+                          <Badge variant={typeMeta.variant} className="mt-0.5 shrink-0">
+                            {typeMeta.label}
+                          </Badge>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                                {scopeLabel}
+                              </Badge>
+                              <span className="font-medium text-foreground">
+                                {item.description}
+                              </span>
+                            </div>
+                            {item.before != null || item.after != null ? (
+                              <div className="text-xs text-muted-foreground">
+                                {item.fieldLabel}：
+                                <span className="line-through opacity-75">
+                                  {item.before ?? '（空）'}
+                                </span>{' '}
+                                →{' '}
+                                <span className="font-medium text-foreground">
+                                  {item.after ?? '（空）'}
+                                </span>
+                              </div>
+                            ) : null}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : null}
 
               {confirmStep && hasDestructive ? (
                 <Alert variant="destructive" className="space-y-2">
