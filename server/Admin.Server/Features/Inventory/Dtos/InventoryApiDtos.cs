@@ -41,6 +41,7 @@ public sealed class InvBalanceDto
     public string LotNo { get; init; } = string.Empty;
     public decimal OnHand { get; init; }
     public decimal Locked { get; init; }
+    public decimal Reserved { get; init; }
     public decimal Available { get; init; }
     public decimal InTransitQty { get; init; }
     public bool NeedsCheck { get; init; }
@@ -49,12 +50,13 @@ public sealed class InvBalanceDto
     public DateTime UpdatedAt { get; init; }
 }
 
-/// <summary>现存量下钻明细 DTO（关联条码与有效锁定）。</summary>
+/// <summary>现存量下钻明细 DTO（关联条码、有效锁定与有效预留）。</summary>
 public sealed class InvBalanceDrilldownDto
 {
     public InvBalanceDto Balance { get; init; } = new();
     public IReadOnlyList<BcBarcodeDto> Barcodes { get; init; } = [];
     public IReadOnlyList<InvLockDto> Locks { get; init; } = [];
+    public IReadOnlyList<InvReservationDto> Reservations { get; init; } = [];
 }
 
 // ==================== 库存流水 ====================
@@ -194,6 +196,10 @@ public sealed class FifoRecommendQuery
     public string? LotNo { get; set; }
     public decimal? RequiredQty { get; set; }
     public bool IncludeBarcodes { get; set; } = true;
+    public long? IncludeReservationId { get; set; }
+    public string? IncludeReservationSourcePage { get; set; }
+    public long? IncludeReservationSourceId { get; set; }
+    public long? IncludeReservationSourceLineId { get; set; }
 }
 
 /// <summary>FIFO 推荐条码候选项。</summary>
@@ -227,6 +233,7 @@ public sealed class FifoCandidateDto
     public string LotNo { get; init; } = string.Empty;
     public decimal OnHand { get; init; }
     public decimal Locked { get; init; }
+    public decimal Reserved { get; init; }
     public decimal Available { get; init; }
     public DateTime? FirstInDate { get; init; }
     public DateTime? ProduceDate { get; init; }
@@ -274,6 +281,10 @@ public sealed class FifoValidationRequest
     public bool AllowFifoOverride { get; set; }
     public string? OverrideReason { get; set; }
     public long? AuthorizedByUserId { get; set; }
+    public long? IncludeReservationId { get; set; }
+    public string? IncludeReservationSourcePage { get; set; }
+    public long? IncludeReservationSourceId { get; set; }
+    public long? IncludeReservationSourceLineId { get; set; }
 }
 
 /// <summary>FIFO 越序校验结果。</summary>
@@ -494,6 +505,10 @@ public sealed class StockOutboundLine
     public bool AllowFifoOverride { get; set; }
     public string? OverrideReason { get; set; }
     public long? AuthorizedByUserId { get; set; }
+    public long? ConsumeReservationId { get; set; }
+    public string? ConsumeReservationSourcePage { get; set; }
+    public long? ConsumeReservationSourceId { get; set; }
+    public long? ConsumeReservationSourceLineId { get; set; }
     public string? Remark { get; set; }
 }
 
@@ -579,4 +594,91 @@ public sealed class StockExecutionResult
     public DateTime PostedAt { get; init; }
     public string? TraceId { get; init; }
     public IReadOnlyList<StockExecutionLineResult> Lines { get; init; } = [];
+}
+
+// ==================== 库存预留（S1 B1-01） ====================
+
+/// <summary>建立库存预留请求。</summary>
+public sealed class ReserveStockRequest
+{
+    public long MaterialId { get; set; }
+    public long WarehouseId { get; set; }
+    public long LocationId { get; set; }
+    public string? LotNo { get; set; }
+    public decimal Qty { get; set; }
+    public string SourcePage { get; set; } = string.Empty;
+    public long SourceId { get; set; }
+    public long? SourceLineId { get; set; }
+    public string? SourceNo { get; set; }
+    public DateTime? ExpiresAt { get; set; }
+    public string? Remark { get; set; }
+}
+
+/// <summary>消耗库存预留请求。</summary>
+public sealed class ConsumeReservationRequest
+{
+    public long? ReservationId { get; set; }
+    public string? SourcePage { get; set; }
+    public long? SourceId { get; set; }
+    public long? SourceLineId { get; set; }
+    public long MaterialId { get; set; }
+    public long WarehouseId { get; set; }
+    public long LocationId { get; set; }
+    public string? LotNo { get; set; }
+    public decimal Qty { get; set; }
+}
+
+/// <summary>库存预留分页查询参数。</summary>
+public sealed class InventoryReservationPageQuery : PageQuery
+{
+    public long? MaterialId { get; set; }
+    public long? WarehouseId { get; set; }
+    public long? LocationId { get; set; }
+    public string? LotNo { get; set; }
+    public string? Status { get; set; }
+    public string? SourcePage { get; set; }
+    public string? SourceNo { get; set; }
+    public string? Keyword { get; set; }
+}
+
+/// <summary>库存预留 DTO。</summary>
+public sealed class InvReservationDto
+{
+    public long Id { get; init; }
+    public long MaterialId { get; init; }
+    public string MaterialCode { get; init; } = string.Empty;
+    public string MaterialName { get; init; } = string.Empty;
+    public long WarehouseId { get; init; }
+    public string WarehouseName { get; init; } = string.Empty;
+    public long LocationId { get; init; }
+    public string LocationCode { get; init; } = string.Empty;
+    public string LotNo { get; init; } = string.Empty;
+    public decimal ReservedQty { get; init; }
+    public decimal ConsumedQty { get; init; }
+    public decimal ReleasedQty { get; init; }
+    public decimal RemainingQty { get; init; }
+    public string Status { get; init; } = string.Empty;
+    public string SourcePage { get; init; } = string.Empty;
+    public long SourceId { get; init; }
+    public long? SourceLineId { get; init; }
+    public string? SourceNo { get; init; }
+    public DateTime? ExpiresAt { get; init; }
+    public string? ReservedByName { get; init; }
+    public DateTime ReservedAt { get; init; }
+    public string? ReleasedByName { get; init; }
+    public DateTime? ReleasedAt { get; init; }
+    public string? Remark { get; init; }
+}
+
+/// <summary>手动释放库存预留请求。</summary>
+public sealed class ReleaseInventoryReservationRequest
+{
+    public decimal? Qty { get; set; }
+    public string? Remark { get; set; }
+}
+
+/// <summary>清理过期预留响应。</summary>
+public sealed class ExpireInventoryReservationsResultDto
+{
+    public int ExpiredCount { get; init; }
 }

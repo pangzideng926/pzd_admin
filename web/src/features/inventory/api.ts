@@ -16,6 +16,10 @@ import type {
   InvLockDto,
   InvLockQuery,
   InvLockUnlockRequest,
+  InvReservationDto,
+  InvReservationExpireResultDto,
+  InvReservationQuery,
+  InvReservationReleaseRequest,
   InvTraceQuery,
   InvTraceResultDto,
 } from './types';
@@ -95,6 +99,31 @@ export const inventoryApi = {
     return http.get<InvTraceResultDto>('/inventory/trace', {
       params: query,
     });
+  },
+
+  listReservations(
+    query?: InvReservationQuery,
+  ): Promise<PagedResult<InvReservationDto>> {
+    return http.get<PagedResult<InvReservationDto>>('/inventory/reservations', {
+      params: query,
+    });
+  },
+
+  releaseReservation(
+    id: string,
+    payload?: InvReservationReleaseRequest,
+  ): Promise<InvReservationDto> {
+    return http.post<InvReservationDto>(
+      `/inventory/reservations/${encodeURIComponent(id)}/release`,
+      payload ?? {},
+    );
+  },
+
+  expireReservations(): Promise<InvReservationExpireResultDto> {
+    return http.post<InvReservationExpireResultDto>(
+      '/inventory/reservations/expire',
+      {},
+    );
   },
 };
 

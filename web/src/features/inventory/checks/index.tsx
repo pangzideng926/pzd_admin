@@ -278,7 +278,7 @@ export default function InventoryChecksPage() {
     <div className="space-y-4">
       <PageHeader
         title="库存一致性核对"
-        subtitle="每日自动及手动执行 C-01～C-04 分层与账实核对，异常维度自动标为“待核”且不静默修正。"
+        subtitle="每日自动及手动执行 C-01～C-05 分层与账实核对，异常维度自动标为“待核”且不静默修正。"
         actions={
           canRun ? (
             <Button
@@ -333,7 +333,7 @@ export default function InventoryChecksPage() {
                   {summaryDisplay.totalChecked}
                 </div>
                 <div className="mt-1 text-xs text-muted-foreground">
-                  覆盖 C-01 ～ C-04 规则
+                  覆盖 C-01 ～ C-05 规则
                 </div>
               </CardContent>
             </Card>

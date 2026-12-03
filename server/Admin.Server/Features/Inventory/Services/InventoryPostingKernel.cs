@@ -220,6 +220,7 @@ public sealed class InventoryPostingKernel(
         var rawDimensions = new HashSet<InventoryDimensionKey>();
         var touchedLocations = new SortedSet<(long WarehouseId, long LocationId)>();
         var lockIdsToLoad = new HashSet<long>();
+        var reservationIdsToLoad = new HashSet<long>();
         var transitIdsToLoad = new HashSet<long>();
         var barcodeIdsToLock = new HashSet<long>();
         var implicitTransitKeys = new List<(InventoryDimensionKey Key, long? SourceId, long? SourceLineId)>();
@@ -237,10 +238,17 @@ public sealed class InventoryPostingKernel(
             switch (type)
             {
                 case InventoryPostingCommandTypes.In:
-                case InventoryPostingCommandTypes.Out:
                 case InventoryPostingCommandTypes.TransitOut:
                 case InventoryPostingCommandTypes.Lock:
                     AddDimension(cmd.Key!);
+                    break;
+
+                case InventoryPostingCommandTypes.Out:
+                    AddDimension(cmd.Key!);
+                    if (cmd.ConsumeReservationId is > 0)
+                    {
+                        reservationIdsToLoad.Add(cmd.ConsumeReservationId.Value);
+                    }
                     break;
 
                 case InventoryPostingCommandTypes.Move:
@@ -291,6 +299,7 @@ public sealed class InventoryPostingKernel(
                         if (origCmdRes.LockId.HasValue) lockIdsToLoad.Add(origCmdRes.LockId.Value);
                         foreach (var lid in origCmdRes.AffectedLockIds) lockIdsToLoad.Add(lid);
                         foreach (var c in origCmdRes.ConsumedLocks) lockIdsToLoad.Add(c.LockId);
+                        foreach (var cr in origCmdRes.ConsumedReservations) reservationIdsToLoad.Add(cr.ReservationId);
                         if (origCmdRes.InTransitId.HasValue) transitIdsToLoad.Add(origCmdRes.InTransitId.Value);
                         foreach (var snap in origCmdRes.BarcodeSnapshots)
                         {
@@ -411,6 +420,41 @@ public sealed class InventoryPostingKernel(
                 }
             }
 
+            // 加载涉及维度的有效预留记录（以及被点名冲销/消耗的预留记录）并按 ID 升序加锁
+            var reservationsById = new Dictionary<long, InvReservation>();
+            if (db.DbMaintenance.IsAnyTable("inv_reservation", false))
+            {
+                var candidateReservations = await db.Queryable<InvReservation>()
+                    .Where(r => (materialIds.Contains(r.MaterialId)
+                                 && whIds.Contains(r.WarehouseId)
+                                 && r.Status == InventoryReservationStatuses.Active)
+                                || reservationIdsToLoad.Contains(r.Id))
+                    .ToListAsync(ct);
+
+                var matchedResIds = candidateReservations
+                    .Where(r => reservationIdsToLoad.Contains(r.Id)
+                                || dimSet.Contains(new InventoryDimensionKey(r.MaterialId, r.WarehouseId, r.LocationId, r.LotNo)))
+                    .Select(r => r.Id)
+                    .Distinct()
+                    .OrderBy(id => id)
+                    .ToList();
+
+                if (matchedResIds.Count > 0)
+                {
+                    await dbLockManager.LockRowsAsync(db, "inv_reservation", matchedResIds, ct);
+                    var reloadedRes = await db.Queryable<InvReservation>()
+                        .Where(r => matchedResIds.Contains(r.Id))
+                        .OrderBy(r => r.ReservedAt)
+                        .OrderBy(r => r.Id)
+                        .ToListAsync(ct);
+
+                    foreach (var res in reloadedRes)
+                    {
+                        reservationsById[res.Id] = res;
+                    }
+                }
+            }
+
             // 锁定涉及的在途记录
             var transitsById = new Dictionary<long, InvInTransit>();
             if (transitIdsToLoad.Count > 0)
@@ -441,10 +485,11 @@ public sealed class InventoryPostingKernel(
                 touchedLocations,
                 balances,
                 locksById,
+                reservationsById,
                 transitsById);
         }
 
-        return new KernelExecutionState(tenantId, sortedDimensions, touchedLocations, balances, [], []);
+        return new KernelExecutionState(tenantId, sortedDimensions, touchedLocations, balances, [], [], []);
     }
 
     private async Task<PostingCommandResult> ExecuteCommandAsync(
@@ -572,6 +617,7 @@ public sealed class InventoryPostingKernel(
         var balance = state.TryGetBalance(key);
 
         var consumedLocks = new List<PostingLockConsumption>();
+        var consumedReservations = new List<PostingReservationConsumption>();
 
         if (cmd.FromLockReasons is { Count: > 0 })
         {
@@ -587,8 +633,7 @@ public sealed class InventoryPostingKernel(
                 })
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            // Spec §11.6 混合消耗：先按既有顺序消耗允许动用的锁，不足部分改从可用库存出；
-            // 锁消耗使 OnHand 与 Locked 同步减少、可用量不变，故可用量校验按消耗前取值即可。
+            // Spec §11.6 混合消耗：先按既有顺序消耗允许动用的锁，不足部分改从自身预留/可用库存出；
             var availableLocks = state.GetActiveLocks(key, allowedReasons);
             var releasable = availableLocks.Sum(l => l.Qty - l.ReleasedQty);
             var currentLocked = balance?.Locked ?? 0m;
@@ -602,6 +647,7 @@ public sealed class InventoryPostingKernel(
                 throw new BizException($"库存不足：可动用锁定 {FormatQty(0m)}，可用 {FormatQty(0m)}", 422, 422);
             }
 
+            decimal reserveConsume = 0m;
             if (availableConsume > 0m)
             {
                 // 涉及可用库存消耗时与非锁出库一致：待核维度可用量按 0 拦截；纯锁消耗（R=0）保持不拦截
@@ -610,9 +656,13 @@ public sealed class InventoryPostingKernel(
                     throw new BizException("当前维度库存待核，可用量为 0，请等待一致性核对或盘点调整处理", 422, 422);
                 }
 
-                if (balance.Available < availableConsume)
+                reserveConsume = ConsumeMatchingReservations(
+                    cmd, key, balance, availableConsume, operatorId, now, state, consumedReservations);
+                var freeAvailableNeed = availableConsume - reserveConsume;
+
+                if (balance.Available < freeAvailableNeed)
                 {
-                    throw new BizException($"库存不足：可动用锁定 {FormatQty(lockConsume)}，可用 {FormatQty(balance.Available)}", 422, 422);
+                    throw new BizException($"库存不足：可动用锁定 {FormatQty(lockConsume)}，可用 {FormatQty(balance.Available + reserveConsume)}", 422, 422);
                 }
             }
 
@@ -635,6 +685,7 @@ public sealed class InventoryPostingKernel(
             }
 
             balance.Locked -= lockConsume;
+            balance.Reserved -= reserveConsume;
             balance.OnHand -= cmd.Qty;
         }
         else
@@ -644,10 +695,23 @@ public sealed class InventoryPostingKernel(
                 throw new BizException("当前维度库存待核，可用量为 0，请等待一致性核对或盘点调整处理", 422, 422);
             }
 
-            var available = balance?.Available ?? 0m;
-            if (balance is null || available < cmd.Qty)
+            var matchingRes = FindMatchingReservations(cmd, key, state);
+            var maxOwnReserved = balance is null
+                ? 0m
+                : Math.Min(matchingRes.Sum(r => r.RemainingQty), balance.Reserved);
+            var reserveConsume = Math.Min(cmd.Qty, maxOwnReserved);
+            var freeAvailableNeed = cmd.Qty - reserveConsume;
+            var freeAvailable = balance?.Available ?? 0m;
+
+            if (balance is null || freeAvailable < freeAvailableNeed)
             {
-                throw new BizException($"可用不足，当前可发 {FormatQty(available)}", 422, 422);
+                throw new BizException($"可用不足，当前可发 {FormatQty(freeAvailable + maxOwnReserved)}", 422, 422);
+            }
+
+            if (reserveConsume > 0m)
+            {
+                ConsumeReservationList(matchingRes, reserveConsume, operatorId, now, state, consumedReservations);
+                balance.Reserved -= reserveConsume;
             }
 
             balance.OnHand -= cmd.Qty;
@@ -685,8 +749,10 @@ public sealed class InventoryPostingKernel(
             AffectedLockIds = consumedLocks.Select(c => c.LockId).ToList(),
             BalanceAfter = balance.OnHand,
             LockedAfter = balance.Locked,
+            ReservedAfter = balance.Reserved,
             BarcodeResults = barcodeResults,
             ConsumedLocks = consumedLocks,
+            ConsumedReservations = consumedReservations,
             BarcodeSnapshots = barcodeSnapshots
         };
     }
@@ -1245,6 +1311,24 @@ public sealed class InventoryPostingKernel(
                         state.MarkLockModified(lk, operatorId, now);
                         affectedLockIds.Add(lk.Id);
                         balance.Locked += consumed.Qty;
+                    }
+
+                    foreach (var consumedRes in origRes.ConsumedReservations)
+                    {
+                        var res = state.TryGetReservation(consumedRes.ReservationId);
+                        if (res is not null
+                            && (string.Equals(res.Status, InventoryReservationStatuses.Active, StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(res.Status, InventoryReservationStatuses.Consumed, StringComparison.OrdinalIgnoreCase))
+                            && res.ConsumedQty >= consumedRes.Qty)
+                        {
+                            res.ConsumedQty -= consumedRes.Qty;
+                            if (res.RemainingQty > 0m)
+                            {
+                                res.Status = InventoryReservationStatuses.Active;
+                            }
+                            state.MarkReservationModified(res, operatorId, now);
+                            balance.Reserved += consumedRes.Qty;
+                        }
                     }
 
                     EnsureBalanceInvariants(balance);
@@ -2066,12 +2150,26 @@ public sealed class InventoryPostingKernel(
                 {
                     b.OnHand,
                     b.Locked,
+                    b.Reserved,
                     b.NeedsCheck,
                     b.FirstInDate,
                     b.ExpireDate,
                     b.Version,
                     b.UpdatedBy,
                     b.UpdatedAt
+                })
+                .ExecuteCommandAsync(ct);
+        }
+
+        foreach (var res in state.ModifiedReservations)
+        {
+            await db.Updateable(res)
+                .UpdateColumns(r => new
+                {
+                    r.ConsumedQty,
+                    r.Status,
+                    r.UpdatedBy,
+                    r.UpdatedAt
                 })
                 .ExecuteCommandAsync(ct);
         }
@@ -2340,9 +2438,98 @@ public sealed class InventoryPostingKernel(
             throw new BizException("任何情况下不允许产生负库存", 422, 422);
         }
 
-        if (balance.Locked < 0m || balance.Locked > balance.OnHand)
+        if (balance.Locked < 0m || balance.Reserved < 0m || (balance.Locked + balance.Reserved) > balance.OnHand)
         {
-            throw new BizException("锁定库存不能小于 0 或大于在库库存", 422, 422);
+            throw new BizException("锁定与预留库存不能小于 0 或合计大于在库库存", 422, 422);
+        }
+    }
+
+    private static List<InvReservation> FindMatchingReservations(
+        PostingCommand cmd,
+        InventoryDimensionKey key,
+        KernelExecutionState state)
+    {
+        if (cmd.ConsumeReservationId is > 0)
+        {
+            var r = state.TryGetReservation(cmd.ConsumeReservationId.Value);
+            if (r is null
+                || !string.Equals(r.Status, InventoryReservationStatuses.Active, StringComparison.OrdinalIgnoreCase)
+                || r.RemainingQty <= 0m)
+            {
+                return [];
+            }
+
+            var resKey = new InventoryDimensionKey(r.MaterialId, r.WarehouseId, r.LocationId, r.LotNo).Normalize();
+            if (resKey != key)
+            {
+                return [];
+            }
+
+            return [r];
+        }
+
+        if (!string.IsNullOrWhiteSpace(cmd.ConsumeReservationSourcePage) && cmd.ConsumeReservationSourceId is > 0)
+        {
+            return state.GetActiveReservations(
+                key,
+                cmd.ConsumeReservationSourcePage.Trim(),
+                cmd.ConsumeReservationSourceId.Value,
+                cmd.ConsumeReservationSourceLineId);
+        }
+
+        return [];
+    }
+
+    private static decimal ConsumeMatchingReservations(
+        PostingCommand cmd,
+        InventoryDimensionKey key,
+        InvBalance balance,
+        decimal maxNeed,
+        long operatorId,
+        DateTime now,
+        KernelExecutionState state,
+        List<PostingReservationConsumption> consumedReservations)
+    {
+        var matching = FindMatchingReservations(cmd, key, state);
+        if (matching.Count == 0 || balance.Reserved <= 0m || maxNeed <= 0m)
+        {
+            return 0m;
+        }
+
+        var maxOwnReserved = Math.Min(matching.Sum(r => r.RemainingQty), balance.Reserved);
+        var reserveConsume = Math.Min(maxNeed, maxOwnReserved);
+        if (reserveConsume > 0m)
+        {
+            ConsumeReservationList(matching, reserveConsume, operatorId, now, state, consumedReservations);
+        }
+
+        return reserveConsume;
+    }
+
+    private static void ConsumeReservationList(
+        IReadOnlyList<InvReservation> reservations,
+        decimal amount,
+        long operatorId,
+        DateTime now,
+        KernelExecutionState state,
+        List<PostingReservationConsumption> consumedReservations)
+    {
+        var remaining = amount;
+        foreach (var res in reservations)
+        {
+            if (remaining <= 0m) break;
+            var rem = res.RemainingQty;
+            if (rem <= 0m) continue;
+
+            var take = Math.Min(remaining, rem);
+            res.ConsumedQty += take;
+            if (res.RemainingQty <= 0m)
+            {
+                res.Status = InventoryReservationStatuses.Consumed;
+            }
+            state.MarkReservationModified(res, operatorId, now);
+            consumedReservations.Add(new PostingReservationConsumption(res.Id, take));
+            remaining -= take;
         }
     }
 
@@ -2364,6 +2551,7 @@ public sealed class InventoryPostingKernel(
         SortedSet<(long WarehouseId, long LocationId)> touchedLocations,
         Dictionary<InventoryDimensionKey, InvBalance> balances,
         Dictionary<long, InvLock> locksById,
+        Dictionary<long, InvReservation> reservationsById,
         Dictionary<long, InvInTransit> transitsById)
     {
         public IReadOnlyList<InventoryDimensionKey> SortedDimensions { get; } = sortedDimensions;
@@ -2373,6 +2561,7 @@ public sealed class InventoryPostingKernel(
         public HashSet<InvBalance> ModifiedBalances { get; } = [];
         public List<InvLock> NewLocks { get; } = [];
         public HashSet<InvLock> ModifiedLocks { get; } = [];
+        public HashSet<InvReservation> ModifiedReservations { get; } = [];
         public List<InvInTransit> NewTransits { get; } = [];
         public HashSet<InvInTransit> ModifiedTransits { get; } = [];
         public List<InvLedger> NewLedgers { get; } = [];
@@ -2460,6 +2649,35 @@ public sealed class InventoryPostingKernel(
             {
                 ModifiedLocks.Add(lk);
             }
+        }
+
+        public InvReservation? TryGetReservation(long reservationId)
+            => reservationsById.TryGetValue(reservationId, out var res) ? res : null;
+
+        public List<InvReservation> GetActiveReservations(
+            InventoryDimensionKey key,
+            string sourcePage,
+            long sourceId,
+            long? sourceLineId)
+            => reservationsById.Values
+                .Where(r => r.MaterialId == key.MaterialId
+                         && r.WarehouseId == key.WarehouseId
+                         && r.LocationId == key.LocationId
+                         && r.LotNo == key.LotNo
+                         && string.Equals(r.Status, InventoryReservationStatuses.Active, StringComparison.OrdinalIgnoreCase)
+                         && r.RemainingQty > 0m
+                         && string.Equals(r.SourcePage, sourcePage, StringComparison.OrdinalIgnoreCase)
+                         && r.SourceId == sourceId
+                         && (!sourceLineId.HasValue || sourceLineId.Value <= 0 || r.SourceLineId == sourceLineId.Value))
+                .OrderBy(r => r.ReservedAt)
+                .ThenBy(r => r.Id)
+                .ToList();
+
+        public void MarkReservationModified(InvReservation res, long operatorId, DateTime now)
+        {
+            res.UpdatedBy = operatorId;
+            res.UpdatedAt = now;
+            ModifiedReservations.Add(res);
         }
 
         public void AddNewTransit(InvInTransit transit)

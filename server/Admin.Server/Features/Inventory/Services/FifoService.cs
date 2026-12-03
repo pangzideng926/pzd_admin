@@ -141,10 +141,40 @@ public sealed class FifoService(
                 LotNo: InventoryLotHelper.NormalizeLotNo(b.LotNo)))
             .ToDictionary(g => g.Key, g => g.ToList());
 
+        var hasOwnReservationFilter = query.IncludeReservationId is > 0
+            || (!string.IsNullOrWhiteSpace(query.IncludeReservationSourcePage) && query.IncludeReservationSourceId is > 0);
+
+        Dictionary<(long WarehouseId, long LocationId, string LotNo), decimal> ownReservedByDim = [];
+        if (hasOwnReservationFilter && db.DbMaintenance.IsAnyTable("inv_reservation", false))
+        {
+            var srcPage = query.IncludeReservationSourcePage?.Trim();
+            var ownRows = await db.Queryable<InvReservation>()
+                .Where(r => r.MaterialId == query.MaterialId
+                         && r.Status == InventoryReservationStatuses.Active)
+                .WhereIF(query.IncludeReservationId is > 0, r => r.Id == query.IncludeReservationId!.Value)
+                .WhereIF(query.IncludeReservationId is not > 0 && srcPage != null && query.IncludeReservationSourceId is > 0,
+                    r => r.SourcePage == srcPage! && r.SourceId == query.IncludeReservationSourceId!.Value)
+                .WhereIF(query.IncludeReservationId is not > 0 && query.IncludeReservationSourceLineId is > 0,
+                    r => r.SourceLineId == query.IncludeReservationSourceLineId!.Value)
+                .ToListAsync(ct);
+
+            ownReservedByDim = ownRows
+                .Where(r => r.RemainingQty > 0m)
+                .GroupBy(r => (r.WarehouseId, r.LocationId, InventoryLotHelper.NormalizeLotNo(r.LotNo)))
+                .ToDictionary(g => g.Key, g => g.Sum(x => x.RemainingQty));
+        }
+
         var rawCandidates = new List<FifoCandidateDto>(usableBalances.Count);
         foreach (var bal in usableBalances)
         {
             var dimKey = (bal.WarehouseId, bal.LocationId, bal.LotNo);
+            var ownReserved = ownReservedByDim.GetValueOrDefault(dimKey, 0m);
+            var effectiveAvailable = Math.Max(0m, bal.Available + Math.Min(ownReserved, bal.Reserved));
+            if (effectiveAvailable <= 0m)
+            {
+                continue;
+            }
+
             var dimBarcodes = barcodesByDim.TryGetValue(dimKey, out var list) ? list : [];
 
             var produceDate = dimBarcodes
@@ -210,7 +240,8 @@ public sealed class FifoService(
                 LotNo = bal.LotNo,
                 OnHand = bal.OnHand,
                 Locked = bal.Locked,
-                Available = bal.Available,
+                Reserved = bal.Reserved,
+                Available = effectiveAvailable,
                 FirstInDate = firstInDate,
                 ProduceDate = effProduceDate,
                 ExpireDate = effExpireDate,
@@ -248,6 +279,7 @@ public sealed class FifoService(
                 LotNo = cand.LotNo,
                 OnHand = cand.OnHand,
                 Locked = cand.Locked,
+                Reserved = cand.Reserved,
                 Available = cand.Available,
                 FirstInDate = cand.FirstInDate,
                 ProduceDate = cand.ProduceDate,
@@ -295,7 +327,11 @@ public sealed class FifoService(
             {
                 MaterialId = request.MaterialId,
                 WarehouseId = request.WarehouseId > 0 ? request.WarehouseId : null,
-                IncludeBarcodes = false
+                IncludeBarcodes = false,
+                IncludeReservationId = request.IncludeReservationId,
+                IncludeReservationSourcePage = request.IncludeReservationSourcePage,
+                IncludeReservationSourceId = request.IncludeReservationSourceId,
+                IncludeReservationSourceLineId = request.IncludeReservationSourceLineId
             },
             ct);
 

@@ -193,11 +193,75 @@ public sealed partial class InventoryQueryService(
 
         var lockDtos = await MapLocksAsync(locks, ct);
 
+        IReadOnlyList<InvReservationDto> reservationDtos = [];
+        if (db.DbMaintenance.IsAnyTable("inv_reservation", false))
+        {
+            var resRows = await db.Queryable<InvReservation>()
+                .Where(r => r.MaterialId == balance.MaterialId
+                         && r.WarehouseId == balance.WarehouseId
+                         && r.LocationId == balance.LocationId
+                         && r.LotNo == balance.LotNo)
+                .OrderByDescending(r => r.ReservedAt)
+                .OrderByDescending(r => r.Id)
+                .ToListAsync(ct);
+
+            if (resRows.Count > 0)
+            {
+                var mat = await db.Queryable<MdMaterial>().Where(m => m.Id == balance.MaterialId).FirstAsync(ct);
+                var wh = await db.Queryable<MdWarehouse>().Where(w => w.Id == balance.WarehouseId).FirstAsync(ct);
+                var loc = await db.Queryable<MdLocation>().Where(l => l.Id == balance.LocationId).FirstAsync(ct);
+                var resUserIds = resRows.Select(r => r.ReservedBy)
+                    .Concat(resRows.Where(r => r.ReleasedBy.HasValue).Select(r => r.ReleasedBy!.Value))
+                    .Where(id => id > 0)
+                    .Distinct()
+                    .ToList();
+                var resUserNames = await LoadUserNamesAsync(resUserIds, ct);
+
+                reservationDtos = resRows.Select(r =>
+                {
+                    resUserNames.TryGetValue(r.ReservedBy, out var resBy);
+                    string? relBy = null;
+                    if (r.ReleasedBy.HasValue)
+                    {
+                        resUserNames.TryGetValue(r.ReleasedBy.Value, out relBy);
+                    }
+                    return new InvReservationDto
+                    {
+                        Id = r.Id,
+                        MaterialId = r.MaterialId,
+                        MaterialCode = mat?.Code ?? string.Empty,
+                        MaterialName = mat?.Name ?? string.Empty,
+                        WarehouseId = r.WarehouseId,
+                        WarehouseName = wh?.Name ?? string.Empty,
+                        LocationId = r.LocationId,
+                        LocationCode = loc?.Code ?? string.Empty,
+                        LotNo = r.LotNo,
+                        ReservedQty = r.ReservedQty,
+                        ConsumedQty = r.ConsumedQty,
+                        ReleasedQty = r.ReleasedQty,
+                        RemainingQty = r.RemainingQty,
+                        Status = r.Status,
+                        SourcePage = r.SourcePage,
+                        SourceId = r.SourceId,
+                        SourceLineId = r.SourceLineId,
+                        SourceNo = r.SourceNo,
+                        ExpiresAt = r.ExpiresAt,
+                        ReservedByName = resBy,
+                        ReservedAt = r.ReservedAt,
+                        ReleasedByName = relBy,
+                        ReleasedAt = r.ReleasedAt,
+                        Remark = r.Remark
+                    };
+                }).ToList();
+            }
+        }
+
         return new InvBalanceDrilldownDto
         {
             Balance = balanceDto,
             Barcodes = barcodeDtos,
-            Locks = lockDtos
+            Locks = lockDtos,
+            Reservations = reservationDtos
         };
     }
 
@@ -1116,6 +1180,7 @@ public sealed partial class InventoryQueryService(
                 LotNo = b.LotNo,
                 OnHand = b.OnHand,
                 Locked = b.Locked,
+                Reserved = b.Reserved,
                 Available = available,
                 InTransitQty = inTransit,
                 NeedsCheck = b.NeedsCheck,

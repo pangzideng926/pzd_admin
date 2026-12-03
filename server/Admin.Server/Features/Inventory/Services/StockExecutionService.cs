@@ -29,7 +29,8 @@ public sealed class StockExecutionService(
     IFifoService fifoService,
     IUomConversionService uomConversionService,
     ICurrentTenant currentTenant,
-    IContainerService? containerService = null) : IStockExecution
+    IContainerService? containerService = null,
+    IReservationExecutionHintAccessor? reservationHintAccessor = null) : IStockExecution
 {
     public async Task<StockExecutionResult> InboundAsync(StockInboundRequest request, CancellationToken ct = default)
     {
@@ -169,6 +170,19 @@ public sealed class StockExecutionService(
                                            && targetLocId is > 0
                                            && (material.ControlType != MaterialControlTypes.Lot || !string.IsNullOrEmpty(targetLotNo));
 
+            var consumeResId = line.ConsumeReservationId;
+            var consumeResSrcPage = line.ConsumeReservationSourcePage;
+            var consumeResSrcId = line.ConsumeReservationSourceId;
+            var consumeResSrcLineId = line.ConsumeReservationSourceLineId;
+            if (consumeResId is not > 0
+                && string.IsNullOrWhiteSpace(consumeResSrcPage)
+                && reservationHintAccessor?.TryGetHint(request.SourcePage, request.SourceId, line.SourceLineId, out var hint) == true)
+            {
+                consumeResSrcPage = hint.SourcePage;
+                consumeResSrcId = hint.SourceId;
+                consumeResSrcLineId = hint.SourceLineId;
+            }
+
             if (hasFullExplicitDimension)
             {
                 var effWhId = targetWhId!.Value;
@@ -195,7 +209,11 @@ public sealed class StockExecutionService(
                             ActualQty = stockQty,
                             AllowFifoOverride = line.AllowFifoOverride,
                             OverrideReason = line.OverrideReason,
-                            AuthorizedByUserId = line.AuthorizedByUserId
+                            AuthorizedByUserId = line.AuthorizedByUserId,
+                            IncludeReservationId = consumeResId,
+                            IncludeReservationSourcePage = consumeResSrcPage,
+                            IncludeReservationSourceId = consumeResSrcId,
+                            IncludeReservationSourceLineId = consumeResSrcLineId
                         },
                         ct);
                 }
@@ -213,7 +231,11 @@ public sealed class StockExecutionService(
                     line.FromLockReasons,
                     line.SourceLineId,
                     line.IsScrap,
-                    line.Remark ?? request.Remark));
+                    line.Remark ?? request.Remark,
+                    consumeReservationId: consumeResId,
+                    consumeReservationSourcePage: consumeResSrcPage,
+                    consumeReservationSourceId: consumeResSrcId,
+                    consumeReservationSourceLineId: consumeResSrcLineId));
 
                 lineMeta.Add(new ExecutionLineMeta(i, line.SourceLineId, material.Id, effWhId, effLocId, null, null, effLot, stockQty));
             }
@@ -229,53 +251,126 @@ public sealed class StockExecutionService(
                     throw new BizException("指定条码出库时条码必须具有有效的在库仓库与库位", 422, 422);
                 }
 
-                var recommend = await fifoService.RecommendAsync(
-                    new FifoRecommendQuery
-                    {
-                        MaterialId = material.Id,
-                        WarehouseId = targetWhId,
-                        LocationId = targetLocId,
-                        LotNo = targetLotNo,
-                        RequiredQty = stockQty,
-                        IncludeBarcodes = true
-                    },
-                    ct);
+                var remaining = stockQty;
+                var allocatedFromReservations = 0m;
+                var hasResTarget = consumeResId is > 0
+                    || (!string.IsNullOrWhiteSpace(consumeResSrcPage) && consumeResSrcId is > 0);
 
-                if (recommend.TotalAvailable < stockQty)
+                if (hasResTarget && db.DbMaintenance.IsAnyTable("inv_reservation", false))
                 {
-                    throw new BizException($"可用不足，当前可发 {FormatQty(recommend.TotalAvailable)}", 422, 422);
+                    var normPage = consumeResSrcPage?.Trim();
+                    var activeReservations = await db.Queryable<InvReservation>()
+                        .Where(r => r.MaterialId == material.Id && r.Status == InventoryReservationStatuses.Active)
+                        .WhereIF(consumeResId is > 0, r => r.Id == consumeResId!.Value)
+                        .WhereIF(consumeResId is not > 0 && normPage != null && consumeResSrcId is > 0,
+                            r => r.SourcePage == normPage! && r.SourceId == consumeResSrcId!.Value)
+                        .WhereIF(consumeResId is not > 0 && consumeResSrcLineId is > 0,
+                            r => r.SourceLineId == consumeResSrcLineId!.Value)
+                        .WhereIF(targetWhId is > 0, r => r.WarehouseId == targetWhId!.Value)
+                        .WhereIF(targetLocId is > 0, r => r.LocationId == targetLocId!.Value)
+                        .WhereIF(targetLotNo is not null, r => r.LotNo == targetLotNo!)
+                        .OrderBy(r => r.ReservedAt)
+                        .OrderBy(r => r.Id)
+                        .ToListAsync(ct);
+
+                    foreach (var res in activeReservations)
+                    {
+                        if (remaining <= 0m) break;
+                        var resRem = res.RemainingQty;
+                        if (resRem <= 0m) continue;
+
+                        var bal = await db.Queryable<InvBalance>()
+                            .Where(b => b.MaterialId == res.MaterialId
+                                     && b.WarehouseId == res.WarehouseId
+                                     && b.LocationId == res.LocationId
+                                     && b.LotNo == res.LotNo)
+                            .FirstAsync(ct);
+
+                        if (bal is null || bal.NeedsCheck || bal.Reserved <= 0m)
+                        {
+                            continue;
+                        }
+
+                        var take = Math.Min(remaining, Math.Min(resRem, bal.Reserved));
+                        if (take <= 0m) continue;
+
+                        await EnsureLocationUsableAsync(res.WarehouseId, res.LocationId, request.AllowedStocktakeId, ct);
+
+                        var specs = await TryAutoPickBarcodesAsync(
+                            material,
+                            res.WarehouseId,
+                            res.LocationId,
+                            res.LotNo,
+                            take,
+                            ct);
+
+                        var key = new InventoryDimensionKey(material.Id, res.WarehouseId, res.LocationId, res.LotNo);
+                        commands.Add(PostingCommand.Out(
+                            key,
+                            take,
+                            changeType,
+                            specs.Count > 0 ? specs : null,
+                            line.FromLockReasons,
+                            line.SourceLineId,
+                            line.IsScrap,
+                            line.Remark ?? request.Remark,
+                            consumeReservationId: res.Id));
+
+                        lineMeta.Add(new ExecutionLineMeta(i, line.SourceLineId, material.Id, res.WarehouseId, res.LocationId, null, null, res.LotNo, take));
+                        remaining -= take;
+                        allocatedFromReservations += take;
+                    }
                 }
 
-                var remaining = stockQty;
-                foreach (var cand in recommend.Candidates)
+                if (remaining > 0m)
                 {
-                    if (remaining <= 0m) break;
-                    var take = Math.Min(remaining, cand.Available);
-                    if (take <= 0m) continue;
-
-                    await EnsureLocationUsableAsync(cand.WarehouseId, cand.LocationId, request.AllowedStocktakeId, ct);
-
-                    var specs = await TryAutoPickBarcodesAsync(
-                        material,
-                        cand.WarehouseId,
-                        cand.LocationId,
-                        cand.LotNo,
-                        take,
+                    var recommend = await fifoService.RecommendAsync(
+                        new FifoRecommendQuery
+                        {
+                            MaterialId = material.Id,
+                            WarehouseId = targetWhId,
+                            LocationId = targetLocId,
+                            LotNo = targetLotNo,
+                            RequiredQty = remaining,
+                            IncludeBarcodes = true
+                        },
                         ct);
 
-                    var key = new InventoryDimensionKey(material.Id, cand.WarehouseId, cand.LocationId, cand.LotNo);
-                    commands.Add(PostingCommand.Out(
-                        key,
-                        take,
-                        changeType,
-                        specs.Count > 0 ? specs : null,
-                        line.FromLockReasons,
-                        line.SourceLineId,
-                        line.IsScrap,
-                        line.Remark ?? request.Remark));
+                    if (recommend.TotalAvailable < remaining)
+                    {
+                        throw new BizException($"可用不足，当前可发 {FormatQty(allocatedFromReservations + recommend.TotalAvailable)}", 422, 422);
+                    }
 
-                    lineMeta.Add(new ExecutionLineMeta(i, line.SourceLineId, material.Id, cand.WarehouseId, cand.LocationId, null, null, cand.LotNo, take));
-                    remaining -= take;
+                    foreach (var cand in recommend.Candidates)
+                    {
+                        if (remaining <= 0m) break;
+                        var take = Math.Min(remaining, cand.Available);
+                        if (take <= 0m) continue;
+
+                        await EnsureLocationUsableAsync(cand.WarehouseId, cand.LocationId, request.AllowedStocktakeId, ct);
+
+                        var specs = await TryAutoPickBarcodesAsync(
+                            material,
+                            cand.WarehouseId,
+                            cand.LocationId,
+                            cand.LotNo,
+                            take,
+                            ct);
+
+                        var key = new InventoryDimensionKey(material.Id, cand.WarehouseId, cand.LocationId, cand.LotNo);
+                        commands.Add(PostingCommand.Out(
+                            key,
+                            take,
+                            changeType,
+                            specs.Count > 0 ? specs : null,
+                            line.FromLockReasons,
+                            line.SourceLineId,
+                            line.IsScrap,
+                            line.Remark ?? request.Remark));
+
+                        lineMeta.Add(new ExecutionLineMeta(i, line.SourceLineId, material.Id, cand.WarehouseId, cand.LocationId, null, null, cand.LotNo, take));
+                        remaining -= take;
+                    }
                 }
             }
         }

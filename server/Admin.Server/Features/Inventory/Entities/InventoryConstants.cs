@@ -106,6 +106,31 @@ public static class InventoryLockStatuses
     public const string Released = "released";
 }
 
+/// <summary>库存预留状态（S1 B1-01）。</summary>
+public static class InventoryReservationStatuses
+{
+    public const string Active = "active";
+    public const string Consumed = "consumed";
+    public const string Released = "released";
+    public const string Expired = "expired";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        Active,
+        Consumed,
+        Released,
+        Expired
+    };
+
+    public static bool IsValid(string? value) => !string.IsNullOrWhiteSpace(value) && All.Contains(value.Trim());
+
+    public static string Normalize(string? value)
+        => string.IsNullOrWhiteSpace(value)
+            ? Active
+            : All.FirstOrDefault(x => string.Equals(x, value.Trim(), StringComparison.OrdinalIgnoreCase))
+              ?? value.Trim().ToLowerInvariant();
+}
+
 /// <summary>仓间调拨在途状态。</summary>
 public static class InventoryInTransitStatuses
 {
@@ -171,6 +196,7 @@ public static class InventoryCheckRules
     public const string C02 = "C-02";
     public const string C03 = "C-03";
     public const string C04 = "C-04";
+    public const string C05 = "C-05";
 }
 
 /// <summary>一致性核对状态。</summary>
@@ -186,6 +212,7 @@ public static class InventoryParamKeys
     public const string FifoLevel = "inv.fifo_level";
     public const string FifoOrder = "inv.fifo_order";
     public const string ExpiryWarnDays = "inv.expiry_warn_days";
+    public const string EnableReservation = "inv.enable_reservation";
 }
 
 /// <summary>批号规范化辅助（非批号物料规范为空串 "" 以保证唯一索引生效）。</summary>

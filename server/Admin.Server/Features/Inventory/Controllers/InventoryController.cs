@@ -17,7 +17,8 @@ namespace Admin.Server.Features.Inventory.Controllers;
 public sealed class InventoryController(
     IInventoryQueryService queryService,
     IFifoService fifoService,
-    IInventoryConsistencyService consistencyService) : ControllerBase
+    IInventoryConsistencyService consistencyService,
+    IInventoryReservationService reservationService) : ControllerBase
 {
     [HttpGet("balances")]
     [Permission("inv:balance:select")]
@@ -127,4 +128,29 @@ public sealed class InventoryController(
         [FromQuery] InventoryTraceQuery query,
         CancellationToken ct)
         => ApiResult.Ok(await queryService.TraceAsync(query, ct));
+
+    [HttpGet("reservations")]
+    [Permission("inv:balance:select")]
+    public async Task<ApiResult<PagedResult<InvReservationDto>>> GetReservations(
+        [FromQuery] InventoryReservationPageQuery query,
+        CancellationToken ct)
+        => ApiResult.Ok(await reservationService.GetPageAsync(query, ct));
+
+    [HttpPost("reservations/{id:long}/release")]
+    [Permission("inv:lock:update")]
+    [OpLog("手动释放库存预留", "库存中心")]
+    public async Task<ApiResult<InvReservationDto>> ReleaseReservation(
+        long id,
+        [FromBody] ReleaseInventoryReservationRequest? request,
+        CancellationToken ct)
+        => ApiResult.Ok(await reservationService.ReleaseByIdAsync(id, request?.Qty, request?.Remark, ct));
+
+    [HttpPost("reservations/expire")]
+    [Permission("inv:lock:update")]
+    [OpLog("清理过期库存预留", "库存中心")]
+    public async Task<ApiResult<ExpireInventoryReservationsResultDto>> ExpireReservations(CancellationToken ct)
+    {
+        var count = await reservationService.ExpireOverdueAsync(null, ct);
+        return ApiResult.Ok(new ExpireInventoryReservationsResultDto { ExpiredCount = count });
+    }
 }

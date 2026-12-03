@@ -85,6 +85,16 @@ export const INVENTORY_LOCK_STATUS_META: Record<
   released: { label: '已释放', variant: 'success' },
 };
 
+export const INVENTORY_RESERVATION_STATUS_META: Record<
+  string,
+  { label: string; variant: BadgeProps['variant'] }
+> = {
+  active: { label: '生效中', variant: 'warning' },
+  consumed: { label: '已消耗', variant: 'success' },
+  released: { label: '已释放', variant: 'secondary' },
+  expired: { label: '已过期', variant: 'destructive' },
+};
+
 export const INVENTORY_FIFO_LEVEL_META: Record<
   string,
   { label: string; variant: BadgeProps['variant'] }
@@ -111,13 +121,18 @@ export const INVENTORY_CHECK_RULE_META: Record<
   },
   'C-03': {
     code: 'C-03',
-    title: '账面非负与锁定约束',
-    description: 'OnHand ≥ 0、Locked ≥ 0 且 Locked ≤ OnHand',
+    title: '账面非负与锁定/预留约束',
+    description: 'OnHand ≥ 0、Locked ≥ 0、Reserved ≥ 0 且 Locked + Reserved ≤ OnHand',
   },
   'C-04': {
     code: 'C-04',
     title: '在途与调拨核对',
     description: '在途记录合计 = 未确认的调拨出库数量合计',
+  },
+  'C-05': {
+    code: 'C-05',
+    title: '库存预留守恒核对',
+    description: 'inv_balance.reserved = 有效预留剩余量之和',
   },
 };
 

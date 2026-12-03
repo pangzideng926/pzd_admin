@@ -27,6 +27,7 @@ import type {
   InvFifoViolationDto,
   InvLedgerDto,
   InvLockDto,
+  InvReservationDto,
   InvTraceResultDto,
 } from './types';
 import { INVENTORY_PERMISSIONS } from './utils';
@@ -43,6 +44,9 @@ const invApiMocks = vi.hoisted(() => ({
   listChecks: vi.fn(),
   runChecks: vi.fn(),
   trace: vi.fn(),
+  listReservations: vi.fn(),
+  releaseReservation: vi.fn(),
+  expireReservations: vi.fn(),
   listMaterials: vi.fn(),
   listWarehouses: vi.fn(),
   listLocations: vi.fn(),
@@ -74,6 +78,9 @@ vi.mock('./api', () => ({
     listChecks: invApiMocks.listChecks,
     runChecks: invApiMocks.runChecks,
     trace: invApiMocks.trace,
+    listReservations: invApiMocks.listReservations,
+    releaseReservation: invApiMocks.releaseReservation,
+    expireReservations: invApiMocks.expireReservations,
   },
   inventoryMasterDataApi: {
     listMaterials: invApiMocks.listMaterials,
@@ -260,6 +267,7 @@ describe('Inventory Center Pages & WP7 UX Polish', () => {
       lotNo: 'LOT-20261130-01',
       onHand: 60,
       locked: 10,
+      reserved: 5,
       available: 0,
       inTransitQty: 15,
       needsCheck: true,
@@ -335,6 +343,7 @@ describe('Inventory Center Pages & WP7 UX Polish', () => {
       '低于安全库存',
     );
     expect(screen.getByTestId('needs-check-5001')).toHaveTextContent('待核');
+    expect(screen.getByRole('columnheader', { name: '预留' })).toBeInTheDocument();
 
     // Toggle filters and query
     await user.click(screen.getByLabelText('仅看低于安全库存'));
@@ -894,6 +903,85 @@ describe('Inventory Center Pages & WP7 UX Polish', () => {
           materialId: '201',
         }),
       );
+    });
+  });
+
+  it('8. 库存预留管理页签：展示预留明细、支持手动释放校验提交及清理过期预留', async () => {
+    const user = userEvent.setup({ delay: null, skipHover: true });
+    const activeRes: InvReservationDto = {
+      id: '9101',
+      materialId: '101',
+      materialCode: 'MAT-01',
+      materialName: '高强螺栓',
+      warehouseId: '201',
+      warehouseName: '原料主仓',
+      locationId: '301',
+      locationCode: 'A-01-01',
+      lotNo: 'LOT-01',
+      reservedQty: 30,
+      consumedQty: 5,
+      releasedQty: 0,
+      remainingQty: 25,
+      status: 'active',
+      sourcePage: 'sal_order',
+      sourceId: '8801',
+      sourceLineId: '88011',
+      sourceNo: 'SO-20261203-001',
+      reservedByName: '仓储管理员',
+      reservedAt: '2026-12-03T08:00:00Z',
+    };
+
+    invApiMocks.listBalances.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 10,
+    });
+    invApiMocks.listReservations.mockResolvedValue({
+      items: [activeRes],
+      total: 1,
+      page: 1,
+      pageSize: 10,
+    });
+    invApiMocks.releaseReservation.mockResolvedValue({
+      ...activeRes,
+      releasedQty: 10,
+      remainingQty: 15,
+    });
+    invApiMocks.expireReservations.mockResolvedValue({ expiredCount: 2 });
+
+    renderWithProviders(<InventoryBalancesPage />, ['/inventory/balances']);
+
+    await user.click(screen.getByRole('tab', { name: /库存预留管理/ }));
+
+    expect(await screen.findByText('SO-20261203-001')).toBeInTheDocument();
+    expect(screen.getByText('剩余：25')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '释放预留' }));
+    const qtyInput = await screen.findByLabelText('释放数量 *');
+    await user.clear(qtyInput);
+    await user.type(qtyInput, '30');
+    await user.click(screen.getByRole('button', { name: '确认释放' }));
+
+    expect(await screen.findByTestId('release-res-error')).toHaveTextContent(
+      '释放数量不能超过当前剩余预留',
+    );
+
+    await user.clear(qtyInput);
+    await user.type(qtyInput, '10');
+    await user.type(screen.getByLabelText('释放原因（选填）'), '订单减量');
+    await user.click(screen.getByRole('button', { name: '确认释放' }));
+
+    await waitFor(() => {
+      expect(invApiMocks.releaseReservation).toHaveBeenCalledWith('9101', {
+        qty: 10,
+        remark: '订单减量',
+      });
+    });
+
+    await user.click(screen.getByRole('button', { name: '清理过期预留' }));
+    await waitFor(() => {
+      expect(invApiMocks.expireReservations).toHaveBeenCalled();
     });
   });
 });

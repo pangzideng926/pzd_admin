@@ -279,12 +279,137 @@ internal static class SalesExtensionHelper
 }
 
 /// <summary>
+/// 扩展点 0：销售订单（<c>sal_order</c>）在启用 <c>inv.enable_reservation</c> 时：
+/// 审核/重开时按 FIFO 推荐维度自动建立 <c>inv_reservation</c>（可用不足拒绝 422）；
+/// 反审核/关闭/删除/撤回明细时自动释放对应剩余预留；参数关闭时保持 100% 透传。
+/// </summary>
+public sealed class SalesOrderReservationExtension(
+    IFifoService fifoService,
+    IInventoryReservationService reservationService,
+    IUomConversionService uomConversionService) : IDocumentExtension
+{
+    public string Code => SalesExtensionCodes.OrderReservation;
+
+    public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    {
+        var doc = context.Document;
+
+        if (context.Action is DocAction.Unaudit or DocAction.Close or DocAction.Delete)
+        {
+            await reservationService.ReleaseBySourceAsync(
+                SalesDocTypes.Order,
+                doc.Id,
+                sourceLineId: null,
+                remark: $"销售订单 {doc.DocNo} {context.Action} 自动释放预留",
+                ct);
+            return;
+        }
+
+        if (context.Action == DocAction.RevokeLine)
+        {
+            if (context.LineId is > 0)
+            {
+                await reservationService.ReleaseBySourceAsync(
+                    SalesDocTypes.Order,
+                    doc.Id,
+                    sourceLineId: context.LineId.Value,
+                    remark: $"销售订单 {doc.DocNo} 撤回明细行自动释放预留",
+                    ct);
+            }
+            return;
+        }
+
+        if (context.Action is not (DocAction.Audit or DocAction.Reopen))
+        {
+            return;
+        }
+
+        var db = context.Db;
+        foreach (var line in doc.Lines)
+        {
+            var remaining = Math.Max(0m, line.Qty - line.ExecutedQty);
+            if (remaining <= 0m)
+            {
+                continue;
+            }
+
+            var whId = line.WarehouseId ?? doc.WarehouseId;
+            if (!await reservationService.IsReservationEnabledAsync(context.TenantId, whId, ct))
+            {
+                continue;
+            }
+
+            var material = await db.Queryable<MdMaterial>()
+                .Where(m => m.Id == line.MaterialId)
+                .FirstAsync(ct)
+                ?? throw new BizException($"第 {line.Sort} 行物料不存在", 404, 404);
+
+            var stockQty = line.UomId is > 0 && line.UomId.Value != material.StockUomId
+                ? await uomConversionService.ConvertQtyAsync(material.Id, line.UomId.Value, material.StockUomId, remaining, ct)
+                : remaining;
+
+            var recommend = await fifoService.RecommendAsync(
+                new FifoRecommendQuery
+                {
+                    MaterialId = material.Id,
+                    WarehouseId = whId,
+                    LocationId = line.LocationId,
+                    LotNo = line.LotNo,
+                    RequiredQty = stockQty,
+                    IncludeBarcodes = false
+                },
+                ct);
+
+            if (recommend.TotalAvailable < stockQty)
+            {
+                throw new BizException(
+                    $"第 {line.Sort} 行可用库存不足，无法预留：当前可用 {SalesGateHelper.FormatQty(recommend.TotalAvailable)}，需要 {SalesGateHelper.FormatQty(stockQty)}",
+                    422,
+                    422);
+            }
+
+            var need = stockQty;
+            var requests = new List<ReserveStockRequest>();
+            foreach (var cand in recommend.Candidates)
+            {
+                if (need <= 0m) break;
+                var take = cand.RecommendedQty > 0m ? Math.Min(need, cand.RecommendedQty) : Math.Min(need, cand.Available);
+                if (take <= 0m) continue;
+
+                requests.Add(new ReserveStockRequest
+                {
+                    MaterialId = material.Id,
+                    WarehouseId = cand.WarehouseId,
+                    LocationId = cand.LocationId,
+                    LotNo = cand.LotNo,
+                    Qty = take,
+                    SourcePage = SalesDocTypes.Order,
+                    SourceId = doc.Id,
+                    SourceLineId = line.Id,
+                    SourceNo = doc.DocNo,
+                    Remark = $"销售订单 {doc.DocNo} 审核预留"
+                });
+                need -= take;
+            }
+
+            if (requests.Count > 0)
+            {
+                await reservationService.ReserveBatchAsync(requests, ct);
+            }
+        }
+    }
+}
+
+/// <summary>
 /// 扩展点 1：销售发货单（<c>sal_delivery</c>）执行出库后回写来源销售订单 <c>executed_qty</c>，
 /// 重算订单行与单头进度，全部完成时自动关闭订单（<c>doc_status = Closed, auto_closed = true</c>）；
-/// 反执行或撤销明细时冲回 <c>executed_qty</c> 并在 <c>auto_closed == true</c> 时恢复为 <c>Audited</c>。
+/// 反执行或撤销明细时冲回 <c>executed_qty</c> 并在 <c>auto_closed == true</c> 时恢复为 <c>Audited</c>；
+/// 并在启用预留时消耗来源订单预留及在反审时按订单状态恢复或释放预留。
 /// </summary>
 public sealed class SalesDeliveryWritebackExtension(
     IDbLockManager dbLockManager,
+    IInventoryReservationService? reservationService = null,
+    IReservationExecutionHintAccessor? reservationHintAccessor = null,
     TimeProvider? timeProvider = null) : IDocumentExtension
 {
     private const string BeforeQtyKey = "SalDelivery.BeforeExecutedQty";
@@ -297,6 +422,49 @@ public sealed class SalesDeliveryWritebackExtension(
         if (context.Action is not (DocAction.Audit or DocAction.Unaudit or DocAction.RevokeLine))
         {
             return;
+        }
+
+        if (context.Action == DocAction.Audit && reservationHintAccessor is not null)
+        {
+            var hints = new Dictionary<long, ReservationConsumeHint>();
+            var missingHeaderLineIds = context.Document.Lines
+                .Where(l => l.SourceLineId is > 0
+                         && string.Equals(l.SourcePage?.Trim(), SalesDocTypes.Order, StringComparison.OrdinalIgnoreCase)
+                         && l.SourceId is not > 0)
+                .Select(l => l.SourceLineId!.Value)
+                .Distinct()
+                .ToList();
+
+            Dictionary<long, long> orderHeaderByLineId = [];
+            if (missingHeaderLineIds.Count > 0)
+            {
+                orderHeaderByLineId = (await context.Db.Queryable<WmsSalOrderLine>()
+                        .Where(ol => missingHeaderLineIds.Contains(ol.Id) && ol.TenantId == context.TenantId && !ol.IsDeleted)
+                        .Select(ol => new { ol.Id, ol.HeaderId })
+                        .ToListAsync(ct))
+                    .ToDictionary(x => x.Id, x => x.HeaderId);
+            }
+
+            foreach (var line in context.Document.Lines)
+            {
+                if (line.SourceLineId is > 0
+                    && string.Equals(line.SourcePage?.Trim(), SalesDocTypes.Order, StringComparison.OrdinalIgnoreCase))
+                {
+                    var sourceOrderId = line.SourceId is > 0
+                        ? line.SourceId.Value
+                        : orderHeaderByLineId.GetValueOrDefault(line.SourceLineId.Value);
+
+                    if (sourceOrderId > 0)
+                    {
+                        hints[line.Id] = new ReservationConsumeHint(SalesDocTypes.Order, sourceOrderId, line.SourceLineId.Value);
+                    }
+                }
+            }
+
+            if (hints.Count > 0)
+            {
+                reservationHintAccessor.SetHints(context.Document.DocType, context.Document.Id, hints);
+            }
         }
 
         if (context.Action is DocAction.Unaudit or DocAction.RevokeLine)
@@ -330,6 +498,11 @@ public sealed class SalesDeliveryWritebackExtension(
 
     public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
     {
+        if (context.Action == DocAction.Audit)
+        {
+            reservationHintAccessor?.ClearHints(context.Document.DocType, context.Document.Id);
+        }
+
         if (context.Action is DocAction.Close or DocAction.Reopen)
         {
             await SalesExtensionHelper.SyncLinksOnCloseOrReopenAsync(
@@ -495,6 +668,16 @@ public sealed class SalesDeliveryWritebackExtension(
                     x.UpdatedAt
                 })
                 .ExecuteCommandAsync(ct);
+
+            if (reservationService is not null && orderHeader.DocStatus != DocStatuses.Audited)
+            {
+                await reservationService.ReleaseBySourceAsync(
+                    SalesDocTypes.Order,
+                    orderHeader.Id,
+                    sourceLineId: null,
+                    remark: $"销售订单 {orderHeader.DocNo} 非已审核状态释放预留",
+                    ct);
+            }
         }
     }
 }

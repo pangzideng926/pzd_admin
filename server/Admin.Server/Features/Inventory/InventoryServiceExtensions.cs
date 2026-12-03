@@ -1,5 +1,6 @@
 using Admin.Server.Features.Barcode.Services;
 using Admin.Server.Features.Inventory.Services;
+using Admin.Server.Features.System.Params;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -15,7 +16,10 @@ public static class InventoryServiceExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IParamDefinitionProvider, InventoryParamDefinitionProvider>());
         services.TryAddScoped<IInventoryFreezeService, InventoryFreezeService>();
+        services.TryAddScoped<IInventoryReservationService, InventoryReservationService>();
+        services.TryAddScoped<IReservationExecutionHintAccessor, ReservationExecutionHintAccessor>();
         services.TryAddScoped<IInventoryPostingKernel, InventoryPostingKernel>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IBarcodeReplaceStockHook, InventoryBarcodeReplaceStockHook>());
         services.TryAddScoped<IFifoService, FifoService>();

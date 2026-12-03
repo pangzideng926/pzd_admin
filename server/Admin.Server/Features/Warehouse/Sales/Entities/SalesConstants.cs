@@ -82,6 +82,7 @@ public static class SalesGateCodes
 /// </summary>
 public static class SalesExtensionCodes
 {
+    public const string OrderReservation = "ext.sal_order_reservation";
     public const string DeliveryWriteback = "ext.sal_delivery_writeback";
     public const string ReturnPosting = "ext.sal_return_posting";
 }

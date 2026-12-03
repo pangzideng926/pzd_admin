@@ -14,8 +14,9 @@ namespace Admin.Server.Features.Inventory.Services;
 /// 库存四层一致性核对服务实现（Spec §11.3）：
 /// - C-01：单品/批号管控物料的在库正常条码合计 = inv_balance.OnHand（双向核对）；
 /// - C-02：inv_ledger 按维度累计净入出量 = inv_balance.OnHand（双向核对）；
-/// - C-03：每行 inv_balance 满足 OnHand &gt;= 0、Locked &gt;= 0、Locked &lt;= OnHand；
+/// - C-03：每行 inv_balance 满足 OnHand &gt;= 0、Locked &gt;= 0、Reserved &gt;= 0、Locked + Reserved &lt;= OnHand；
 /// - C-04：inv_in_transit 未确认余额之和 = 调拨在途净流水；
+/// - C-05：inv_balance.reserved = SUM(active inv_reservation remaining)；
 /// 发现不一致时绝不静默修正，仅写 inv_check_result(mismatch) 并将对应 inv_balance.NeedsCheck 置为 true。
 /// </summary>
 public sealed class InventoryConsistencyService(
@@ -221,18 +222,24 @@ public sealed class InventoryConsistencyService(
             foreach (var bal in balances)
             {
                 totalEvaluated++;
-                if (bal.OnHand < 0m || bal.Locked < 0m || bal.Locked > bal.OnHand)
+                if (bal.OnHand < 0m || bal.Locked < 0m || bal.Reserved < 0m || (bal.Locked + bal.Reserved) > bal.OnHand)
                 {
                     c03Mismatches++;
                     needsCheckBalanceIds.Add(bal.Id);
-                    var diff = bal.OnHand < 0m ? bal.OnHand : bal.Locked - bal.OnHand;
+                    var diff = bal.OnHand < 0m
+                        ? bal.OnHand
+                        : bal.Locked < 0m
+                            ? bal.Locked
+                            : bal.Reserved < 0m
+                                ? bal.Reserved
+                                : (bal.Locked + bal.Reserved) - bal.OnHand;
                     checkRows.Add(CreateCheckRow(
                         tenantId, userId, now, checkDate, runId, traceId,
                         InventoryCheckRules.C03, InventoryCheckStatuses.Mismatch,
                         bal.MaterialId, bal.WarehouseId, bal.LocationId, bal.LotNo,
-                        bal.OnHand, bal.Locked, diff,
+                        bal.OnHand, bal.Locked + bal.Reserved, diff,
                         "invariant_violation", true,
-                        $"现存量不满足约束：OnHand={bal.OnHand:0.######}, Locked={bal.Locked:0.######}"));
+                        $"现存量不满足约束：OnHand={bal.OnHand:0.######}, Locked={bal.Locked:0.######}, Reserved={bal.Reserved:0.######}"));
                 }
             }
 
@@ -243,8 +250,8 @@ public sealed class InventoryConsistencyService(
                     tenantId, userId, now, checkDate, runId, traceId,
                     InventoryCheckRules.C03, InventoryCheckStatuses.Pass,
                     null, null, null, null,
-                    balances.Sum(b => b.OnHand), balances.Sum(b => b.Locked), 0m, "matched", false,
-                    $"现存量行约束（OnHand>=0, Locked>=0, Locked<=OnHand）全部通过（共 {balances.Count} 行）"));
+                    balances.Sum(b => b.OnHand), balances.Sum(b => b.Locked + b.Reserved), 0m, "matched", false,
+                    $"现存量行约束（OnHand>=0, Locked>=0, Reserved>=0, Locked+Reserved<=OnHand）全部通过（共 {balances.Count} 行）"));
             }
 
             // ==================== C-04：在途记录与调拨流水核对 ====================
@@ -310,6 +317,63 @@ public sealed class InventoryConsistencyService(
                     null, null, null, null,
                     openTransitSum, ledgerTransitNet, 0m, "matched", false,
                     $"在途记录与调拨在途流水一致（在途合计 {openTransitSum:0.######}）"));
+            }
+
+            // ==================== C-05：预留合计与现存量 Reserved 核对 ====================
+            if (db.DbMaintenance.IsAnyTable("inv_reservation", false))
+            {
+                var activeReservations = await db.Queryable<InvReservation>()
+                    .Where(r => r.Status == InventoryReservationStatuses.Active)
+                    .ToListAsync(ct);
+
+                var activeReservedByDim = activeReservations
+                    .GroupBy(r => new InventoryDimensionKey(r.MaterialId, r.WarehouseId, r.LocationId, r.LotNo))
+                    .ToDictionary(g => g.Key, g => g.Sum(x => x.RemainingQty));
+
+                var c05Dims = balanceByDim.Keys
+                    .Union(activeReservedByDim.Keys)
+                    .OrderBy(k => k)
+                    .ToList();
+
+                var c05Mismatches = 0;
+                foreach (var dim in c05Dims)
+                {
+                    totalEvaluated++;
+                    balanceByDim.TryGetValue(dim, out var bal);
+                    var balReserved = bal?.Reserved ?? 0m;
+                    var actualReserved = activeReservedByDim.GetValueOrDefault(dim, 0m);
+                    var diff = balReserved - actualReserved;
+
+                    if (diff != 0m)
+                    {
+                        c05Mismatches++;
+                        var marked = bal is not null;
+                        if (bal is not null)
+                        {
+                            needsCheckBalanceIds.Add(bal.Id);
+                        }
+
+                        checkRows.Add(CreateCheckRow(
+                            tenantId, userId, now, checkDate, runId, traceId,
+                            InventoryCheckRules.C05, InventoryCheckStatuses.Mismatch,
+                            dim.MaterialId, dim.WarehouseId, dim.LocationId, dim.NormalizedLotNo,
+                            balReserved, actualReserved, diff,
+                            diff > 0m ? "reserved_over" : "reserved_short",
+                            marked,
+                            $"有效预留剩余合计 {actualReserved:0.######} 与账面预留 {balReserved:0.######} 不一致"));
+                    }
+                }
+
+                if (c05Mismatches == 0)
+                {
+                    totalEvaluated = Math.Max(totalEvaluated, 1);
+                    checkRows.Add(CreateCheckRow(
+                        tenantId, userId, now, checkDate, runId, traceId,
+                        InventoryCheckRules.C05, InventoryCheckStatuses.Pass,
+                        null, null, null, null,
+                        balances.Sum(b => b.Reserved), activeReservedByDim.Values.Sum(), 0m, "matched", false,
+                        $"库存预留守恒核对一致（共核对 {c05Dims.Count} 个维度）"));
+                }
             }
 
             // 标记待核及恢复一致行复位（绝不修改 OnHand / Locked）

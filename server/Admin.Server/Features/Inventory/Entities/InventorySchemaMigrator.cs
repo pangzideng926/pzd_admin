@@ -3,7 +3,7 @@ using SqlSugar;
 namespace Admin.Server.Features.Inventory.Entities;
 
 /// <summary>
-/// 库存中心 9 张物理表清单及幂等索引迁移器（供 <c>DatabaseInitializer</c> 与测试初始化调用）。
+/// 库存中心 10 张物理表清单及幂等索引迁移器（供 <c>DatabaseInitializer</c> 与测试初始化调用）。
 /// </summary>
 public static class InventorySchemaMigrator
 {
@@ -17,7 +17,8 @@ public static class InventorySchemaMigrator
         typeof(InvPosting),
         typeof(InvFreeze),
         typeof(InvFifoViolation),
-        typeof(InvCheckResult)
+        typeof(InvCheckResult),
+        typeof(InvReservation)
     ];
 
     private sealed record IndexSpec(string TableName, string IndexName, string[] Columns, bool IsUnique);
@@ -44,16 +45,46 @@ public static class InventorySchemaMigrator
         new("inv_fifo_violation", "ix_inv_fifo_violation_doc", ["tenant_id", "doc_page", "doc_id"], false),
         new("inv_fifo_violation", "ix_inv_fifo_violation_mat", ["tenant_id", "material_id", "occurred_at"], false),
         new("inv_check_result", "ix_inv_check_result_run", ["tenant_id", "run_id", "rule_code", "status"], false),
-        new("inv_check_result", "ix_inv_check_result_date", ["tenant_id", "check_date", "status"], false)
+        new("inv_check_result", "ix_inv_check_result_date", ["tenant_id", "check_date", "status"], false),
+        new("inv_reservation", "ix_inv_reservation_dim_status", ["tenant_id", "material_id", "warehouse_id", "location_id", "lot_no", "status"], false),
+        new("inv_reservation", "ix_inv_reservation_source", ["tenant_id", "source_page", "source_id", "source_line_id"], false),
+        new("inv_reservation", "ix_inv_reservation_status_expires", ["tenant_id", "status", "expires_at"], false)
     ];
 
     public static void InitializeTables(ISqlSugarClient db)
     {
         ArgumentNullException.ThrowIfNull(db);
         MigrateLegacyBalanceExpireDate(db);
+        MigrateLegacyBalanceReserved(db);
         db.CodeFirst.InitTables(AllEntityTypes);
         MigrateLegacyCheckResultDirection(db);
         EnsureIndexes(db);
+    }
+
+    /// <summary>
+    /// 幂等迁移：为存量 <c>inv_balance</c> 表补齐 <c>reserved</c> 列并回填 NULL 为 0，兼容旧版 SQLite/PostgreSQL 数据库升级。
+    /// </summary>
+    private static void MigrateLegacyBalanceReserved(ISqlSugarClient db)
+    {
+        if (!db.DbMaintenance.IsAnyTable("inv_balance", false))
+        {
+            return;
+        }
+
+        if (!db.DbMaintenance.IsAnyColumn("inv_balance", "reserved", false))
+        {
+            var dbType = db.CurrentConnectionConfig.DbType;
+            if (dbType == DbType.Sqlite)
+            {
+                db.Ado.ExecuteCommand("ALTER TABLE \"inv_balance\" ADD COLUMN \"reserved\" DECIMAL(18,6) NOT NULL DEFAULT 0");
+            }
+            else if (dbType == DbType.PostgreSQL)
+            {
+                db.Ado.ExecuteCommand("ALTER TABLE \"inv_balance\" ADD COLUMN IF NOT EXISTS \"reserved\" NUMERIC(18,6) NOT NULL DEFAULT 0");
+            }
+        }
+
+        db.Ado.ExecuteCommand("UPDATE \"inv_balance\" SET \"reserved\" = 0 WHERE \"reserved\" IS NULL");
     }
 
     /// <summary>

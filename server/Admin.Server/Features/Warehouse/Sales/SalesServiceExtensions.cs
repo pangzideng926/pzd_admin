@@ -23,6 +23,7 @@ public static class SalesServiceExtensions
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentGate, ReturnLimitAndSourceGate>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentGate, ReturnInspectGate>());
 
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentExtension, SalesOrderReservationExtension>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentExtension, SalesDeliveryWritebackExtension>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDocumentExtension, SalesReturnPostingExtension>());
 

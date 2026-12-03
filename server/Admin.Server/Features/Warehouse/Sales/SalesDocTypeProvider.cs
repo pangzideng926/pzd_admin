@@ -55,7 +55,7 @@ public sealed class SalesDocTypeProvider : IDocTypeDefinitionProvider
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.UomPrecision),
                 new GateBinding(DocGateStage.Audit, DocumentGateCodes.LocationBelongsToWarehouse)
             ],
-            Extensions: [],
+            Extensions: [SalesExtensionCodes.OrderReservation],
             AutoAuditParam: null,
             NumberRule: SalesNumberRules.Order,
             DefaultNumberPattern: SalesNumberRules.DefaultOrderPattern,

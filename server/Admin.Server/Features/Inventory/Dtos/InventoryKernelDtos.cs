@@ -64,6 +64,10 @@ public sealed class PostingCommand
     public List<BarcodePostingSpec>? Barcodes { get; set; }
     public List<long>? BarcodeIds { get; set; }
     public DateTime? ExpireDate { get; set; }
+    public long? ConsumeReservationId { get; set; }
+    public string? ConsumeReservationSourcePage { get; set; }
+    public long? ConsumeReservationSourceId { get; set; }
+    public long? ConsumeReservationSourceLineId { get; set; }
     public string? Remark { get; set; }
 
     public IReadOnlyList<BarcodePostingSpec> GetEffectiveBarcodes()
@@ -115,7 +119,11 @@ public sealed class PostingCommand
         IReadOnlyList<string>? fromLockReasons = null,
         long? sourceLineId = null,
         bool isScrap = false,
-        string? remark = null)
+        string? remark = null,
+        long? consumeReservationId = null,
+        string? consumeReservationSourcePage = null,
+        long? consumeReservationSourceId = null,
+        long? consumeReservationSourceLineId = null)
         => new()
         {
             CommandType = InventoryPostingCommandTypes.Out,
@@ -126,6 +134,10 @@ public sealed class PostingCommand
             FromLockReasons = fromLockReasons?.ToList(),
             SourceLineId = sourceLineId,
             IsScrap = isScrap,
+            ConsumeReservationId = consumeReservationId,
+            ConsumeReservationSourcePage = consumeReservationSourcePage,
+            ConsumeReservationSourceId = consumeReservationSourceId,
+            ConsumeReservationSourceLineId = consumeReservationSourceLineId,
             Remark = remark
         };
 
@@ -269,6 +281,9 @@ public sealed class PostingBatchRequest
 /// <summary>锁定消耗明细（用于冲销精确回滚）。</summary>
 public sealed record PostingLockConsumption(long LockId, decimal Qty);
 
+/// <summary>预留消耗明细（用于冲销精确恢复）。</summary>
+public sealed record PostingReservationConsumption(long ReservationId, decimal Qty);
+
 /// <summary>过账条码前后状态快照（用于冲销精确恢复条码状态）。</summary>
 public sealed record PostingBarcodeSnapshot(
     long OriginalBarcodeId,
@@ -294,8 +309,10 @@ public sealed class PostingCommandResult
     public long? ReversedPostingId { get; init; }
     public decimal? BalanceAfter { get; init; }
     public decimal? LockedAfter { get; init; }
+    public decimal? ReservedAfter { get; init; }
     public IReadOnlyList<BarcodePostingResult> BarcodeResults { get; init; } = [];
     public IReadOnlyList<PostingLockConsumption> ConsumedLocks { get; init; } = [];
+    public IReadOnlyList<PostingReservationConsumption> ConsumedReservations { get; init; } = [];
     public IReadOnlyList<PostingBarcodeSnapshot> BarcodeSnapshots { get; init; } = [];
 }
 

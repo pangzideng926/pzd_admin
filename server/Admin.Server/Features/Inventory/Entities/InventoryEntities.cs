@@ -30,6 +30,9 @@ public class InvBalance : EntityBase
     [SugarColumn(ColumnName = "locked", Length = 18, DecimalDigits = 6)]
     public decimal Locked { get; set; }
 
+    [SugarColumn(ColumnName = "reserved", Length = 18, DecimalDigits = 6, DefaultValue = "0")]
+    public decimal Reserved { get; set; }
+
     [SugarColumn(ColumnName = "needs_check")]
     public bool NeedsCheck { get; set; }
 
@@ -42,9 +45,9 @@ public class InvBalance : EntityBase
     [SugarColumn(ColumnName = "version")]
     public int Version { get; set; } = 1;
 
-    /// <summary>可用量计算属性：在库 − 锁定。</summary>
+    /// <summary>可用量计算属性：在库 − 锁定 − 预留。</summary>
     [SugarColumn(IsIgnore = true)]
-    public decimal Available => OnHand - Locked;
+    public decimal Available => OnHand - Locked - Reserved;
 }
 
 /// <summary>
@@ -448,4 +451,70 @@ public class InvCheckResult : EntityBase
 
     [SugarColumn(ColumnName = "detail_message", Length = 500, IsNullable = true)]
     public string? DetailMessage { get; set; }
+}
+
+/// <summary>
+/// 库存预留实体（<c>inv_reservation</c>，S1 B1-01）。
+/// </summary>
+[SugarTable("inv_reservation")]
+public class InvReservation : EntityBase
+{
+    [SugarColumn(ColumnName = "warehouse_id")]
+    public long WarehouseId { get; set; }
+
+    [SugarColumn(ColumnName = "location_id")]
+    public long LocationId { get; set; }
+
+    [SugarColumn(ColumnName = "material_id")]
+    public long MaterialId { get; set; }
+
+    [SugarColumn(ColumnName = "lot_no", Length = 64)]
+    public string LotNo { get; set; } = string.Empty;
+
+    [SugarColumn(ColumnName = "reserved_qty", Length = 18, DecimalDigits = 6)]
+    public decimal ReservedQty { get; set; }
+
+    [SugarColumn(ColumnName = "consumed_qty", Length = 18, DecimalDigits = 6)]
+    public decimal ConsumedQty { get; set; }
+
+    [SugarColumn(ColumnName = "released_qty", Length = 18, DecimalDigits = 6)]
+    public decimal ReleasedQty { get; set; }
+
+    /// <summary>预留状态：active / consumed / released / expired。</summary>
+    [SugarColumn(ColumnName = "status", Length = 16)]
+    public string Status { get; set; } = InventoryReservationStatuses.Active;
+
+    [SugarColumn(ColumnName = "source_page", Length = 64)]
+    public string SourcePage { get; set; } = string.Empty;
+
+    [SugarColumn(ColumnName = "source_id")]
+    public long SourceId { get; set; }
+
+    [SugarColumn(ColumnName = "source_line_id", IsNullable = true)]
+    public long? SourceLineId { get; set; }
+
+    [SugarColumn(ColumnName = "source_no", Length = 64, IsNullable = true)]
+    public string? SourceNo { get; set; }
+
+    [SugarColumn(ColumnName = "expires_at", IsNullable = true)]
+    public DateTime? ExpiresAt { get; set; }
+
+    [SugarColumn(ColumnName = "reserved_by")]
+    public long ReservedBy { get; set; }
+
+    [SugarColumn(ColumnName = "reserved_at")]
+    public DateTime ReservedAt { get; set; }
+
+    [SugarColumn(ColumnName = "released_by", IsNullable = true)]
+    public long? ReleasedBy { get; set; }
+
+    [SugarColumn(ColumnName = "released_at", IsNullable = true)]
+    public DateTime? ReleasedAt { get; set; }
+
+    [SugarColumn(ColumnName = "remark", Length = 500, IsNullable = true)]
+    public string? Remark { get; set; }
+
+    /// <summary>当前未消耗且未释放的剩余数量。</summary>
+    [SugarColumn(IsIgnore = true)]
+    public decimal RemainingQty => Math.Max(0m, ReservedQty - ConsumedQty - ReleasedQty);
 }
