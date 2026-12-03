@@ -65,6 +65,7 @@ public sealed class PdaBootstrapDto
     public int MyTodoCount { get; init; }
     public TaskCountDto TaskCount { get; init; } = new();
     public PdaSystemParamsDto Params { get; init; } = new();
+    public bool EnableMes { get; init; }
 }
 
 /// <summary>

@@ -90,4 +90,5 @@ public sealed record UserProfileDto(
 public sealed record MeResponseDto(
     UserProfileDto User,
     IReadOnlyList<MenuTreeNodeDto> Menus,
-    IReadOnlyList<string> Permissions);
+    IReadOnlyList<string> Permissions,
+    bool EnableMes = false);

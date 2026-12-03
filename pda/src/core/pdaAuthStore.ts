@@ -1,10 +1,10 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import type { MeResponse, MenuTreeNode, TokenPair, UserProfile } from '@shared/api/types';
+import type { MenuTreeNode, TokenPair, UserProfile } from '@shared/api/types';
 import { MenuClient } from '@shared/api/types';
 import { filterMenusByClient, hasPermission } from '@shared/auth/permissions';
-import type { PdaBootstrapDto } from './pdaTypes';
+import type { PdaBootstrapDto, PdaMeResponse } from './pdaTypes';
 
 export interface PdaAuthState {
   accessToken: string | null;
@@ -12,6 +12,7 @@ export interface PdaAuthState {
   user: UserProfile | null;
   menus: MenuTreeNode[];
   permissions: string[];
+  enableMes: boolean;
   activeTenantId: string | null;
   tenantCode: string;
   todoCounts: Record<string, number>;
@@ -21,7 +22,7 @@ export interface PdaAuthState {
 
   setTokens: (tokens: TokenPair) => void;
   setTenantCode: (tenantCode: string) => void;
-  setMe: (me: MeResponse) => void;
+  setMe: (me: PdaMeResponse) => void;
   setBootstrap: (bootstrap: PdaBootstrapDto) => void;
   setOnline: (online: boolean) => void;
   clearAuth: () => void;
@@ -47,6 +48,7 @@ export const usePdaAuthStore = create<PdaAuthState>()(
       user: null,
       menus: [],
       permissions: [],
+      enableMes: false,
       activeTenantId: null,
       tenantCode: 'default',
       todoCounts: {},
@@ -70,6 +72,7 @@ export const usePdaAuthStore = create<PdaAuthState>()(
           user: me.user,
           menus: filterMobileMenus(me.menus ?? []),
           permissions: me.permissions ?? [],
+          enableMes: Boolean(me.enableMes),
           activeTenantId: state.activeTenantId ?? me.user?.tenantId ?? null,
           meLoaded: true,
         })),
@@ -79,6 +82,7 @@ export const usePdaAuthStore = create<PdaAuthState>()(
           user: bootstrap.user,
           menus: filterMobileMenus(bootstrap.menus ?? []),
           permissions: bootstrap.permissions ?? [],
+          enableMes: bootstrap.enableMes ?? state.enableMes,
           todoCounts: bootstrap.todoCounts ?? {},
           params: bootstrap.params ?? {},
           activeTenantId: state.activeTenantId ?? bootstrap.user?.tenantId ?? null,
@@ -94,6 +98,7 @@ export const usePdaAuthStore = create<PdaAuthState>()(
           user: null,
           menus: [],
           permissions: [],
+          enableMes: false,
           activeTenantId: null,
           todoCounts: {},
           params: {},

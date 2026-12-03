@@ -3,6 +3,7 @@ using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.Mes.Entities;
 using Admin.Server.Features.Print.Entities;
 using Admin.Server.Features.Quality.Entities;
 using Admin.Server.Features.System.Actions.Entities;
@@ -115,6 +116,7 @@ public static class DatabaseInitializer
         StocktakeSchemaMigrator.InitializeTables(db);
         OpeningSchemaMigrator.InitializeTables(db);
         QualitySchemaMigrator.InitializeTables(db);
+        MesSchemaMigrator.InitializeTables(db);
     }
 
     private static void EnsureLegacyColumnsBeforeInitTables(ISqlSugarClient db)

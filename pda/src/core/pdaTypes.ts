@@ -1,4 +1,8 @@
-import type { MenuTreeNode, UserProfile } from '@shared/api/types';
+import type { MeResponse, MenuTreeNode, UserProfile } from '@shared/api/types';
+
+export type PdaMeResponse = MeResponse & {
+  enableMes?: boolean;
+};
 
 export interface PdaBootstrapDto {
   user: UserProfile;
@@ -6,6 +10,7 @@ export interface PdaBootstrapDto {
   menus: MenuTreeNode[];
   todoCounts?: Record<string, number>;
   params?: Record<string, unknown>;
+  enableMes?: boolean;
 }
 
 export interface PdaRequestStatusDto<T = unknown> {

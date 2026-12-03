@@ -6,6 +6,7 @@ using Admin.Server.Features.Inventory;
 using Admin.Server.Features.LowCode.Ddl;
 using Admin.Server.Features.LowCode.Transitions;
 using Admin.Server.Features.MasterData;
+using Admin.Server.Features.Mes;
 using Admin.Server.Features.Print;
 using Admin.Server.Features.Quality;
 using Admin.Server.Features.System.Actions.Entities;
@@ -87,6 +88,7 @@ public static class DatabaseSeeder
             await StocktakeSeeder.SeedAsync(db, cancellationToken);
             await OpeningSeeder.SeedAsync(db, cancellationToken);
             await QualitySeeder.SeedAsync(db, cancellationToken);
+            await MesSeeder.SeedAsync(db, cancellationToken);
             await PageLookupEnhancementMigrator.MigrateAsync(db, cancellationToken);
         }
     }

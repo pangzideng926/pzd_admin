@@ -4,8 +4,10 @@ using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.Documents.Abstractions;
 using Admin.Server.Features.Documents.Core;
+using Admin.Server.Features.System.Tenants;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using SqlSugar;
 
 namespace Admin.Server.Features.Documents.Controllers;
 
@@ -63,6 +65,7 @@ public sealed class DocumentActionHttpRequest
 [ApiController]
 [Route("api/v1/documents")]
 public sealed class DocumentsController(
+    ISqlSugarClient db,
     IDocTypeRegistry registry,
     IDocumentCommands documentCommands,
     ILegacyUnpostedDocumentService legacyUnpostedService,
@@ -70,11 +73,13 @@ public sealed class DocumentsController(
     ICurrentTenant currentTenant,
     IPermissionProvider permissionProvider) : ControllerBase
 {
-    /// <summary>查询所有已注册 <see cref="DocTypeDefinition"/> 元数据概要。</summary>
+    /// <summary>查询所有已注册 <see cref="DocTypeDefinition"/> 元数据概要（未开启 MES 的租户自动过滤 MES 单据类型）。</summary>
     [HttpGet("types")]
-    public ApiResult<IReadOnlyList<DocTypeSummaryDto>> GetTypes()
+    public async Task<ApiResult<IReadOnlyList<DocTypeSummaryDto>>> GetTypes(CancellationToken ct = default)
     {
+        var enableMes = await MesFeatureGuard.IsTenantMesEnabledAsync(db, ResolveTenantId(), ct);
         var items = registry.GetAll()
+            .Where(def => enableMes || !MesFeatureGuard.IsMesDocType(def.Code))
             .Select(def => new DocTypeSummaryDto(
                 Code: def.Code,
                 Name: def.Name,
@@ -126,7 +131,10 @@ public sealed class DocumentsController(
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
+        var tenantId = ResolveTenantId();
+        await MesFeatureGuard.EnsureDocTypeAllowedForTenantAsync(db, tenantId, docType, ct);
         var def = registry.GetRequired(docType);
+        await MesFeatureGuard.EnsureDocTypeAllowedForTenantAsync(db, tenantId, def.Code, ct);
         await EnsureScanPermissionAsync(def.Code, ct);
 
         var result = await documentCommands.ScanAsync(new DocumentScanRequest
@@ -151,7 +159,10 @@ public sealed class DocumentsController(
         [FromBody] DocumentActionHttpRequest? request,
         CancellationToken ct)
     {
+        var tenantId = ResolveTenantId();
+        await MesFeatureGuard.EnsureDocTypeAllowedForTenantAsync(db, tenantId, docType, ct);
         var def = registry.GetRequired(docType);
+        await MesFeatureGuard.EnsureDocTypeAllowedForTenantAsync(db, tenantId, def.Code, ct);
         var docAction = ParseDocAction(actionCode);
 
         var mappedAction = MapActionToPermission(def, docAction);
@@ -233,6 +244,9 @@ public sealed class DocumentsController(
         }
     }
 
+    private long ResolveTenantId()
+        => currentTenant.TenantId ?? currentUser.TenantId ?? 0;
+
     private async Task<IReadOnlySet<string>> LoadCurrentUserPermissionsAsync(CancellationToken ct)
     {
         if (!currentUser.IsAuthenticated || !currentUser.UserId.HasValue)
@@ -240,7 +254,7 @@ public sealed class DocumentsController(
             throw new BizException("未登录或登录已过期", StatusCodes.Status401Unauthorized, StatusCodes.Status401Unauthorized);
         }
 
-        var tenantId = currentTenant.TenantId ?? currentUser.TenantId ?? 0;
+        var tenantId = ResolveTenantId();
         return await permissionProvider.GetPermissionsAsync(currentUser.UserId.Value, tenantId, ct);
     }
 

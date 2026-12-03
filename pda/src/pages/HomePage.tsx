@@ -157,6 +157,7 @@ export default function HomePage() {
   const navigate = useNavigate();
   const permissions = usePdaAuthStore((s) => s.permissions);
   const menus = usePdaAuthStore((s) => s.menus);
+  const enableMes = usePdaAuthStore((s) => s.enableMes);
   const todoCounts = usePdaAuthStore((s) => s.todoCounts);
   const setBootstrap = usePdaAuthStore((s) => s.setBootstrap);
   const [refreshing, setRefreshing] = useState(false);
@@ -276,6 +277,25 @@ export default function HomePage() {
           </section>
         );
       })}
+
+      {enableMes ? (
+        <section
+          data-testid="pda-mes-entry-section"
+          className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3"
+        >
+          <div className="flex items-center justify-between px-0.5">
+            <h2 className="text-xs font-bold uppercase tracking-wide text-indigo-800">
+              MES 工位作业入口
+            </h2>
+            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+              已启用 MES
+            </span>
+          </div>
+          <div className="rounded-lg border border-indigo-100 bg-white p-3 text-xs text-slate-600">
+            当前租户已开启 MES 生产制造模块，生产工位领料、报工与完工入库作业入口已就绪。
+          </div>
+        </section>
+      ) : null}
     </PdaShell>
   );
 }

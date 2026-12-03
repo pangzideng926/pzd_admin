@@ -322,10 +322,11 @@ public sealed class AuthService(
                 .FirstAsync(cancellationToken)
                 ?? throw new BizException("用户不存在", StatusCodes.Status401Unauthorized, StatusCodes.Status401Unauthorized);
 
+            var enableMes = await MesFeatureGuard.IsTenantMesEnabledAsync(db, activeTenantId, cancellationToken);
             var permissionsSet = await permissionProvider.GetPermissionsAsync(user.Id, activeTenantId, cancellationToken);
             var permissions = permissionsSet.OrderBy(p => p, StringComparer.Ordinal).ToArray();
 
-            var menus = await LoadAccessibleNavigationMenusAsync(user, activeTenantId, currentClient, cancellationToken);
+            var menus = await LoadAccessibleNavigationMenusAsync(user, activeTenantId, currentClient, enableMes, cancellationToken);
 
             var profile = new UserProfileDto(
                 user.Id,
@@ -339,7 +340,7 @@ public sealed class AuthService(
                 user.IsSuperAdmin,
                 user.IsTenantAdmin);
 
-            return new MeResponseDto(profile, menus, permissions);
+            return new MeResponseDto(profile, menus, permissions, enableMes);
         }
     }
 
@@ -461,6 +462,7 @@ public sealed class AuthService(
         SysUser user,
         long tenantId,
         string currentClient,
+        bool enableMes,
         CancellationToken cancellationToken)
     {
         var targetClient = string.Equals(currentClient, AuthClients.App, StringComparison.OrdinalIgnoreCase)
@@ -471,7 +473,6 @@ public sealed class AuthService(
             .Where(m => !m.IsDeleted && m.Type != MenuType.Button)
             .ToListAsync(cancellationToken);
 
-        var enableMes = await MesFeatureGuard.IsTenantMesEnabledAsync(db, tenantId, cancellationToken);
         var allNavMenus = MesFeatureGuard.FilterMenusIfDisabled(rawNavMenus, enableMes).ToList();
 
         HashSet<long>? tenantMenuIds = null;

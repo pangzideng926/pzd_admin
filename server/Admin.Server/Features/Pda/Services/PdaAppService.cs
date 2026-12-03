@@ -24,6 +24,7 @@ using Admin.Server.Features.System.Menus.Entities;
 using Admin.Server.Features.System.Params;
 using Admin.Server.Features.System.Roles.Entities;
 using Admin.Server.Features.System.Tasks;
+using Admin.Server.Features.System.Tenants;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
 using Admin.Server.Features.Warehouse.Stocktake.Entities;
@@ -67,6 +68,7 @@ public sealed partial class PdaAppService(
         SysUser user;
         IReadOnlySet<string> permsSet;
         List<MenuTreeNodeDto> menus;
+        bool enableMes;
 
         using (db.WithoutTenantFilter())
         using (db.WithoutDataScopeFilter())
@@ -76,8 +78,9 @@ public sealed partial class PdaAppService(
                 .FirstAsync(ct)
                 ?? throw new BizException("用户不存在", StatusCodes.Status401Unauthorized, StatusCodes.Status401Unauthorized);
 
+            enableMes = await MesFeatureGuard.IsTenantMesEnabledAsync(db, tenantId, ct);
             permsSet = await permissionProvider.GetPermissionsAsync(user.Id, tenantId, ct);
-            menus = await LoadMobileMenusAsync(user, tenantId, ct);
+            menus = await LoadMobileMenusAsync(user, tenantId, enableMes, ct);
         }
 
         var taskCount = await taskService.GetMyCountAsync(ct);
@@ -109,7 +112,8 @@ public sealed partial class PdaAppService(
                 DocAutoAudit = docAutoAudit,
                 InvFifoLevel = string.IsNullOrWhiteSpace(fifoLevel) ? "none" : fifoLevel,
                 StocktakeRecountThreshold = recountThreshold
-            }
+            },
+            EnableMes = enableMes
         };
     }
 
@@ -1138,14 +1142,17 @@ public sealed partial class PdaAppService(
     private async Task<List<MenuTreeNodeDto>> LoadMobileMenusAsync(
         SysUser user,
         long tenantId,
+        bool enableMes,
         CancellationToken ct)
     {
-        var allNavMenus = await db.Queryable<SysMenu>()
+        var rawNavMenus = await db.Queryable<SysMenu>()
             .Where(m => !m.IsDeleted
                      && m.Type != MenuType.Button
                      && m.Visible
                      && (m.Client == MenuClient.Mobile || m.Client == MenuClient.All))
             .ToListAsync(ct);
+
+        var allNavMenus = MesFeatureGuard.FilterMenusIfDisabled(rawNavMenus, enableMes).ToList();
 
         HashSet<long>? tenantMenuIds = null;
         if (!user.IsSuperAdmin)

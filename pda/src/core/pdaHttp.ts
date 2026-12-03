@@ -1,6 +1,6 @@
 import { ApiClientError, createHttpClient } from '@shared/api/client';
 import { createAuthApi } from '@shared/api/endpoints';
-import type { LoginRequest, MeResponse, TokenPair } from '@shared/api/types';
+import type { LoginRequest, TokenPair } from '@shared/api/types';
 import { usePdaAuthStore } from './pdaAuthStore';
 import type {
   BarcodeDetailDto,
@@ -20,6 +20,7 @@ import type {
   PdaDocumentDetailWireDto,
   PdaDocumentLineDetailWireDto,
   PdaDocumentSubmitRequest,
+  PdaMeResponse,
   PdaRequestStatusDto,
   PdaScanCheckResultDto,
   PdaScanRequest,
@@ -170,8 +171,8 @@ export const pdaApi = {
     });
   },
 
-  me(): Promise<MeResponse> {
-    return baseAuthApi.me();
+  me(): Promise<PdaMeResponse> {
+    return baseAuthApi.me() as Promise<PdaMeResponse>;
   },
 
   logout(refreshToken?: string | null): Promise<void> {

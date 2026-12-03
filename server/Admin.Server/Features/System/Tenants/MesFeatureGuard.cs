@@ -14,6 +14,8 @@ namespace Admin.Server.Features.System.Tenants;
 public static class MesFeatureGuard
 {
     public const string MesDirectoryPath = "/mes";
+    private const string MesCodePrefix = "mes_";
+    private const string MesLowCodePermissionPrefix = "lc:mes_";
 
     private static readonly string[] MesPageCodes =
     [
@@ -27,7 +29,8 @@ public static class MesFeatureGuard
         "mes:",
         "lc:md_operation:",
         "lc:md_routing:",
-        "lc:md_bom:"
+        "lc:md_bom:",
+        MesLowCodePermissionPrefix
     ];
 
     public static bool IsMesPageCode(string? pageCode)
@@ -38,7 +41,34 @@ public static class MesFeatureGuard
         }
 
         var trimmed = pageCode.Trim();
-        return MesPageCodes.Any(code => string.Equals(code, trimmed, StringComparison.OrdinalIgnoreCase));
+        return trimmed.StartsWith(MesCodePrefix, StringComparison.OrdinalIgnoreCase)
+               || MesPageCodes.Any(code => string.Equals(code, trimmed, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static bool IsMesDocType(string? docTypeCode)
+    {
+        if (string.IsNullOrWhiteSpace(docTypeCode))
+        {
+            return false;
+        }
+
+        var trimmed = docTypeCode.Trim();
+        return trimmed.StartsWith(MesCodePrefix, StringComparison.OrdinalIgnoreCase)
+               || MesPageCodes.Any(code => string.Equals(code, trimmed, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static async Task EnsureMesEnabledAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        CancellationToken ct = default)
+    {
+        if (!await IsTenantMesEnabledAsync(db, tenantId, ct))
+        {
+            throw new BizException(
+                "当前租户未开启 MES 生产制造功能",
+                StatusCodes.Status403Forbidden,
+                StatusCodes.Status403Forbidden);
+        }
     }
 
     public static async Task EnsurePageAllowedForTenantAsync(
@@ -52,13 +82,21 @@ public static class MesFeatureGuard
             return;
         }
 
-        if (!await IsTenantMesEnabledAsync(db, tenantId, ct))
+        await EnsureMesEnabledAsync(db, tenantId, ct);
+    }
+
+    public static async Task EnsureDocTypeAllowedForTenantAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        string? docTypeCode,
+        CancellationToken ct = default)
+    {
+        if (!IsMesDocType(docTypeCode))
         {
-            throw new BizException(
-                "当前租户未开启 MES 生产制造功能",
-                StatusCodes.Status403Forbidden,
-                StatusCodes.Status403Forbidden);
+            return;
         }
+
+        await EnsureMesEnabledAsync(db, tenantId, ct);
     }
 
     public static bool IsMesPermission(string? permissionCode)
@@ -84,6 +122,7 @@ public static class MesFeatureGuard
             var p = menu.Path.Trim();
             if (string.Equals(p, MesDirectoryPath, StringComparison.OrdinalIgnoreCase)
                 || p.StartsWith(MesDirectoryPath + "/", StringComparison.OrdinalIgnoreCase)
+                || p.StartsWith($"/lc/{MesCodePrefix}", StringComparison.OrdinalIgnoreCase)
                 || MesPageCodes.Any(code => string.Equals(p, $"/lc/{code}", StringComparison.OrdinalIgnoreCase)))
             {
                 return true;
