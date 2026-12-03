@@ -5,8 +5,10 @@ using Admin.Framework.Tenancy;
 using Admin.Framework.Web;
 using Admin.Server.Features.Barcode.Entities;
 using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.Mes.Completion.Entities;
 using Admin.Server.Features.Mes.Entities;
 using Admin.Server.Features.Mes.Execution.Entities;
+using Admin.Server.Features.Mes.Materials.Entities;
 using Admin.Server.Features.Mes.WorkOrders.Entities;
 using Admin.Server.Features.Mes.WorkOrders.Services;
 using Admin.Server.Features.Quality.Engine.Entities;
@@ -564,6 +566,68 @@ public sealed class MesReportService(
                 $"后道工序 [{successorConflict.StepSeq} {successorConflict.OperationName}] 已有报工数量，请先冲回后道工序报工",
                 StatusCodes.Status422UnprocessableEntity,
                 StatusCodes.Status422UnprocessableEntity);
+        }
+
+        if (db.DbMaintenance.IsAnyTable("mes_completion_receipt", false))
+        {
+            var auditedReceipts = await db.Queryable<MesCompletionReceipt>()
+                .Where(r => r.TenantId == tenantId
+                            && !r.IsDeleted
+                            && r.WorkOrderId == wo.Id
+                            && r.DocStatus == MesCompletionDocStatuses.Audited)
+                .OrderBy(r => r.ReceiptNo)
+                .ToListAsync(ct);
+
+            if (auditedReceipts.Count > 0)
+            {
+                var auditedReceiptQty = auditedReceipts.Sum(r => r.Qty);
+                var crNos = string.Join("、", auditedReceipts.Select(r => r.ReceiptNo).Distinct());
+                var maxStepSeq = ops.Max(o => o.StepSeq);
+                var blocksCompletionQty = remainingGoodAfterReverse < auditedReceiptQty
+                    && (targetOp.StepSeq == maxStepSeq || targetOp.GoodQty > 0m);
+
+                var wouldExhaustWip = false;
+                if (!blocksCompletionQty
+                    && db.DbMaintenance.IsAnyTable("mes_backflush_log", false)
+                    && db.DbMaintenance.IsAnyTable("mes_wip_balance", false))
+                {
+                    var bfLogs = await db.Queryable<MesBackflushLog>()
+                        .Where(l => l.TenantId == tenantId
+                                    && !l.IsDeleted
+                                    && l.WorkOrderId == wo.Id
+                                    && l.ReportId == original.Id
+                                    && !l.IsReversed
+                                    && l.ReversalOfId == null
+                                    && l.DeductedQty > 0m)
+                        .ToListAsync(ct);
+
+                    if (bfLogs.Count > 0)
+                    {
+                        var wipBalances = await db.Queryable<MesWipBalance>()
+                            .Where(b => b.TenantId == tenantId && !b.IsDeleted && b.WorkOrderId == wo.Id)
+                            .ToListAsync(ct);
+
+                        foreach (var grp in bfLogs.GroupBy(l => l.MaterialId))
+                        {
+                            var needReverse = grp.Sum(l => l.DeductedQty);
+                            var currentWip = wipBalances.Where(b => b.MaterialId == grp.Key).Sum(b => b.WipQty);
+                            if (currentWip < needReverse)
+                            {
+                                wouldExhaustWip = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (blocksCompletionQty || wouldExhaustWip)
+                {
+                    throw new BizException(
+                        $"工单「{wo.WoNo}」存在已审核完工入库单（{crNos}），请先反审核完工入库单后再冲回报工",
+                        StatusCodes.Status422UnprocessableEntity,
+                        StatusCodes.Status422UnprocessableEntity);
+                }
+            }
         }
 
         var updatedWo = await workOrderService.ApplyOperationReportAsync(new ApplyOperationReportRequest

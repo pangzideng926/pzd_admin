@@ -7,6 +7,8 @@ using Admin.Server.Features.Inventory.Dtos;
 using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.Inventory.Services;
 using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.Mes.Completion.Entities;
+using Admin.Server.Features.Mes.Execution.Entities;
 using Admin.Server.Features.Mes.Materials.Entities;
 using Admin.Server.Features.Mes.WorkOrders.Entities;
 using Admin.Server.Features.Mes.WorkOrders.Services;
@@ -729,6 +731,8 @@ public sealed class MesMaterialService(
                 .Where(l => l.TenantId == tenantId && l.IssueId == issue.Id && !l.IsDeleted)
                 .OrderBy(l => l.LineNo)
                 .ToListAsync(ct);
+
+            await EnsureIssueUnauditAllowedAsync(tenantId, wo, lines, ct);
 
             var revResult = await postingKernel.PostAsync(new PostingBatchRequest
             {
@@ -1931,6 +1935,119 @@ public sealed class MesMaterialService(
                .Where(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted)
                .FirstAsync(ct)
            ?? throw new BizException("生产退料单不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+    private async Task EnsureIssueUnauditAllowedAsync(
+        long tenantId,
+        MesWorkOrder wo,
+        IReadOnlyList<MesProdIssueLine> lines,
+        CancellationToken ct)
+    {
+        if (db.DbMaintenance.IsAnyTable("mes_completion_receipt", false))
+        {
+            var auditedReceipts = await db.Queryable<MesCompletionReceipt>()
+                .Where(r => r.TenantId == tenantId
+                            && !r.IsDeleted
+                            && r.WorkOrderId == wo.Id
+                            && r.DocStatus == MesCompletionDocStatuses.Audited)
+                .OrderBy(r => r.ReceiptNo)
+                .Select(r => r.ReceiptNo)
+                .ToListAsync(ct);
+
+            if (auditedReceipts.Count > 0)
+            {
+                var receiptList = string.Join("、", auditedReceipts.Distinct());
+                throw new BizException(
+                    $"工单「{wo.WoNo}」存在已审核完工入库单（{receiptList}），禁止反审核领/补料单，请先反审核完工入库单",
+                    StatusCodes.Status422UnprocessableEntity,
+                    StatusCodes.Status422UnprocessableEntity);
+            }
+        }
+
+        if (!db.DbMaintenance.IsAnyTable("mes_report", false))
+        {
+            return;
+        }
+
+        var allReports = await db.Queryable<MesReport>()
+            .Where(r => r.TenantId == tenantId
+                        && !r.IsDeleted
+                        && r.WorkOrderId == wo.Id
+                        && !r.IsReversed)
+            .OrderBy(r => r.ReportNo)
+            .ToListAsync(ct);
+
+        var activeReports = allReports
+            .Where(r => string.Equals(r.ActionType, MesReportActionTypes.Complete, StringComparison.OrdinalIgnoreCase)
+                        && (r.GoodQty + r.NgQty + r.ScrapQty) > 0m)
+            .ToList();
+
+        if (activeReports.Count == 0)
+        {
+            return;
+        }
+
+        var reportedQty = activeReports
+            .GroupBy(r => r.WoOperationId)
+            .Max(g => g.Sum(r => r.GoodQty + r.NgQty + r.ScrapQty));
+
+        var woMats = await db.Queryable<MesWorkOrderMaterial>()
+            .Where(m => m.TenantId == tenantId && m.WorkOrderId == wo.Id && !m.IsDeleted)
+            .ToListAsync(ct);
+
+        if (woMats.Count == 0)
+        {
+            return;
+        }
+
+        var woMatMap = woMats.ToDictionary(m => m.Id);
+        var thisQtyByWoMat = new Dictionary<long, decimal>();
+        foreach (var line in lines)
+        {
+            var woMat = line.WoMaterialId is > 0 && woMatMap.TryGetValue(line.WoMaterialId.Value, out var found)
+                ? found
+                : woMats.FirstOrDefault(m => m.MaterialId == line.MaterialId);
+
+            if (woMat is null)
+            {
+                continue;
+            }
+
+            thisQtyByWoMat[woMat.Id] = thisQtyByWoMat.GetValueOrDefault(woMat.Id, 0m) + line.Qty;
+        }
+
+        var pickEntries = thisQtyByWoMat
+            .Where(kv => string.Equals(woMatMap[kv.Key].IssueMode, BomIssueModes.Pick, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (pickEntries.Count == 0)
+        {
+            return;
+        }
+
+        var checkMatIds = pickEntries.Select(kv => woMatMap[kv.Key].MaterialId).Distinct().ToList();
+        var matCodeMap = (await db.Queryable<MdMaterial>()
+                .Where(m => m.TenantId == tenantId && !m.IsDeleted && checkMatIds.Contains(m.Id))
+                .Select(m => new { m.Id, m.Code })
+                .ToListAsync(ct))
+            .ToDictionary(m => m.Id, m => m.Code);
+
+        var reportNos = string.Join("、", activeReports.Select(r => r.ReportNo).Distinct());
+        foreach (var (woMatId, thisQty) in pickEntries)
+        {
+            var woMat = woMatMap[woMatId];
+            var netIssuedAfter = Math.Round(woMat.IssuedQty - woMat.ReturnedQty - thisQty, 6, MidpointRounding.AwayFromZero);
+            var theoreticalRequired = Math.Round(woMat.UnitQty * (1m + woMat.ScrapRate) * reportedQty, 6, MidpointRounding.AwayFromZero);
+
+            if (theoreticalRequired > 0m && netIssuedAfter < theoreticalRequired)
+            {
+                var matCode = matCodeMap.GetValueOrDefault(woMat.MaterialId, woMat.MaterialId.ToString());
+                throw new BizException(
+                    $"工单「{wo.WoNo}」存在未冲回的完工报工记录（{reportNos}），子件「{matCode}」反审核后净领料量（{netIssuedAfter:0.####}）将小于已报工产出所需理论投料量（{theoreticalRequired:0.####}），请先冲回报工单后再反审核领料",
+                    StatusCodes.Status422UnprocessableEntity,
+                    StatusCodes.Status422UnprocessableEntity);
+            }
+        }
+    }
 
     private static string? NormalizeOptional(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
