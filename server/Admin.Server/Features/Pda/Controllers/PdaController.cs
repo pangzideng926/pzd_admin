@@ -106,7 +106,21 @@ public sealed class PdaController(
         CancellationToken ct)
     {
         var key = idempotencyService.RequireIdempotencyKey(Request);
-        return ApiResult.Ok(await pdaAppService.SubmitStocktakeCountAsync(planId, request, key, Response, ct));
+        var result = await pdaAppService.SubmitStocktakeCountAsync(planId, request, key, Response, ct);
+        return ApiResult.Ok(result, result.Message ?? "ok");
+    }
+
+    [HttpPost("stocktake/diffs/{diffId:long}/audit")]
+    [Permission("lc:stk_diff:audit")]
+    [OpLog("PDA盘点差异单审核", "PDA作业")]
+    public async Task<ApiResult<PdaCommandResponseDto<DocumentCommandResult>>> AuditStocktakeDiff(
+        long diffId,
+        [FromBody] PdaAuditStocktakeDiffRequest? request,
+        CancellationToken ct)
+    {
+        var key = idempotencyService.RequireIdempotencyKey(Request);
+        var result = await pdaAppService.AuditStocktakeDiffAsync(diffId, request, key, Response, ct);
+        return ApiResult.Ok(result, result.Message ?? "ok");
     }
 
     [HttpPost("barcodes/generate")]

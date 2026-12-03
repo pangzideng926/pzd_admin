@@ -498,6 +498,8 @@ public sealed class StocktakePlanLifecycleExtension(
             var absDiff = Math.Abs(diffQty);
             var diffType = diffQty > 0m ? StocktakeDiffTypes.Gain : StocktakeDiffTypes.Loss;
             var recountRequired = threshold > 0m && absDiff > threshold;
+            var lineDiffReason = StocktakeFieldHelper.ReadString(planLine.ExtraFields, "diff_reason")
+                ?? (string.IsNullOrWhiteSpace(planLine.Remark) ? null : planLine.Remark.Trim());
 
             diffLines.Add(new WmsStkDiffLine
             {
@@ -529,7 +531,8 @@ public sealed class StocktakePlanLifecycleExtension(
                 DiffQty = diffQty,
                 DiffType = diffType,
                 RecountRequired = recountRequired,
-                Remark = planLine.Remark
+                DiffReason = lineDiffReason,
+                Remark = string.IsNullOrWhiteSpace(planLine.Remark) ? lineDiffReason : planLine.Remark
             });
 
             links.Add(new LcDocLink

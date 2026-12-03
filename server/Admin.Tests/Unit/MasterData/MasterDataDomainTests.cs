@@ -361,7 +361,7 @@ public sealed class MasterDataDomainTests
         var provider = new MasterDataParamDefinitionProvider();
         var defs = provider.GetDefinitions().ToList();
 
-        defs.Should().HaveCount(8);
+        defs.Should().HaveCount(9);
         var byKey = defs.ToDictionary(d => d.Key, StringComparer.Ordinal);
 
         byKey.Keys.Should().BeEquivalentTo(
@@ -373,7 +373,8 @@ public sealed class MasterDataDomainTests
             "doc.allow_over_issue",
             "qm.recheck_max_times",
             "barcode.container_allow_mixed",
-            "stocktake.recount_threshold"
+            "stocktake.recount_threshold",
+            "stocktake.blind_count"
         ]);
 
         byKey["inv.over_receipt_percent"].ValueType.Should().Be(ParamValueTypes.Decimal);
@@ -396,6 +397,9 @@ public sealed class MasterDataDomainTests
         byKey["qm.recheck_max_times"].ValueType.Should().Be(ParamValueTypes.Int);
         byKey["barcode.container_allow_mixed"].ValueType.Should().Be(ParamValueTypes.Bool);
         byKey["stocktake.recount_threshold"].ValueType.Should().Be(ParamValueTypes.Decimal);
+        byKey["stocktake.blind_count"].ValueType.Should().Be(ParamValueTypes.Bool);
+        byKey["stocktake.blind_count"].DefaultValue.Should().Be("false");
+        byKey["stocktake.blind_count"].Scopes.Should().ContainInOrder(ParamScopeTypes.Warehouse, ParamScopeTypes.Global);
 
         defs.Should().AllSatisfy(d => d.Description.Should().NotBeNullOrWhiteSpace());
     }

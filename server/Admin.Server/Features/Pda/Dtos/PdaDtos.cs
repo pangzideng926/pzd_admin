@@ -18,6 +18,8 @@ public sealed class PdaCommandResponseDto<T>
     public string CommandType { get; init; } = string.Empty;
     public DateTime ExecutedAt { get; init; }
     public string? DocNo { get; set; }
+    public long? DiffDocId { get; set; }
+    public string? DiffDocNo { get; set; }
     public string? Message { get; set; }
     public T Data { get; init; } = default!;
     public IReadOnlyList<BcBarcodeDto> GeneratedBarcodes { get; init; } = [];
@@ -32,6 +34,7 @@ public sealed class PdaSystemParamsDto
     public string InvFifoLevel { get; init; } = "none";
     public decimal StocktakeRecountThreshold { get; init; }
     public bool ScrapPdaRequireApproval { get; set; }
+    public bool StocktakeBlindCount { get; set; }
 }
 
 /// <summary>
@@ -357,6 +360,7 @@ public sealed class PdaStocktakeCountLineRequest
     public long LineId { get; set; }
     public decimal? FirstCountQty { get; set; }
     public decimal? RecountQty { get; set; }
+    public string? DiffReason { get; set; }
     public string? Remark { get; set; }
 }
 
@@ -367,8 +371,37 @@ public sealed class PdaStocktakeCountRequest
 {
     public int? ExpectedVersion { get; set; }
     public bool Submit { get; set; }
+    public string? DiffReason { get; set; }
     public string? Remark { get; set; }
     public List<PdaStocktakeCountLineRequest> Lines { get; set; } = [];
+}
+
+/// <summary>
+/// PDA 盘点提交附加结果（携带自动生成的差异单 ID 与单号）。
+/// </summary>
+public sealed class PdaStocktakeCountResultDto
+{
+    public long? DiffDocId { get; init; }
+    public string? DiffDocNo { get; init; }
+}
+
+/// <summary>
+/// PDA 盘点差异单审核请求（<c>POST /api/v1/pda/stocktake/diffs/{diffId}/audit</c>）。
+/// </summary>
+public sealed class PdaAuditStocktakeDiffRequest
+{
+    public int? ExpectedVersion { get; set; }
+    public string? DiffReason { get; set; }
+    public List<PdaStocktakeDiffReasonLine>? Lines { get; set; }
+}
+
+/// <summary>
+/// PDA 盘点差异单审核行级差异原因补录项。
+/// </summary>
+public sealed class PdaStocktakeDiffReasonLine
+{
+    public long LineId { get; set; }
+    public string? DiffReason { get; set; }
 }
 
 /// <summary>PDA 仓库精简选项 DTO。</summary>

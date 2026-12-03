@@ -102,6 +102,7 @@ public sealed partial class PdaAppService(
         var fifoLevel = await ReadParamWithFallbackAsync("inv.fifo_level", "none", ct);
         var recountThreshold = await ReadParamWithFallbackAsync("stocktake.recount_threshold", 0m, ct);
         var scrapPdaRequireApproval = await ReadParamWithFallbackAsync(InventoryParamKeys.ScrapPdaRequireApproval, false, ct);
+        var stocktakeBlindCount = await ReadParamWithFallbackAsync(StocktakeParamKeys.BlindCount, false, ct);
 
         return new PdaBootstrapDto
         {
@@ -126,7 +127,8 @@ public sealed partial class PdaAppService(
                 DocAutoAudit = docAutoAudit,
                 InvFifoLevel = string.IsNullOrWhiteSpace(fifoLevel) ? "none" : fifoLevel,
                 StocktakeRecountThreshold = recountThreshold,
-                ScrapPdaRequireApproval = scrapPdaRequireApproval
+                ScrapPdaRequireApproval = scrapPdaRequireApproval,
+                StocktakeBlindCount = stocktakeBlindCount
             },
             EnableMes = enableMes
         };
@@ -1077,6 +1079,8 @@ public sealed partial class PdaAppService(
                 var doc = await documentCommands.GetByIdAsync(StocktakeDocTypes.Plan, planId, ct)
                     ?? throw new BizException("盘点计划单不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
 
+                var headerDiffReason = string.IsNullOrWhiteSpace(request.DiffReason) ? null : request.DiffReason.Trim();
+
                 if (request.Lines is { Count: > 0 })
                 {
                     var lineMap = doc.Lines.ToDictionary(l => l.Id);
@@ -1097,7 +1101,15 @@ public sealed partial class PdaAppService(
                             target.ExtraFields["recount_qty"] = reqLine.RecountQty.Value;
                         }
 
-                        if (!string.IsNullOrWhiteSpace(reqLine.Remark))
+                        var lineDiffReason = !string.IsNullOrWhiteSpace(reqLine.DiffReason)
+                            ? reqLine.DiffReason.Trim()
+                            : headerDiffReason;
+                        if (!string.IsNullOrWhiteSpace(lineDiffReason))
+                        {
+                            target.ExtraFields["diff_reason"] = lineDiffReason;
+                            target.Remark = lineDiffReason;
+                        }
+                        else if (!string.IsNullOrWhiteSpace(reqLine.Remark))
                         {
                             target.Remark = reqLine.Remark.Trim();
                         }
@@ -1116,6 +1128,8 @@ public sealed partial class PdaAppService(
                     ExpectedVersion = request.ExpectedVersion ?? doc.Version
                 }, ct);
 
+                long? diffDocId = null;
+                string? diffDocNo = null;
                 if (request.Submit)
                 {
                     res = await documentCommands.ExecuteActionAsync(new DocumentActionRequest
@@ -1124,12 +1138,179 @@ public sealed partial class PdaAppService(
                         DocumentId = planId,
                         Action = DocAction.Execute,
                         ExpectedVersion = res.Document.Version,
-                        Opinion = request.Remark,
-                        Reason = request.Remark
+                        Opinion = request.Remark ?? headerDiffReason,
+                        Reason = request.Remark ?? headerDiffReason
+                    }, ct);
+
+                    var tenantId = res.Document.TenantId > 0 ? res.Document.TenantId : ResolveTenantId();
+                    var planHdr = await db.Queryable<WmsStkPlanHeader>()
+                        .Where(h => h.Id == planId && h.TenantId == tenantId && !h.IsDeleted)
+                        .Select(h => new { h.DiffDocId })
+                        .FirstAsync(ct);
+
+                    if (planHdr?.DiffDocId is > 0)
+                    {
+                        var diffHdr = await db.Queryable<WmsStkDiffHeader>()
+                            .Where(d => d.Id == planHdr.DiffDocId.Value && d.TenantId == tenantId && !d.IsDeleted)
+                            .Select(d => new { d.Id, d.DocNo })
+                            .FirstAsync(ct);
+
+                        diffDocId = diffHdr?.Id ?? planHdr.DiffDocId.Value;
+                        diffDocNo = diffHdr?.DocNo;
+                        res.Document.ExtraFields["diff_doc_id"] = diffDocId;
+                        if (!string.IsNullOrWhiteSpace(diffDocNo))
+                        {
+                            res.Document.ExtraFields["diff_doc_no"] = diffDocNo;
+                        }
+                    }
+                }
+
+                return new DocumentCommandResult
+                {
+                    Document = res.Document,
+                    Duplicated = res.Duplicated,
+                    AutoAudited = res.AutoAudited,
+                    PostingId = res.PostingId,
+                    ReversedPostingId = res.ReversedPostingId,
+                    Warnings = res.Warnings,
+                    Data = new PdaStocktakeCountResultDto
+                    {
+                        DiffDocId = diffDocId,
+                        DiffDocNo = diffDocNo
+                    }
+                };
+            },
+            response,
+            ct);
+    }
+
+    public async Task<PdaCommandResponseDto<DocumentCommandResult>> AuditStocktakeDiffAsync(
+        long diffId,
+        PdaAuditStocktakeDiffRequest? request,
+        string idempotencyKey,
+        HttpResponse? response = null,
+        CancellationToken ct = default)
+    {
+        await EnsurePermissionAsync($"lc:{StocktakeDocTypes.Diff}:{PermissionActions.Audit}", ct);
+        var body = request ?? new PdaAuditStocktakeDiffRequest();
+
+        return await idempotencyService.ExecuteIdempotentAsync(
+            StocktakeDocTypes.Diff,
+            "pda:stocktake:diff:audit",
+            idempotencyKey,
+            null,
+            async () =>
+            {
+                var def = docTypeRegistry.GetRequired(StocktakeDocTypes.Diff);
+                var doc = await documentCommands.GetByIdAsync(def.Code, diffId, ct)
+                    ?? throw new BizException("盘点差异单不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+
+                EnsureDocumentWarehouseAccess(doc);
+
+                if (doc.DocStatus is DocStatuses.Audited or DocStatuses.Closed)
+                {
+                    throw new BizException($"盘点差异单「{doc.DocNo}」已审核，不能重复审核", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                }
+
+                if (body.ExpectedVersion.HasValue && doc.Version != body.ExpectedVersion.Value)
+                {
+                    throw new BizException("单据已被他人修改，请刷新后重试", StatusCodes.Status409Conflict, StatusCodes.Status409Conflict);
+                }
+
+                var headerReason = string.IsNullOrWhiteSpace(body.DiffReason) ? null : body.DiffReason.Trim();
+                var anyLineModified = false;
+
+                if (body.Lines is { Count: > 0 })
+                {
+                    var lineMap = doc.Lines.ToDictionary(l => l.Id);
+                    foreach (var reqLine in body.Lines)
+                    {
+                        if (!lineMap.TryGetValue(reqLine.LineId, out var target))
+                        {
+                            throw new BizException($"盘点差异明细行 {reqLine.LineId} 不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(reqLine.DiffReason))
+                        {
+                            var reason = reqLine.DiffReason.Trim();
+                            target.ExtraFields["diff_reason"] = reason;
+                            if (string.IsNullOrWhiteSpace(target.Remark))
+                            {
+                                target.Remark = reason;
+                            }
+                            anyLineModified = true;
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(headerReason))
+                {
+                    foreach (var line in doc.Lines)
+                    {
+                        var existingReason = ReadExtraString(line.ExtraFields, "diff_reason");
+                        if (string.IsNullOrWhiteSpace(existingReason) || existingReason.Length < 4)
+                        {
+                            line.ExtraFields["diff_reason"] = headerReason;
+                            if (string.IsNullOrWhiteSpace(line.Remark))
+                            {
+                                line.Remark = headerReason;
+                            }
+                            anyLineModified = true;
+                        }
+                    }
+                }
+
+                DocumentCommandResult? latestRes = null;
+                if (anyLineModified)
+                {
+                    if (doc.DocStatus == DocStatuses.Confirmed && doc.CanTransition(def.States, DocAction.Unconfirm))
+                    {
+                        var unconfirmRes = await documentCommands.ExecuteActionAsync(new DocumentActionRequest
+                        {
+                            DocType = def.Code,
+                            DocumentId = diffId,
+                            Action = DocAction.Unconfirm,
+                            ExpectedVersion = doc.Version
+                        }, ct);
+                        doc.DocStatus = unconfirmRes.Document.DocStatus;
+                        doc.Version = unconfirmRes.Document.Version;
+                    }
+
+                    latestRes = await documentCommands.SaveAsync(new DocumentSaveRequest
+                    {
+                        DocType = def.Code,
+                        Document = doc,
+                        ExpectedVersion = doc.Version
+                    }, ct);
+                    doc = latestRes.Document;
+                }
+
+                if (doc.DocStatus == DocStatuses.Draft && doc.CanTransition(def.States, DocAction.Confirm))
+                {
+                    latestRes = await documentCommands.ExecuteActionAsync(new DocumentActionRequest
+                    {
+                        DocType = def.Code,
+                        DocumentId = diffId,
+                        Action = DocAction.Confirm,
+                        ExpectedVersion = doc.Version
+                    }, ct);
+                    doc = latestRes.Document;
+                }
+
+                if (doc.DocStatus == DocStatuses.Confirmed && doc.CanTransition(def.States, DocAction.Audit))
+                {
+                    latestRes = await documentCommands.ExecuteActionAsync(new DocumentActionRequest
+                    {
+                        DocType = def.Code,
+                        DocumentId = diffId,
+                        Action = DocAction.Audit,
+                        ExpectedVersion = doc.Version,
+                        Opinion = headerReason,
+                        Reason = headerReason
                     }, ct);
                 }
 
-                return res;
+                return latestRes ?? new DocumentCommandResult { Document = doc };
             },
             response,
             ct);

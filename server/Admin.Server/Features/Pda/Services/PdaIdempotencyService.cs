@@ -132,7 +132,7 @@ public sealed class PdaIdempotencyService(
 
             var (data, generatedBarcodes, message) = await action();
             var now = _timeProvider.GetUtcNow().UtcDateTime;
-            var docNo = ResolveDocNo(data);
+            var (docNo, diffDocId, diffDocNo) = ResolveDocMetadata(data);
 
             var snapshot = new PdaCommandResponseDto<T>
             {
@@ -141,6 +141,8 @@ public sealed class PdaIdempotencyService(
                 CommandType = cmdType,
                 ExecutedAt = now,
                 DocNo = docNo,
+                DiffDocId = diffDocId,
+                DiffDocNo = diffDocNo,
                 Message = message,
                 Data = data,
                 GeneratedBarcodes = generatedBarcodes ?? []
@@ -279,13 +281,16 @@ public sealed class PdaIdempotencyService(
                 return null;
             }
 
+            var (fallbackDocNo, fallbackDiffId, fallbackDiffNo) = ResolveDocMetadata(stored.Data);
             return new PdaCommandResponseDto<T>
             {
                 Duplicated = true,
                 IdempotencyKey = existing.IdempotencyKey,
                 CommandType = existing.CommandType,
                 ExecutedAt = existing.CreatedAt,
-                DocNo = !string.IsNullOrWhiteSpace(stored.DocNo) ? stored.DocNo : ResolveDocNo(stored.Data),
+                DocNo = !string.IsNullOrWhiteSpace(stored.DocNo) ? stored.DocNo : fallbackDocNo,
+                DiffDocId = stored.DiffDocId ?? fallbackDiffId,
+                DiffDocNo = !string.IsNullOrWhiteSpace(stored.DiffDocNo) ? stored.DiffDocNo : fallbackDiffNo,
                 Message = stored.Message,
                 Data = stored.Data,
                 GeneratedBarcodes = stored.GeneratedBarcodes ?? []
@@ -346,8 +351,19 @@ public sealed class PdaIdempotencyService(
             Message = "服务端未收到该笔提交记录，确认后可重新作业"
         };
 
-    private static string? ResolveDocNo<T>(T data)
-        => data is DocumentCommandResult docCmd && !string.IsNullOrWhiteSpace(docCmd.Document?.DocNo)
-            ? docCmd.Document.DocNo
-            : null;
+    private static (string? DocNo, long? DiffDocId, string? DiffDocNo) ResolveDocMetadata<T>(T data)
+    {
+        if (data is DocumentCommandResult docCmd)
+        {
+            var mainDocNo = !string.IsNullOrWhiteSpace(docCmd.Document?.DocNo) ? docCmd.Document.DocNo : null;
+            if (docCmd.Data is PdaStocktakeCountResultDto stkRes)
+            {
+                var docNo = !string.IsNullOrWhiteSpace(stkRes.DiffDocNo) ? stkRes.DiffDocNo : mainDocNo;
+                return (docNo, stkRes.DiffDocId, stkRes.DiffDocNo);
+            }
+            return (mainDocNo, null, null);
+        }
+
+        return (null, null, null);
+    }
 }

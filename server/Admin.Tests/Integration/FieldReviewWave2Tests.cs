@@ -577,4 +577,304 @@ public sealed class FieldReviewWave2Tests
             .GetProperty("data").GetProperty("data").GetProperty("document").GetProperty("docStatus").GetInt32()
             .Should().Be(DocStatuses.Audited);
     }
+
+    // ==================== #112: 盘点盲盘参数 + 差异原因透传 + PDA 差异单审核接口 ====================
+
+    [Fact]
+    public async Task Stocktake_BlindCountParam_DiffReasonPropagation_And_PdaDiffAudit_ShouldWorkEndToEnd()
+    {
+        using var app = new Wave2AppFactory();
+        await app.InitializeAsync();
+        var fx = await SeedFixtureAsync(app);
+        using var client = app.CreateClient();
+        var token = await LoginAppAsync(client);
+
+        // 1. bootstrap 默认 stocktakeBlindCount = false；设置为 true 后返回 true
+        var boot1 = JsonSerializer.Deserialize<JsonElement>(
+            await (await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/pda/bootstrap", token))).Content.ReadAsStringAsync(),
+            JsonOptions).GetProperty("data").GetProperty("params");
+        boot1.GetProperty("stocktakeBlindCount").GetBoolean().Should().BeFalse();
+
+        await SetParamAsync(app, fx.TenantId, StocktakeParamKeys.BlindCount, "true", ParamScopeTypes.Global, 0);
+        var boot2 = JsonSerializer.Deserialize<JsonElement>(
+            await (await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/pda/bootstrap", token))).Content.ReadAsStringAsync(),
+            JsonOptions).GetProperty("data").GetProperty("params");
+        boot2.GetProperty("stocktakeBlindCount").GetBoolean().Should().BeTrue();
+
+        // 2. 准备库存（Wh1/Loc1 账面 10 件）并创建下发盘点计划单
+        var inRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/oth_in/submit",
+            token,
+            new
+            {
+                warehouseId = fx.Wh1Id,
+                submitAndExecute = true,
+                lines = new[]
+                {
+                    new { sort = 1, materialId = fx.ItemMaterialId, uomId = fx.UomId, qty = 10m, warehouseId = fx.Wh1Id, locationId = fx.Loc1Id }
+                }
+            },
+            $"in-stk-{Guid.NewGuid():N}"));
+        inRes.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var planRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            "/api/v1/pda/documents/stk_plan/submit",
+            token,
+            new
+            {
+                warehouseId = fx.Wh1Id,
+                submitAndExecute = true,
+                extraFields = new Dictionary<string, object?>
+                {
+                    ["scope"] = StocktakeScopes.Full,
+                    ["freeze_enabled"] = false
+                }
+            },
+            $"plan-112-{Guid.NewGuid():N}"));
+        var planRaw = await planRes.Content.ReadAsStringAsync();
+        planRes.StatusCode.Should().Be(HttpStatusCode.OK, planRaw);
+        var planId = ReadLong(JsonSerializer.Deserialize<JsonElement>(planRaw, JsonOptions)
+            .GetProperty("data").GetProperty("data").GetProperty("document").GetProperty("id"));
+
+        var planDetail = JsonSerializer.Deserialize<JsonElement>(
+            await (await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/pda/documents/stk_plan/{planId}", token))).Content.ReadAsStringAsync(),
+            JsonOptions).GetProperty("data");
+        var planLineId = ReadLong(planDetail.GetProperty("lines")[0].GetProperty("line").GetProperty("id"));
+
+        // 3. 提交实盘数量=7（差异 -3），携带行级 diffReason（先验证回退整单 diffReason 或行级 diffReason）
+        var countRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/pda/stocktake/{planId}/count",
+            token,
+            new
+            {
+                submit = true,
+                diffReason = "整单默认差异原因",
+                remark = "PDA盲盘录入提交",
+                lines = new[]
+                {
+                    new { lineId = planLineId, firstCountQty = 7m, diffReason = "货位损耗少盘三件" }
+                }
+            },
+            $"cnt-112-{Guid.NewGuid():N}"));
+        var countRaw = await countRes.Content.ReadAsStringAsync();
+        countRes.StatusCode.Should().Be(HttpStatusCode.OK, countRaw);
+        var countWrapper = JsonSerializer.Deserialize<JsonElement>(countRaw, JsonOptions).GetProperty("data");
+        countWrapper.GetProperty("docNo").GetString().Should().NotBeNullOrWhiteSpace();
+        var diffDocId = ReadLong(countWrapper.GetProperty("diffDocId"));
+        var diffDocNo = countWrapper.GetProperty("diffDocNo").GetString()!;
+        diffDocId.Should().BeGreaterThan(0);
+        diffDocNo.Should().NotBeNullOrWhiteSpace();
+
+        long diffLineId;
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var planLine = await db.Queryable<WmsStkPlanLine>().FirstAsync(l => l.Id == planLineId);
+                planLine.Remark.Should().Be("货位损耗少盘三件");
+
+                var diffHdr = await db.Queryable<WmsStkDiffHeader>().FirstAsync(h => h.Id == diffDocId);
+                diffHdr.Should().NotBeNull();
+                diffHdr.DocNo.Should().Be(diffDocNo);
+                diffHdr.DocStatus.Should().Be(DocStatuses.Draft);
+
+                var diffLine = await db.Queryable<WmsStkDiffLine>().FirstAsync(l => l.HeaderId == diffDocId && !l.IsDeleted);
+                diffLine.DiffReason.Should().Be("货位损耗少盘三件");
+                diffLine.Remark.Should().Be("货位损耗少盘三件");
+                diffLineId = diffLine.Id;
+            }
+        }
+
+        // 4. 校验 PDA 差异单审核接口：缺 Idempotency-Key -> 400；缺权限 -> 403
+        var missingKeyAudit = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/pda/stocktake/diffs/{diffDocId}/audit",
+            token,
+            new { diffReason = "复核确认差异原因" }));
+        missingKeyAudit.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var noPermToken = await CreateScopedUserTokenAsync(app, client, fx, ["lc:stk_diff:select"]);
+        var noPermAudit = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/pda/stocktake/diffs/{diffDocId}/audit",
+            noPermToken,
+            new { diffReason = "无权限尝试审核" },
+            $"diff-noperm-{Guid.NewGuid():N}"));
+        noPermAudit.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        // 5. 正式调用 PDA 差异单审核接口（补齐最新差异原因）-> Draft -> Confirm -> Audit，生成调整单
+        var auditKey = $"diff-audit-{Guid.NewGuid():N}";
+        var auditPayload = new
+        {
+            diffReason = "表头兜底差异原因",
+            lines = new[]
+            {
+                new { lineId = diffLineId, diffReason = "PDA复核确认实盘少货3件" }
+            }
+        };
+        var auditRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/pda/stocktake/diffs/{diffDocId}/audit",
+            token,
+            auditPayload,
+            auditKey));
+        var auditRaw = await auditRes.Content.ReadAsStringAsync();
+        auditRes.StatusCode.Should().Be(HttpStatusCode.OK, auditRaw);
+        var auditWrapper = JsonSerializer.Deserialize<JsonElement>(auditRaw, JsonOptions).GetProperty("data");
+        auditWrapper.GetProperty("duplicated").GetBoolean().Should().BeFalse();
+        auditWrapper.GetProperty("docNo").GetString().Should().Be(diffDocNo);
+        var auditedDiffDoc = auditWrapper.GetProperty("data").GetProperty("document");
+        auditedDiffDoc.GetProperty("docStatus").GetInt32().Should().Be(DocStatuses.Audited);
+
+        // 幂等重放
+        var replayRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/pda/stocktake/diffs/{diffDocId}/audit",
+            token,
+            auditPayload,
+            auditKey));
+        replayRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var replayWrapper = JsonSerializer.Deserialize<JsonElement>(await replayRes.Content.ReadAsStringAsync(), JsonOptions).GetProperty("data");
+        replayWrapper.GetProperty("duplicated").GetBoolean().Should().BeTrue();
+        replayWrapper.GetProperty("docNo").GetString().Should().Be(diffDocNo);
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var diffLine = await db.Queryable<WmsStkDiffLine>().FirstAsync(l => l.Id == diffLineId);
+                diffLine.DiffReason.Should().Be("PDA复核确认实盘少货3件");
+
+                var diffHdr = await db.Queryable<WmsStkDiffHeader>().FirstAsync(h => h.Id == diffDocId);
+                diffHdr.DocStatus.Should().Be(DocStatuses.Audited);
+                diffHdr.AdjustDocId.Should().BeGreaterThan(0);
+
+                var adjHdr = await db.Queryable<WmsStkAdjustHeader>().FirstAsync(a => a.Id == diffHdr.AdjustDocId);
+                adjHdr.Should().NotBeNull();
+                var adjLine = await db.Queryable<WmsStkAdjustLine>().FirstAsync(l => l.HeaderId == adjHdr.Id && !l.IsDeleted);
+                adjLine.DiffReason.Should().Be("PDA复核确认实盘少货3件");
+            }
+        }
+    }
+
+    private static async Task<string> CreateScopedUserTokenAsync(
+        Wave2AppFactory app,
+        HttpClient client,
+        Wave2Fixture fx,
+        IEnumerable<string> permissionCodes,
+        IReadOnlyList<long>? allowedWarehouseIds = null)
+    {
+        var account = $"w2usr_{Guid.NewGuid():N}"[..16];
+        var permSet = permissionCodes.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            using (db.WithoutDataScopeFilter())
+            {
+                var now = DateTime.UtcNow;
+                var role = new SysRole
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    Code = $"R2-{Guid.NewGuid():N}"[..14],
+                    Name = "Wave2测试角色",
+                    DataScope = DataScopeType.All,
+                    Status = 1,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                await db.Insertable(role).ExecuteCommandAsync();
+
+                var user = new SysUser
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    OrgId = fx.OrgId,
+                    Account = account,
+                    Name = account,
+                    PasswordHash = BCrypt.Net.BCrypt.HashPassword("User@123456"),
+                    Status = 1,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                await db.Insertable(user).ExecuteCommandAsync();
+
+                var whIdsToGrant = allowedWarehouseIds ?? [fx.Wh1Id, fx.Wh2Id];
+                var userWarehouses = whIdsToGrant.Select(whId => new SysUserWarehouse
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    UserId = user.Id,
+                    WarehouseId = whId,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                }).ToList();
+                if (userWarehouses.Count > 0)
+                {
+                    await db.Insertable(userWarehouses).ExecuteCommandAsync();
+                }
+
+                await db.Insertable(new SysUserRole
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    UserId = user.Id,
+                    RoleId = role.Id,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                }).ExecuteCommandAsync();
+
+                var menus = await db.Queryable<SysMenu>()
+                    .Where(m => !m.IsDeleted && m.PermissionCode != null && permSet.Contains(m.PermissionCode))
+                    .ToListAsync();
+
+                var existingTenantMenus = (await db.Queryable<SysTenantMenu>()
+                        .Where(tm => tm.TenantId == fx.TenantId && !tm.IsDeleted)
+                        .Select(tm => tm.MenuId)
+                        .ToListAsync())
+                    .ToHashSet();
+
+                var missingTenantMenus = menus
+                    .Where(m => !existingTenantMenus.Contains(m.Id))
+                    .Select(m => new SysTenantMenu
+                    {
+                        Id = SnowFlakeSingle.Instance.NextId(),
+                        TenantId = fx.TenantId,
+                        MenuId = m.Id,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    })
+                    .ToList();
+                if (missingTenantMenus.Count > 0)
+                {
+                    await db.Insertable(missingTenantMenus).ExecuteCommandAsync();
+                }
+
+                var roleMenus = menus.Select(m => new SysRoleMenu
+                {
+                    Id = SnowFlakeSingle.Instance.NextId(),
+                    TenantId = fx.TenantId,
+                    RoleId = role.Id,
+                    MenuId = m.Id,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                }).ToList();
+                if (roleMenus.Count > 0)
+                {
+                    await db.Insertable(roleMenus).ExecuteCommandAsync();
+                }
+            }
+        }
+
+        return await LoginAppAsync(client, account, "User@123456");
+    }
 }

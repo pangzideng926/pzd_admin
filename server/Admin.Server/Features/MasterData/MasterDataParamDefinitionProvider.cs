@@ -94,5 +94,14 @@ public sealed class MasterDataParamDefinitionProvider : IParamDefinitionProvider
             DefaultValue: "0",
             Scopes: [ParamScopeTypes.Warehouse, ParamScopeTypes.Global],
             Description: "盘点差异绝对值或比例超过该阈值时必须完成复盘后才能审批");
+
+        yield return new ParamDefinition(
+            Key: "stocktake.blind_count",
+            Name: "PDA 盘点启用盲盘模式",
+            Module: "仓储库存",
+            ValueType: ParamValueTypes.Bool,
+            DefaultValue: "false",
+            Scopes: [ParamScopeTypes.Warehouse, ParamScopeTypes.Global],
+            Description: "开启后 PDA 盘点录入隐藏账面数量");
     }
 }

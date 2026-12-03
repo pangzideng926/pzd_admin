@@ -94,6 +94,7 @@ public static class StocktakeDiffTypes
 public static class StocktakeParamKeys
 {
     public const string RecountThreshold = "stocktake.recount_threshold";
+    public const string BlindCount = "stocktake.blind_count";
 }
 
 /// <summary>
