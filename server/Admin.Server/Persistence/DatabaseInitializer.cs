@@ -3,7 +3,9 @@ using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.LowCode.Entities;
 using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.MasterData.Entities;
+using Admin.Server.Features.Mes.Completion.Entities;
 using Admin.Server.Features.Mes.Entities;
+using Admin.Server.Features.Mes.Equipment.Entities;
 using Admin.Server.Features.Mes.Execution.Entities;
 using Admin.Server.Features.Mes.Materials.Entities;
 using Admin.Server.Features.Mes.WorkOrders.Entities;
@@ -11,6 +13,7 @@ using Admin.Server.Features.Print.Entities;
 using Admin.Server.Features.Quality.ClosedLoop.Entities;
 using Admin.Server.Features.Quality.Engine.Entities;
 using Admin.Server.Features.Quality.Entities;
+using Admin.Server.Features.Quality.StageInspections.Entities;
 using Admin.Server.Features.System.Actions.Entities;
 using Admin.Server.Features.System.Auth.Entities;
 using Admin.Server.Features.System.Config.Entities;
@@ -129,10 +132,13 @@ public static class DatabaseInitializer
         QualitySchemaMigrator.InitializeTables(db);
         QmsEngineSchemaMigrator.InitializeTables(db);
         QmsClosedLoopSchemaMigrator.InitializeTables(db);
+        QmsStageInspectionSchemaMigrator.InitializeTables(db);
         MesSchemaMigrator.InitializeTables(db);
         MesWorkOrderSchemaMigrator.InitializeTables(db);
         MesMaterialSchemaMigrator.InitializeTables(db);
         MesExecutionSchemaMigrator.InitializeTables(db);
+        MesCompletionSchemaMigrator.InitializeTables(db);
+        MesEquipmentSchemaMigrator.InitializeTables(db);
     }
 
     private static void EnsureLegacyColumnsBeforeInitTables(ISqlSugarClient db)

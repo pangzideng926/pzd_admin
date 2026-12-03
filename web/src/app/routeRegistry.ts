@@ -59,6 +59,14 @@ export const ROUTE_COMPONENTS: Record<string, LazyPageComponent> = {
       default: m.ProductionBoardPage,
     })),
   ),
+  'mes/completion-trace/CompletionReceiptsPage': lazy(
+    () => import('@/features/mes/completion-trace/CompletionReceiptsPage'),
+  ),
+  'mes/completion-trace/GenealogyTracePage': lazy(
+    () => import('@/features/mes/completion-trace/GenealogyTracePage'),
+  ),
+  'mes/equipment/EquipmentPage': lazy(() => import('@/features/mes/equipment/EquipmentPage')),
+  'mes/equipment/AndonOeePage': lazy(() => import('@/features/mes/equipment/AndonOeePage')),
   'quality/nonconforming': lazy(() => import('@/features/quality/nonconforming')),
   'quality/plans/InspectPlansPage': lazy(() => import('@/features/quality/plans/InspectPlansPage')),
   'quality/plans/GateLogsPage': lazy(() => import('@/features/quality/plans/GateLogsPage')),
@@ -68,6 +76,9 @@ export const ROUTE_COMPONENTS: Record<string, LazyPageComponent> = {
   ),
   'quality/closed-loop/QualityReportsPage': lazy(
     () => import('@/features/quality/closed-loop/QualityReportsPage'),
+  ),
+  'quality/stage-inspections/StageInspectionsPage': lazy(
+    () => import('@/features/quality/stage-inspections/StageInspectionsPage'),
   ),
 };
 
@@ -119,12 +130,17 @@ export const KNOWN_STATIC_ROUTES: ReadonlyArray<KnownStaticRoute> = [
   { path: '/mes/dispatch', componentKey: 'mes/execution/DispatchPage', permissionCode: 'mes:dispatch:select' },
   { path: '/mes/reports', componentKey: 'mes/execution/ReportsPage', permissionCode: 'mes:report:select' },
   { path: '/mes/board', componentKey: 'mes/execution/ProductionBoardPage', permissionCode: 'mes:board:select' },
+  { path: '/mes/completions', componentKey: 'mes/completion-trace/CompletionReceiptsPage', permissionCode: 'mes:completion:select' },
+  { path: '/mes/genealogy', componentKey: 'mes/completion-trace/GenealogyTracePage', permissionCode: 'mes:genealogy:select' },
+  { path: '/mes/equipment', componentKey: 'mes/equipment/EquipmentPage', permissionCode: 'mes:equipment:select' },
+  { path: '/mes/andon-oee', componentKey: 'mes/equipment/AndonOeePage', permissionCode: 'mes:andon:select' },
   { path: '/quality/nonconforming', componentKey: 'quality/nonconforming', permissionCode: 'qm:review:select' },
   { path: '/qms/inspect-plans', componentKey: 'quality/plans/InspectPlansPage', permissionCode: 'qm:plan:select' },
   { path: '/qms/gate-logs', componentKey: 'quality/plans/GateLogsPage', permissionCode: 'qm:gate:select' },
   { path: '/qms/nc-capa', componentKey: 'quality/closed-loop/NcCapaPage', permissionCode: 'qm:nc:select' },
   { path: '/qms/supplier-quality', componentKey: 'quality/closed-loop/SupplierQualityPage', permissionCode: 'qm:supplier_quality:select' },
   { path: '/qms/reports', componentKey: 'quality/closed-loop/QualityReportsPage', permissionCode: 'qm:report:select' },
+  { path: '/qms/stage-inspections', componentKey: 'quality/stage-inspections/StageInspectionsPage', permissionCode: 'qm:stage_inspect:select' },
 ];
 
 export interface DynamicRouteItem {

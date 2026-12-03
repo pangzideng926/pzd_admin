@@ -8,6 +8,7 @@ import ContainerWorkPage from '@/pages/ContainerWorkPage';
 import HomePage from '@/pages/HomePage';
 import InventoryQueryPage from '@/pages/InventoryQueryPage';
 import LoginPage from '@/pages/LoginPage';
+import MesAndonPage from '@/pages/MesAndonPage';
 import MesWorkstationPage from '@/pages/MesWorkstationPage';
 import MoveTransferWorkPage from '@/pages/MoveTransferWorkPage';
 import OtherScrapWorkPage from '@/pages/OtherScrapWorkPage';
@@ -140,6 +141,14 @@ function PdaRoutes() {
         element={
           <RequirePdaAuth>
             <MesWorkstationPage />
+          </RequirePdaAuth>
+        }
+      />
+      <Route
+        path="/work/andon"
+        element={
+          <RequirePdaAuth>
+            <MesAndonPage />
           </RequirePdaAuth>
         }
       />

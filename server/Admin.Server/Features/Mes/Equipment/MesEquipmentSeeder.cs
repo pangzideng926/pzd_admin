@@ -39,7 +39,7 @@ public static class MesEquipmentSeeder
                 component: EquipmentMenuComponent,
                 icon: "SettingOutlined",
                 permissionCode: MesEquipmentPermissions.EquipmentSelect,
-                sort: 21,
+                sort: 23,
                 buttons:
                 [
                     ("新增设备/计划", MesEquipmentPermissions.EquipmentCreate, 1),
@@ -59,7 +59,7 @@ public static class MesEquipmentSeeder
                 component: AndonOeeMenuComponent,
                 icon: "AlertOutlined",
                 permissionCode: MesEquipmentPermissions.AndonSelect,
-                sort: 22,
+                sort: 24,
                 buttons:
                 [
                     ("发起安灯呼叫", MesEquipmentPermissions.AndonCreate, 1),
