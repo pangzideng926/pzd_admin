@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Check } from 'lucide-react';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
@@ -199,15 +200,29 @@ export default function ContainerWorkPage() {
         ) : null}
 
         {tab !== 'pack' ? (
-          <label className="flex min-h-10 items-center gap-2 font-semibold text-slate-700">
-            <input
-              type="checkbox"
-              checked={allFlag}
-              onChange={(e) => setAllFlag(e.target.checked)}
-              className="h-5 w-5"
-            />
-            {tab === 'unpack' ? '整箱全部拆出' : '整箱全部转移'}
-          </label>
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={allFlag}
+            onClick={() => setAllFlag((prev) => !prev)}
+            className={`flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-left font-semibold transition ${
+              allFlag
+                ? 'border-cyan-600 bg-cyan-50 text-cyan-950'
+                : 'border-slate-200 bg-slate-50 text-slate-700'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${
+                allFlag
+                  ? 'border-cyan-600 bg-cyan-600 text-white'
+                  : 'border-slate-300 bg-white text-transparent'
+              }`}
+            >
+              <Check className="h-4 w-4 stroke-[3]" />
+            </span>
+            <span>{tab === 'unpack' ? '整箱全部拆出' : '整箱全部转移'}</span>
+          </button>
         ) : null}
 
         {containerDetail ? (

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Check } from 'lucide-react';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaScannedItemsList } from '@/components/PdaScannedItemsList';
 import { PdaShell } from '@/components/PdaShell';
@@ -340,18 +341,30 @@ export default function SalesWorkPage() {
 
         {mode !== 'sal_return' ? (
           <div className="space-y-2 pt-1 text-xs">
-            <label
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={allowFifoOverride}
               data-testid="sales-fifo-override-label"
-              className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-semibold text-slate-700"
+              onClick={() => setAllowFifoOverride((prev) => !prev)}
+              className={`flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-left font-semibold transition ${
+                allowFifoOverride
+                  ? 'border-indigo-600 bg-indigo-50 text-indigo-900'
+                  : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}
             >
-              <input
-                type="checkbox"
-                checked={allowFifoOverride}
-                onChange={(e) => setAllowFifoOverride(e.target.checked)}
-                className="h-5 w-5 shrink-0 accent-indigo-600"
-              />
-              允许先进先出越序出库
-            </label>
+              <span
+                aria-hidden="true"
+                className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${
+                  allowFifoOverride
+                    ? 'border-indigo-600 bg-indigo-600 text-white'
+                    : 'border-slate-300 bg-white text-transparent'
+                }`}
+              >
+                <Check className="h-4 w-4 stroke-[3]" />
+              </span>
+              <span>允许先进先出越序出库</span>
+            </button>
             {allowFifoOverride ? (
               <input
                 type="text"

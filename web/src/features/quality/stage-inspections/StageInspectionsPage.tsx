@@ -14,6 +14,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useAuthStore } from '@/app/stores/authStore';
 import { useAuth } from '@/components/Auth';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -89,6 +90,7 @@ interface JudgeItemDraft {
 export function StageInspectionsPage() {
   const queryClient = useQueryClient();
   const { hasPermission } = useAuth();
+  const enableMes = useAuthStore((s) => s.enableMes);
 
   const canCreate = hasPermission('qm:stage_inspect:create');
   const canJudge = hasPermission('qm:stage_inspect:judge');
@@ -134,7 +136,8 @@ export function StageInspectionsPage() {
     queryFn: () => stageInspectionMasterDataApi.listPartners(),
   });
   const workOrdersQuery = useQuery({
-    queryKey: ['qms-si-workorders'],
+    queryKey: ['qms-si-workorders', enableMes],
+    enabled: enableMes,
     queryFn: () => stageInspectionMasterDataApi.listWorkOrders(),
   });
   const deliveriesQuery = useQuery({
@@ -324,8 +327,11 @@ export function StageInspectionsPage() {
   });
 
   const openCreateDialog = () => {
-    const defaultStage: StageInspectStage =
-      stageTab === 'ALL' ? 'FQC' : stageTab;
+    const defaultStage: StageInspectStage = !enableMes
+      ? 'OQC'
+      : stageTab === 'ALL'
+        ? 'FQC'
+        : stageTab;
     setCreateStage(defaultStage);
     setCreateSubType(
       defaultStage === 'IPQC' ? 'first' : defaultStage.toLowerCase(),
@@ -656,8 +662,20 @@ export function StageInspectionsPage() {
                   setCreateSubType(st === 'IPQC' ? 'first' : st.toLowerCase());
                   setPreview(null);
                 }}
-                options={STAGE_INSPECT_OPTIONS}
+                options={
+                  enableMes
+                    ? STAGE_INSPECT_OPTIONS
+                    : STAGE_INSPECT_OPTIONS.filter((opt) => opt.value === 'OQC')
+                }
               />
+              {!enableMes ? (
+                <p
+                  data-testid="si-mes-disabled-hint"
+                  className="text-xs text-amber-700"
+                >
+                  当前租户未开启 MES，仅支持 OQC 出货检验（IPQC / FQC 需先开启 MES 模块）
+                </p>
+              ) : null}
             </div>
 
             {createStage === 'IPQC' ? (
@@ -686,27 +704,33 @@ export function StageInspectionsPage() {
             {createStage !== 'OQC' ? (
               <div className="space-y-1.5">
                 <Label htmlFor="si-work-order">关联生产工单（选填）</Label>
-                <SimpleSelect
-                  id="si-work-order"
-                  aria-label="关联生产工单"
-                  value={createWorkOrderId}
-                  onValueChange={(v) => {
-                    setCreateWorkOrderId(v);
-                    const matched = (workOrdersQuery.data ?? []).find(
-                      (w) => w.id === v,
-                    );
-                    if (matched) {
-                      setCreateMaterialId(matched.materialId);
-                      setCreateLotQty(String(matched.planQty || 1));
-                    }
-                  }}
-                  allowClear
-                  clearLabel="不关联工单"
-                  options={(workOrdersQuery.data ?? []).map((w) => ({
-                    value: w.id,
-                    label: `${w.woNo} - ${w.materialName ?? w.materialId}`,
-                  }))}
-                />
+                {enableMes ? (
+                  <SimpleSelect
+                    id="si-work-order"
+                    aria-label="关联生产工单"
+                    value={createWorkOrderId}
+                    onValueChange={(v) => {
+                      setCreateWorkOrderId(v);
+                      const matched = (workOrdersQuery.data ?? []).find(
+                        (w) => w.id === v,
+                      );
+                      if (matched) {
+                        setCreateMaterialId(matched.materialId);
+                        setCreateLotQty(String(matched.planQty || 1));
+                      }
+                    }}
+                    allowClear
+                    clearLabel="不关联工单"
+                    options={(workOrdersQuery.data ?? []).map((w) => ({
+                      value: w.id,
+                      label: `${w.woNo} - ${w.materialName ?? w.materialId}`,
+                    }))}
+                  />
+                ) : (
+                  <div className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
+                    当前租户未开启 MES，暂无生产工单可选
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-1.5">

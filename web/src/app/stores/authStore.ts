@@ -22,6 +22,7 @@ export interface AuthState {
   user: UserProfile | null;
   menus: MenuTreeNode[];
   permissions: string[];
+  enableMes: boolean;
   activeTenantId: string | null;
   meLoaded: boolean;
   theme: ThemeMode;
@@ -46,6 +47,7 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       menus: [],
       permissions: [],
+      enableMes: false,
       activeTenantId: null,
       meLoaded: false,
       theme: 'light',
@@ -62,6 +64,7 @@ export const useAuthStore = create<AuthState>()(
           user: me.user,
           menus: me.menus ?? [],
           permissions: me.permissions ?? [],
+          enableMes: Boolean(me.enableMes),
           activeTenantId: state.activeTenantId ?? me.user?.tenantId ?? null,
           meLoaded: true,
         })),
@@ -69,6 +72,7 @@ export const useAuthStore = create<AuthState>()(
       setActiveTenantId: (tenantId) =>
         set({
           activeTenantId: tenantId,
+          enableMes: false,
           meLoaded: false,
         }),
 
@@ -101,6 +105,7 @@ export const useAuthStore = create<AuthState>()(
           user: null,
           menus: [],
           permissions: [],
+          enableMes: false,
           activeTenantId: null,
           meLoaded: false,
           openTabs: [DEFAULT_TAB],

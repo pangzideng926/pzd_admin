@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
 import * as pdaFeedback from '@/core/pdaFeedback';
@@ -212,5 +212,31 @@ describe('PDA MesAndonPage', () => {
     );
     expect(screen.getByRole('button', { name: '离线状态禁止提交' })).toBeDisabled();
     expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  it('shows friendly Chinese notice without calling MES APIs when enableMes is false and supports returning home (#101)', async () => {
+    usePdaAuthStore.setState({ enableMes: false, meLoaded: true });
+    const getSpy = vi.spyOn(pdaHttpClient, 'get').mockResolvedValue({});
+    const postSpy = vi.spyOn(pdaHttpClient, 'post').mockResolvedValue({});
+
+    render(
+      <MemoryRouter initialEntries={['/work/andon']}>
+        <Routes>
+          <Route path="/work/andon" element={<MesAndonPage />} />
+          <Route path="/" element={<div data-testid="pda-home-route">PDA首页</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const notice = await screen.findByTestId('mes-disabled-notice');
+    expect(notice).toHaveTextContent('当前租户未开启 MES 生产制造功能');
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(postSpy).not.toHaveBeenCalled();
+
+    const backBtn = screen.getByTestId('mes-disabled-back-home');
+    expect(backBtn).toHaveClass('min-h-10');
+    fireEvent.click(backBtn);
+
+    expect(await screen.findByTestId('pda-home-route')).toBeInTheDocument();
   });
 });

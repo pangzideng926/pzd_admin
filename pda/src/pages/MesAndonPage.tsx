@@ -9,6 +9,7 @@ import {
   WifiOff,
   Wrench,
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { useOnlineStatus, usePdaAuthStore } from '@/core/pdaAuthStore';
@@ -164,8 +165,10 @@ function isBrowserOffline(): boolean {
 }
 
 export default function MesAndonPage() {
+  const navigate = useNavigate();
   const storeOnline = useOnlineStatus();
   const isOnline = storeOnline && !isBrowserOffline();
+  const enableMes = usePdaAuthStore((s) => s.enableMes);
   const canCreate = usePdaAuthStore((s) => s.can('mes:andon:create'));
   const canAck = usePdaAuthStore((s) => s.can('mes:andon:acknowledge'));
   const canResolve = usePdaAuthStore((s) => s.can('mes:andon:resolve'));
@@ -190,7 +193,7 @@ export default function MesAndonPage() {
   });
 
   useEffect(() => {
-    if (isBrowserOffline()) return;
+    if (!enableMes || isBrowserOffline()) return;
     let cancelled = false;
     pdaAndonApi
       .getOptions()
@@ -219,7 +222,7 @@ export default function MesAndonPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [enableMes]);
 
   const filteredEquipments = useMemo(() => {
     if (!workCenterId) return equipments;
@@ -236,7 +239,7 @@ export default function MesAndonPage() {
   };
 
   const refreshCalls = async () => {
-    if (isBrowserOffline()) return;
+    if (!enableMes || isBrowserOffline()) return;
     setLoading(true);
     try {
       const res = await pdaAndonApi.getActiveCalls();
@@ -249,6 +252,7 @@ export default function MesAndonPage() {
   };
 
   const handleTriggerCall = async () => {
+    if (!enableMes) return;
     if (!isOnline || isBrowserOffline()) {
       playScanFeedback('error');
       setFeedbackBanner({
@@ -299,6 +303,7 @@ export default function MesAndonPage() {
   };
 
   const handleAcknowledge = async (call: PdaAndonCallDto) => {
+    if (!enableMes) return;
     if (!isOnline || isBrowserOffline()) {
       playScanFeedback('error');
       setFeedbackBanner({
@@ -327,6 +332,7 @@ export default function MesAndonPage() {
   };
 
   const handleResolve = async (call: PdaAndonCallDto) => {
+    if (!enableMes) return;
     if (!isOnline || isBrowserOffline()) {
       playScanFeedback('error');
       setFeedbackBanner({
@@ -358,6 +364,34 @@ export default function MesAndonPage() {
       setFeedbackBanner({ kind: 'error', message: outcome.error });
     }
   };
+
+  if (!enableMes) {
+    return (
+      <PdaShell title="MES 一键安灯呼叫">
+        <div
+          role="alert"
+          data-testid="mes-disabled-notice"
+          className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-5 text-center shadow-xs"
+        >
+          <Wrench className="mx-auto h-8 w-8 text-amber-600" />
+          <div className="text-sm font-bold text-amber-900">
+            当前租户未开启 MES 生产制造功能
+          </div>
+          <p className="text-xs text-amber-800">
+            如需使用产线安灯呼叫与异常响应，请联系管理员在租户配置中开启 MES 模块。
+          </p>
+          <button
+            type="button"
+            data-testid="mes-disabled-back-home"
+            onClick={() => navigate('/')}
+            className="inline-flex min-h-10 items-center justify-center rounded-lg bg-slate-900 px-4 text-xs font-bold text-white active:bg-slate-800"
+          >
+            返回首页
+          </button>
+        </div>
+      </PdaShell>
+    );
+  }
 
   return (
     <PdaShell title="MES 一键安灯呼叫">

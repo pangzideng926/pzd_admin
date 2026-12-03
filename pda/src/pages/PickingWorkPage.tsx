@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   MapPin,
   Package,
@@ -809,38 +810,53 @@ export default function PickingWorkPage() {
             <div className="space-y-1.5">
               {sortedLines
                 .filter((l) => l.pickedQty > 0)
-                .map((line) => (
-                  <label
-                    key={line.id}
-                    className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
-                  >
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(verifiedLineIds[line.id])}
-                        onChange={(e) =>
-                          setVerifiedLineIds((prev) => ({
-                            ...prev,
-                            [line.id]: e.target.checked,
-                          }))
-                        }
-                        className="h-4 w-4"
-                      />
-                      <div>
-                        <div className="font-bold text-slate-900">
-                          {line.materialCode} · {line.materialName}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          库位 {line.locationCode}
-                          {line.lotNo ? ` · 批号 ${line.lotNo}` : ''}
+                .map((line) => {
+                  const checked = Boolean(verifiedLineIds[line.id]);
+                  return (
+                    <button
+                      key={line.id}
+                      type="button"
+                      role="checkbox"
+                      aria-checked={checked}
+                      onClick={() =>
+                        setVerifiedLineIds((prev) => ({
+                          ...prev,
+                          [line.id]: !prev[line.id],
+                        }))
+                      }
+                      className={`flex min-h-11 w-full cursor-pointer items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition ${
+                        checked
+                          ? 'border-sky-600 bg-sky-50'
+                          : 'border-slate-200 bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          aria-hidden="true"
+                          className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${
+                            checked
+                              ? 'border-sky-600 bg-sky-600 text-white'
+                              : 'border-slate-300 bg-white text-transparent'
+                          }`}
+                        >
+                          <Check className="h-4 w-4 stroke-[3]" />
+                        </span>
+                        <div>
+                          <div className="font-bold text-slate-900">
+                            {line.materialCode} · {line.materialName}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            库位 {line.locationCode}
+                            {line.lotNo ? ` · 批号 ${line.lotNo}` : ''}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <span className="font-mono font-bold text-slate-900">
-                      {formatQty(line.pickedQty)} 件
-                    </span>
-                  </label>
-                ))}
+                      <span className="font-mono font-bold text-slate-900">
+                        {formatQty(line.pickedQty)} 件
+                      </span>
+                    </button>
+                  );
+                })}
             </div>
 
             <div className="grid grid-cols-2 gap-2 text-xs">

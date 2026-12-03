@@ -140,6 +140,7 @@ describe('StageInspectionsPage (IPQC / FQC / OQC)', () => {
         'qm:stage_inspect:delete',
       ],
       menus: [],
+      enableMes: true,
       meLoaded: true,
     });
 
@@ -211,6 +212,9 @@ describe('StageInspectionsPage (IPQC / FQC / OQC)', () => {
     expect(await screen.findByText('SI-20261203-0001')).toBeInTheDocument();
     expect(screen.getByText('在制已冻结')).toBeInTheDocument();
     expect(screen.getByText('SI-20261203-0002')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockMasterApi.listWorkOrders).toHaveBeenCalledTimes(1);
+    });
 
     // 1. 新建检验单并自动带出抽样方案
     await user.click(screen.getByRole('button', { name: '新建检验单' }));
@@ -277,5 +281,25 @@ describe('StageInspectionsPage (IPQC / FQC / OQC)', () => {
         reason: '首件返修合格准予放行',
       });
     });
+  });
+
+  it('does not call listWorkOrders (/mes/work-orders) and limits creation to OQC when enableMes is false (#101)', async () => {
+    useAuthStore.setState({ enableMes: false });
+    const user = userEvent.setup();
+    renderWithProviders(<StageInspectionsPage />);
+
+    expect(await screen.findByText('SI-20261203-0001')).toBeInTheDocument();
+    expect(mockMasterApi.listWorkOrders).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: '新建检验单' }));
+    expect(await screen.findByTestId('si-mes-disabled-hint')).toHaveTextContent(
+      '当前租户未开启 MES，仅支持 OQC 出货检验',
+    );
+    expect(mockMasterApi.listWorkOrders).not.toHaveBeenCalled();
+
+    await user.click(screen.getByLabelText('检验阶段'));
+    expect(screen.getByRole('option', { name: 'OQC 出货检验' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'IPQC 过程检验' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'FQC 完工检验' })).not.toBeInTheDocument();
   });
 });
