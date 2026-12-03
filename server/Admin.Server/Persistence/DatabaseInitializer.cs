@@ -139,6 +139,7 @@ public static class DatabaseInitializer
         MesExecutionSchemaMigrator.InitializeTables(db);
         MesCompletionSchemaMigrator.InitializeTables(db);
         MesEquipmentSchemaMigrator.InitializeTables(db);
+        PerformanceIndexMigrator.EnsureIndexes(db);
     }
 
     private static void EnsureLegacyColumnsBeforeInitTables(ISqlSugarClient db)
