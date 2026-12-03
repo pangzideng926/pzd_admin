@@ -28,6 +28,7 @@ using Admin.Server.Features.System.Tasks;
 using Admin.Server.Features.System.Tenants;
 using Admin.Server.Features.System.Tenants.Entities;
 using Admin.Server.Features.System.Users.Entities;
+using Admin.Server.Features.Warehouse.OtherScrap.Entities;
 using Admin.Server.Features.Warehouse.Picking.Dtos;
 using Admin.Server.Features.Warehouse.Picking.Entities;
 using Admin.Server.Features.Warehouse.Picking.Services;
@@ -100,6 +101,7 @@ public sealed partial class PdaAppService(
         var docAutoAudit = await ReadParamWithFallbackAsync("doc.auto_audit", false, ct);
         var fifoLevel = await ReadParamWithFallbackAsync("inv.fifo_level", "none", ct);
         var recountThreshold = await ReadParamWithFallbackAsync("stocktake.recount_threshold", 0m, ct);
+        var scrapPdaRequireApproval = await ReadParamWithFallbackAsync(InventoryParamKeys.ScrapPdaRequireApproval, false, ct);
 
         return new PdaBootstrapDto
         {
@@ -123,7 +125,8 @@ public sealed partial class PdaAppService(
             {
                 DocAutoAudit = docAutoAudit,
                 InvFifoLevel = string.IsNullOrWhiteSpace(fifoLevel) ? "none" : fifoLevel,
-                StocktakeRecountThreshold = recountThreshold
+                StocktakeRecountThreshold = recountThreshold,
+                ScrapPdaRequireApproval = scrapPdaRequireApproval
             },
             EnableMes = enableMes
         };
@@ -676,6 +679,25 @@ public sealed partial class PdaAppService(
             {
                 var doc = BuildAggregateFromSubmitRequest(def.Code, request);
 
+                var isScrap = string.Equals(def.Code, OtherScrapDocTypes.Scrap, StringComparison.OrdinalIgnoreCase);
+                var scrapRequireApproval = false;
+                if (isScrap)
+                {
+                    NormalizeScrapDocumentFields(doc);
+                    var effectiveWhId = request.WarehouseId is > 0
+                        ? request.WarehouseId
+                        : doc.Lines.Select(l => l.WarehouseId).FirstOrDefault(w => w is > 0);
+                    scrapRequireApproval = await ReadParamWithFallbackAsync(
+                        InventoryParamKeys.ScrapPdaRequireApproval,
+                        new ParamResolveContext(WarehouseId: effectiveWhId),
+                        false,
+                        ct);
+                    if (scrapRequireApproval)
+                    {
+                        doc.AutoAudit = false;
+                    }
+                }
+
                 var generatedTrackings = await PrepareAndValidateUnitBarcodesForSubmitAsync(def, doc, request, ct);
 
                 await bizDedupService.ValidateBeforeSubmitAsync(def.Code, doc, ct);
@@ -691,7 +713,7 @@ public sealed partial class PdaAppService(
 
                 await EnsureSourceDocLinksForPdaDocumentAsync(def.Code, res.Document, ct);
 
-                if (request.SubmitAndExecute && !res.AutoAudited)
+                if (request.SubmitAndExecute && !res.AutoAudited && !scrapRequireApproval)
                 {
                     if (res.Document.DocStatus == DocStatuses.Draft
                         && res.Document.CanTransition(def.States, DocAction.Confirm))
@@ -741,7 +763,11 @@ public sealed partial class PdaAppService(
                         ct);
                 }
 
-                return (res, (IReadOnlyList<BcBarcodeDto>?)generatedDtos);
+                var message = scrapRequireApproval
+                    ? $"报废单「{res.Document.DocNo}」已生成草稿待审核（未扣减库存）"
+                    : null;
+
+                return (res, (IReadOnlyList<BcBarcodeDto>?)generatedDtos, message);
             },
             response,
             ct);
@@ -1950,11 +1976,14 @@ public sealed partial class PdaAppService(
         ];
     }
 
-    private async Task<T> ReadParamWithFallbackAsync<T>(string key, T fallback, CancellationToken ct)
+    private Task<T> ReadParamWithFallbackAsync<T>(string key, T fallback, CancellationToken ct)
+        => ReadParamWithFallbackAsync(key, ParamResolveContext.Empty, fallback, ct);
+
+    private async Task<T> ReadParamWithFallbackAsync<T>(string key, ParamResolveContext ctx, T fallback, CancellationToken ct)
     {
         try
         {
-            return await paramResolver.GetAsync<T>(key, ParamResolveContext.Empty, ct);
+            return await paramResolver.GetAsync<T>(key, ctx, ct);
         }
         catch (BizException)
         {
@@ -1964,6 +1993,50 @@ public sealed partial class PdaAppService(
         {
             return fallback;
         }
+    }
+
+    private static void NormalizeScrapDocumentFields(DocumentAggregate doc)
+    {
+        PromoteExtraAlias(doc.ExtraFields, "scrapType", "scrap_type");
+        PromoteExtraAlias(doc.ExtraFields, "scrapReason", "scrap_reason");
+        PromoteExtraAlias(doc.ExtraFields, "disposalMode", "disposal_mode");
+
+        var headerReason = ReadExtraString(doc.ExtraFields, "scrap_reason");
+        foreach (var line in doc.Lines)
+        {
+            PromoteExtraAlias(line.ExtraFields, "scrapReason", "scrap_reason");
+            var lineReason = ReadExtraString(line.ExtraFields, "scrap_reason");
+            if (string.IsNullOrWhiteSpace(lineReason) && !string.IsNullOrWhiteSpace(headerReason))
+            {
+                line.ExtraFields["scrap_reason"] = headerReason;
+            }
+        }
+    }
+
+    private static void PromoteExtraAlias(Dictionary<string, object?> dict, string aliasKey, string canonicalKey)
+    {
+        if (dict.TryGetValue(canonicalKey, out var existing) && existing is not null)
+        {
+            return;
+        }
+
+        if (dict.TryGetValue(aliasKey, out var aliasVal) && aliasVal is not null)
+        {
+            dict[canonicalKey] = aliasVal;
+        }
+    }
+
+    private static string? ReadExtraString(IReadOnlyDictionary<string, object?> dict, string key)
+    {
+        foreach (var kv in dict)
+        {
+            if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase) && kv.Value is not null)
+            {
+                var text = Convert.ToString(kv.Value, CultureInfo.InvariantCulture)?.Trim();
+                return string.IsNullOrWhiteSpace(text) ? null : text;
+            }
+        }
+        return null;
     }
 
     private async Task<(HashSet<long> MaterialIds, string? ExpectedLotNo)> ResolveExpectedMaterialContextAsync(

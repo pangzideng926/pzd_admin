@@ -18,5 +18,14 @@ public sealed class InventoryParamDefinitionProvider : IParamDefinitionProvider
             DefaultValue: "false",
             Scopes: [ParamScopeTypes.Warehouse, ParamScopeTypes.Global],
             Description: "启用后，销售订单等单据审核时建立库存预留（可用 = 在库 − 锁定 − 预留）；关闭时保持一期直入直出路径");
+
+        yield return new ParamDefinition(
+            Key: InventoryParamKeys.ScrapPdaRequireApproval,
+            Name: "PDA 现场报废需审核",
+            Module: "仓储库存",
+            ValueType: ParamValueTypes.Bool,
+            DefaultValue: "false",
+            Scopes: [ParamScopeTypes.Warehouse, ParamScopeTypes.Global],
+            Description: "开启后 PDA 提交报废单生成草稿待审核；关闭时直接审核过账");
     }
 }

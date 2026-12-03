@@ -18,6 +18,7 @@ public sealed class PdaCommandResponseDto<T>
     public string CommandType { get; init; } = string.Empty;
     public DateTime ExecutedAt { get; init; }
     public string? DocNo { get; set; }
+    public string? Message { get; set; }
     public T Data { get; init; } = default!;
     public IReadOnlyList<BcBarcodeDto> GeneratedBarcodes { get; init; } = [];
 }
@@ -30,6 +31,7 @@ public sealed class PdaSystemParamsDto
     public bool DocAutoAudit { get; init; }
     public string InvFifoLevel { get; init; } = "none";
     public decimal StocktakeRecountThreshold { get; init; }
+    public bool ScrapPdaRequireApproval { get; set; }
 }
 
 /// <summary>

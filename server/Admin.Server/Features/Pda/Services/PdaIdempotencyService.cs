@@ -69,7 +69,31 @@ public sealed class PdaIdempotencyService(
             commandName,
             idempotencyKey,
             bizDedupKey,
-            async () => (await action(), (IReadOnlyList<BcBarcodeDto>?)null),
+            async () => (await action(), (IReadOnlyList<BcBarcodeDto>?)null, (string?)null),
+            response,
+            ct);
+    }
+
+    public Task<PdaCommandResponseDto<T>> ExecuteIdempotentAsync<T>(
+        string pageCode,
+        string commandName,
+        string idempotencyKey,
+        string? bizDedupKey,
+        Func<Task<(T Data, IReadOnlyList<BcBarcodeDto>? GeneratedBarcodes)>> action,
+        HttpResponse? response = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        return ExecuteIdempotentAsync(
+            pageCode,
+            commandName,
+            idempotencyKey,
+            bizDedupKey,
+            async () =>
+            {
+                var (data, generatedBarcodes) = await action();
+                return (data, generatedBarcodes, (string?)null);
+            },
             response,
             ct);
     }
@@ -79,7 +103,7 @@ public sealed class PdaIdempotencyService(
         string commandName,
         string idempotencyKey,
         string? bizDedupKey,
-        Func<Task<(T Data, IReadOnlyList<BcBarcodeDto>? GeneratedBarcodes)>> action,
+        Func<Task<(T Data, IReadOnlyList<BcBarcodeDto>? GeneratedBarcodes, string? Message)>> action,
         HttpResponse? response = null,
         CancellationToken ct = default)
     {
@@ -106,7 +130,7 @@ public sealed class PdaIdempotencyService(
                 return lockedReplay;
             }
 
-            var (data, generatedBarcodes) = await action();
+            var (data, generatedBarcodes, message) = await action();
             var now = _timeProvider.GetUtcNow().UtcDateTime;
             var docNo = ResolveDocNo(data);
 
@@ -117,6 +141,7 @@ public sealed class PdaIdempotencyService(
                 CommandType = cmdType,
                 ExecutedAt = now,
                 DocNo = docNo,
+                Message = message,
                 Data = data,
                 GeneratedBarcodes = generatedBarcodes ?? []
             };
@@ -261,6 +286,7 @@ public sealed class PdaIdempotencyService(
                 CommandType = existing.CommandType,
                 ExecutedAt = existing.CreatedAt,
                 DocNo = !string.IsNullOrWhiteSpace(stored.DocNo) ? stored.DocNo : ResolveDocNo(stored.Data),
+                Message = stored.Message,
                 Data = stored.Data,
                 GeneratedBarcodes = stored.GeneratedBarcodes ?? []
             };

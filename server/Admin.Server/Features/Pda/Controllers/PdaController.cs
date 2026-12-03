@@ -70,7 +70,8 @@ public sealed class PdaController(
         CancellationToken ct)
     {
         var key = idempotencyService.RequireIdempotencyKey(Request);
-        return ApiResult.Ok(await pdaAppService.SubmitDocumentAsync(docType, request, key, Response, ct));
+        var result = await pdaAppService.SubmitDocumentAsync(docType, request, key, Response, ct);
+        return ApiResult.Ok(result, result.Message ?? "ok");
     }
 
     [HttpPost("documents/{docType}/{id:long}/actions/{actionCode}")]
