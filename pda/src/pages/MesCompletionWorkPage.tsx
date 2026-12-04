@@ -23,6 +23,27 @@ import {
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
 import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import type { LookupWarehouseDto } from '@/core/pdaTypes';
+
+const FORM_VALIDATION_GUIDANCE = '请补全表单必填项后重新提交。';
+const SUBMIT_ERROR_GUIDANCE = '请根据错误原因核对库存余量、FQC 检验单或工单状态后重试。';
+
+function pickDefaultFinishedWarehouse(
+  warehouses: LookupWarehouseDto[],
+  lineSideWarehouseId?: string | null,
+): LookupWarehouseDto | undefined {
+  const candidates = warehouses.filter(
+    (w) =>
+      (w.status === undefined || w.status === 1) &&
+      w.type?.toLowerCase() !== 'lineside' &&
+      String(w.id) !== String(lineSideWarehouseId ?? ''),
+  );
+  const normal = candidates.filter((w) => !w.type || w.type.toLowerCase() === 'normal');
+  const pool = normal.length > 0 ? normal : candidates;
+  return (
+    pool.find((w) => w.name.includes('成品') || w.code.toUpperCase().includes('FG')) ?? pool[0]
+  );
+}
 
 const WO_STATUS_LABELS: Record<string, string> = {
   Released: '已下达',
@@ -60,7 +81,6 @@ export default function MesCompletionWorkPage() {
   const [overProduceReason, setOverProduceReason] = useState('');
   const [remark, setRemark] = useState('');
 
-  const [draftReceiptId, setDraftReceiptId] = useState<string | null>(null);
   const [lastReceipt, setLastReceipt] = useState<CompletionReceiptDto | null>(null);
 
   const submitState = usePdaSubmit<CompletionReceiptDto>({
@@ -122,14 +142,35 @@ export default function MesCompletionWorkPage() {
   const selectWorkOrder = useCallback(
     async (wo: MesWorkOrderListItemDto) => {
       if (!enableMes) return;
+      const isDifferentWo = !selectedWo || String(selectedWo.id) !== String(wo.id);
       setSelectedWo(wo);
-      setDraftReceiptId(null);
 
       const normalCap = wo.goodQty > 0 ? Math.min(wo.planQty, wo.goodQty) : wo.planQty;
       const remaining = Math.max(0, normalCap - wo.receiptedQty);
       setQtyInput(remaining > 0 ? formatQty(remaining) : '1');
-      if (wo.lineSideWarehouseId && !warehouseId) {
-        setWarehouseId(String(wo.lineSideWarehouseId));
+
+      if (!warehouseId || isDifferentWo) {
+        if (wo.materialDefaultWarehouseId) {
+          setWarehouseId(String(wo.materialDefaultWarehouseId));
+          setLocationId(
+            wo.materialDefaultLocationId ? String(wo.materialDefaultLocationId) : undefined,
+          );
+        } else {
+          try {
+            const warehouses = await pdaApi.lookupWarehouses();
+            const defaultWh = pickDefaultFinishedWarehouse(
+              Array.isArray(warehouses) ? warehouses : [],
+              wo.lineSideWarehouseId,
+            );
+            setWarehouseId(defaultWh ? String(defaultWh.id) : undefined);
+            setLocationId(undefined);
+          } catch {
+            if (isDifferentWo) {
+              setWarehouseId(undefined);
+              setLocationId(undefined);
+            }
+          }
+        }
       }
 
       try {
@@ -140,14 +181,17 @@ export default function MesCompletionWorkPage() {
           page: 1,
           pageSize: 20,
         });
+        const firstFqc = fqcRes.items[0];
         setFqcList(fqcRes.items);
-        setSelectedFqcId(fqcRes.items[0] ? String(fqcRes.items[0].id) : '');
+        setSelectedFqcId(firstFqc ? String(firstFqc.id) : '');
+        setLotNoInput(firstFqc?.lotNo?.trim() ? firstFqc.lotNo.trim() : '');
       } catch {
         setFqcList([]);
         setSelectedFqcId('');
+        setLotNoInput('');
       }
     },
-    [enableMes, warehouseId],
+    [enableMes, selectedWo, warehouseId],
   );
 
   const remainingNormalQty = useMemo(() => {
@@ -246,48 +290,44 @@ export default function MesCompletionWorkPage() {
   const handleSubmit = async () => {
     if (!enableMes || !selectedWo) return;
     if (!warehouseId) {
-      scanner.setErrorFeedback('请选择成品入库仓库', { showOverlay: true });
+      scanner.setErrorFeedback('请选择成品入库仓库', {
+        guidance: FORM_VALIDATION_GUIDANCE,
+        showOverlay: true,
+      });
       return;
     }
     if (!Number.isFinite(numericQty) || numericQty <= 0) {
-      scanner.setErrorFeedback('完工入库数量必须大于 0', { showOverlay: true });
+      scanner.setErrorFeedback('完工入库数量必须大于 0', {
+        guidance: FORM_VALIDATION_GUIDANCE,
+        showOverlay: true,
+      });
       return;
     }
     if (isOverProduce && !overProduceReason.trim()) {
-      scanner.setErrorFeedback('超出可正常入库上限，必须填写超产原因', { showOverlay: true });
+      scanner.setErrorFeedback('超出可正常入库上限，必须填写超产原因', {
+        guidance: FORM_VALIDATION_GUIDANCE,
+        showOverlay: true,
+      });
       return;
     }
 
     const selectedFqc = fqcList.find((f) => String(f.id) === selectedFqcId);
 
     const outcome = await submitState.submit(async () => {
-      let receiptId = draftReceiptId;
-      if (!receiptId) {
-        const created = await pdaClosureApi.createMesCompletion({
-          workOrderId: String(selectedWo.id),
-          warehouseId,
-          locationId: locationId || undefined,
-          lotNo: lotNoInput.trim() || undefined,
-          qty: numericQty,
-          autoGenerateBarcodes,
-          isOverProduce,
-          overProduceReason: overProduceReason.trim() || undefined,
-          fqcInspectionId: selectedFqc ? String(selectedFqc.id) : undefined,
-          fqcConclusion: selectedFqc ? 'pass' : undefined,
-          remark: remark.trim() || undefined,
-        });
-        receiptId = String(created.id);
-        setDraftReceiptId(receiptId);
-      }
-
-      const audited = await pdaClosureApi.auditMesCompletion(receiptId, {
-        fqcInspectionId: selectedFqc ? String(selectedFqc.id) : undefined,
-        fqcPassed: selectedFqc ? true : undefined,
+      return pdaClosureApi.createAndAuditMesCompletion({
+        workOrderId: String(selectedWo.id),
+        warehouseId,
+        locationId: locationId || undefined,
+        lotNo: lotNoInput.trim() || undefined,
+        qty: numericQty,
+        autoGenerateBarcodes,
+        isOverProduce,
         overProduceReason: overProduceReason.trim() || undefined,
+        fqcInspectionId: selectedFqc ? String(selectedFqc.id) : undefined,
+        fqcConclusion: selectedFqc ? 'pass' : undefined,
+        fqcPassed: selectedFqc ? true : undefined,
         remark: remark.trim() || undefined,
       });
-      setDraftReceiptId(null);
-      return audited;
     }, `完工入库-${selectedWo.woNo}`);
 
     if (outcome.ok && outcome.data) {
@@ -308,7 +348,10 @@ export default function MesCompletionWorkPage() {
       }
       scanner.focusInput();
     } else if (outcome.error) {
-      scanner.setErrorFeedback(outcome.error, { showOverlay: true });
+      scanner.setErrorFeedback(outcome.error, {
+        guidance: SUBMIT_ERROR_GUIDANCE,
+        showOverlay: true,
+      });
     }
   };
 
@@ -497,7 +540,14 @@ export default function MesCompletionWorkPage() {
                 id="completion-fqc-select"
                 aria-label="关联 FQC 合格检验单"
                 value={selectedFqcId}
-                onChange={(e) => setSelectedFqcId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedFqcId(nextId);
+                  const matched = fqcList.find((f) => String(f.id) === nextId);
+                  if (matched?.lotNo?.trim()) {
+                    setLotNoInput(matched.lotNo.trim());
+                  }
+                }}
                 className="h-11 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-medium text-slate-900"
               >
                 <option value="">-- 不指定（由服务端门禁自动匹配） --</option>
