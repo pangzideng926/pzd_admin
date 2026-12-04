@@ -197,6 +197,37 @@ internal static class PurchaseExtensionHelper
         }
     }
 
+    public static async Task<int> ComputeOrderHeaderProgressAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        IEnumerable<WmsPurOrderLine> lines,
+        CancellationToken ct)
+    {
+        var list = lines.ToList();
+        if (list.Count == 0)
+        {
+            return DocProgresses.NotStarted;
+        }
+
+        var allNotStarted = true;
+        var allCompleted = true;
+        foreach (var line in list)
+        {
+            var effectiveExecuted = line.ReturnedQty > 0m
+                ? await PurchaseGateHelper.ComputeOrderLineEffectiveExecutedAsync(db, tenantId, line, ct)
+                : line.ExecutedQty;
+            var p = ComputeLineProgress(line.Qty, effectiveExecuted);
+            if (p != DocProgresses.NotStarted) allNotStarted = false;
+            if (p != DocProgresses.Completed) allCompleted = false;
+        }
+
+        return allNotStarted
+            ? DocProgresses.NotStarted
+            : allCompleted
+                ? DocProgresses.Completed
+                : DocProgresses.Partial;
+    }
+
     public static int ComputeHeaderProgress(IEnumerable<WmsDocumentLineBase> lines)
     {
         var list = lines.ToList();
@@ -2475,7 +2506,10 @@ public sealed class ReceiptChainWritebackExtension(
                 var d = ordDeltas[l.Id];
                 l.ExecutedQty = Math.Max(0m, l.ExecutedQty + d);
                 l.ReceivedQty = Math.Max(0m, l.ReceivedQty + d);
-                l.Progress = PurchaseExtensionHelper.ComputeLineProgress(l.Qty, l.ExecutedQty);
+                var effectiveExecuted = l.ReturnedQty > 0m
+                    ? await PurchaseGateHelper.ComputeOrderLineEffectiveExecutedAsync(db, tenantId, l, ct)
+                    : l.ExecutedQty;
+                l.Progress = PurchaseExtensionHelper.ComputeLineProgress(l.Qty, effectiveExecuted);
                 l.UpdatedBy = userId;
                 l.UpdatedAt = now;
                 await db.Updateable(l)
@@ -2506,7 +2540,7 @@ public sealed class ReceiptChainWritebackExtension(
                     .Where(l => l.HeaderId == hid && l.TenantId == tenantId && !l.IsDeleted)
                     .ToListAsync(ct);
 
-                var progress = PurchaseExtensionHelper.ComputeHeaderProgress(allLines);
+                var progress = await PurchaseExtensionHelper.ComputeOrderHeaderProgressAsync(db, tenantId, allLines, ct);
                 orderHeader.Progress = progress;
                 orderHeader.UpdatedBy = userId;
                 orderHeader.UpdatedAt = now;
@@ -2612,13 +2646,17 @@ public sealed class ReturnWritebackExtension(
 
     public string Code => PurchaseExtensionCodes.ReturnWriteback;
 
-    public Task BeforeActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
+    public async Task BeforeActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
     {
+        if (context.Action == DocAction.Unaudit)
+        {
+            await EnsureNoClosedLinkedNcAsync(context, "采购退货单", ct);
+        }
+
         if (context.Action is DocAction.Audit or DocAction.Unaudit or DocAction.RevokeLine)
         {
             context.Items[BeforeQtyKey] = context.Document.Lines.ToDictionary(l => l.Id, l => l.ExecutedQty);
         }
-        return Task.CompletedTask;
     }
 
     public async Task AfterActionAsync(DocumentExtensionContext context, CancellationToken ct = default)
@@ -2777,15 +2815,20 @@ public sealed class ReturnWritebackExtension(
                 .Where(l => ids.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
                 .ToListAsync(ct);
             var wbEntries = new List<PurchaseExtensionHelper.ChainWritebackEntry>(rows.Count);
+            var touchedOrderHeaderIds = new HashSet<long>();
             foreach (var r in rows)
             {
                 var oldVal = r.ReturnedQty;
                 r.ReturnedQty = Math.Max(0m, r.ReturnedQty + orderDeltas[r.Id]);
+                var effectiveExecuted = await PurchaseGateHelper.ComputeOrderLineEffectiveExecutedAsync(
+                    db, context.TenantId, r, ct);
+                r.Progress = PurchaseExtensionHelper.ComputeLineProgress(r.Qty, effectiveExecuted);
                 r.UpdatedBy = context.UserId;
                 r.UpdatedAt = now;
                 await db.Updateable(r)
-                    .UpdateColumns(x => new { x.ReturnedQty, x.UpdatedBy, x.UpdatedAt })
+                    .UpdateColumns(x => new { x.ReturnedQty, x.Progress, x.UpdatedBy, x.UpdatedAt })
                     .ExecuteCommandAsync(ct);
+                touchedOrderHeaderIds.Add(r.HeaderId);
                 if (r.ReturnedQty != oldVal && orderReturnTargetsByOrderLine.TryGetValue(r.Id, out var targets))
                 {
                     wbEntries.Add(new PurchaseExtensionHelper.ChainWritebackEntry(
@@ -2793,11 +2836,125 @@ public sealed class ReturnWritebackExtension(
                 }
             }
             await PurchaseExtensionHelper.RecordChainWritebackLogsAsync(db, context.TenantId, context.UserId, PurchaseDocTypes.Order, wbEntries, now, ct);
+
+            if (touchedOrderHeaderIds.Count > 0)
+            {
+                var orderedHeaderIds = touchedOrderHeaderIds.OrderBy(x => x).ToList();
+                await dbLockManager.LockRowsAsync(db, PurchaseTables.OrderHeader, orderedHeaderIds, ct);
+
+                foreach (var hid in orderedHeaderIds)
+                {
+                    var orderHeader = await db.Queryable<WmsPurOrderHeader>()
+                        .Where(h => h.Id == hid && h.TenantId == context.TenantId && !h.IsDeleted)
+                        .FirstAsync(ct);
+                    if (orderHeader is null)
+                    {
+                        continue;
+                    }
+
+                    var allLines = await db.Queryable<WmsPurOrderLine>()
+                        .Where(l => l.HeaderId == hid && l.TenantId == context.TenantId && !l.IsDeleted)
+                        .ToListAsync(ct);
+
+                    var progress = await PurchaseExtensionHelper.ComputeOrderHeaderProgressAsync(db, context.TenantId, allLines, ct);
+                    orderHeader.Progress = progress;
+                    orderHeader.UpdatedBy = context.UserId;
+                    orderHeader.UpdatedAt = now;
+
+                    if (progress != DocProgresses.Completed
+                        && orderHeader.DocStatus == DocStatuses.Closed
+                        && orderHeader.AutoClosed)
+                    {
+                        orderHeader.DocStatus = DocStatuses.Audited;
+                        orderHeader.ClosedBy = null;
+                        orderHeader.ClosedAt = null;
+                        orderHeader.AutoClosed = false;
+                    }
+                    else if (progress == DocProgresses.Completed
+                             && orderHeader.DocStatus == DocStatuses.Audited)
+                    {
+                        orderHeader.DocStatus = DocStatuses.Closed;
+                        orderHeader.ClosedBy = context.UserId;
+                        orderHeader.ClosedAt = now;
+                        orderHeader.AutoClosed = true;
+                    }
+
+                    await db.Updateable(orderHeader)
+                        .UpdateColumns(x => new
+                        {
+                            x.DocStatus,
+                            x.Progress,
+                            x.ClosedBy,
+                            x.ClosedAt,
+                            x.AutoClosed,
+                            x.UpdatedBy,
+                            x.UpdatedAt
+                        })
+                        .ExecuteCommandAsync(ct);
+                }
+            }
         }
 
         if (context.Action is DocAction.Audit or DocAction.Unaudit)
         {
             await SyncMrbFreezeLockStatusAsync(context, now, ct);
+        }
+    }
+
+    private static async Task EnsureNoClosedLinkedNcAsync(
+        DocumentExtensionContext context,
+        string docLabel,
+        CancellationToken ct)
+    {
+        var db = context.Db;
+        if (!db.DbMaintenance.IsAnyTable("qm_nonconforming_review", false)
+            || !db.DbMaintenance.IsAnyTable("qm_nc", false))
+        {
+            return;
+        }
+
+        var doc = context.Document;
+        var reviewIdsFromLines = doc.Lines
+            .Where(l => string.Equals(l.SourcePage, "qm_nonconforming_review", StringComparison.OrdinalIgnoreCase) && l.SourceId is > 0)
+            .Select(l => l.SourceId!.Value)
+            .Distinct()
+            .ToList();
+        var iqcLineIdsFromLines = doc.Lines
+            .Where(l => string.Equals(l.SourcePage, PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase) && l.SourceLineId is > 0)
+            .Select(l => l.SourceLineId!.Value)
+            .Distinct()
+            .ToList();
+
+        var reviews = await db.Queryable<QmNonconformingReview>()
+            .Where(r => r.TenantId == context.TenantId && !r.IsDeleted)
+            .Where(r => (r.ResultDocType == doc.DocType && r.ResultDocId == doc.Id)
+                     || (reviewIdsFromLines.Count > 0 && reviewIdsFromLines.Contains(r.Id))
+                     || (iqcLineIdsFromLines.Count > 0 && iqcLineIdsFromLines.Contains(r.IqcLineId)))
+            .ToListAsync(ct);
+
+        if (reviews.Count == 0)
+        {
+            return;
+        }
+
+        var reviewIds = reviews.Select(r => r.Id).Distinct().ToList();
+        var lockIds = reviews.Where(r => r.LockId is > 0).Select(r => r.LockId!.Value).Distinct().ToList();
+
+        var closedNc = await db.Queryable<QmNonconformance>()
+            .Where(n => n.TenantId == context.TenantId
+                     && !n.IsDeleted
+                     && n.Status == QmsNcStatuses.Closed
+                     && ((n.ReviewId != null && reviewIds.Contains(n.ReviewId.Value))
+                         || (lockIds.Count > 0 && n.FreezeLockId != null && lockIds.Contains(n.FreezeLockId.Value))))
+            .OrderBy(n => n.Id)
+            .FirstAsync(ct);
+
+        if (closedNc is not null)
+        {
+            throw new BizException(
+                $"关联质量异常单「{closedNc.NcNo}」已关闭，禁止反审核{docLabel}「{doc.DocNo}」，请先确认异常处理闭环状态",
+                422,
+                422);
         }
     }
 

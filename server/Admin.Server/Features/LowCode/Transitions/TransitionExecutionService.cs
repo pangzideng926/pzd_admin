@@ -1175,21 +1175,13 @@ public sealed class TransitionExecutionService(
             return current;
         }
 
-        var sp = srcPage.Trim().ToLowerInvariant();
-        var tp = rule.Target?.Page?.Trim().ToLowerInvariant() ?? string.Empty;
-
-        decimal? customRemaining = sp switch
-        {
-            PurchaseDocTypes.Iqc when tp == PurchaseDocTypes.Receipt
-                => await PurchaseGateHelper.ComputeIqcLinePullRemainingAsync(db, tenantId, srcLineId.Value, ct),
-            PurchaseDocTypes.Order when tp is PurchaseDocTypes.Delivery or PurchaseDocTypes.Receive or PurchaseDocTypes.Receipt
-                => await PurchaseGateHelper.ComputeOrderLinePullRemainingAsync(db, tenantId, srcLineId.Value, ct),
-            PurchaseDocTypes.Delivery when tp is PurchaseDocTypes.Receive or PurchaseDocTypes.Receipt
-                => await PurchaseGateHelper.ComputeDeliveryLinePullRemainingAsync(db, tenantId, srcLineId.Value, ct),
-            PurchaseDocTypes.Receive when tp is PurchaseDocTypes.TempReceipt or PurchaseDocTypes.Receipt
-                => await PurchaseGateHelper.ComputeReceiveLinePullRemainingAsync(db, tenantId, srcLineId.Value, ct),
-            _ => null
-        };
+        var customRemaining = await PurchaseGateHelper.ComputeTransitionPullRemainingAsync(
+            db,
+            tenantId,
+            srcPage,
+            rule.Target?.Page ?? string.Empty,
+            srcLineId.Value,
+            ct);
 
         if (!customRemaining.HasValue)
         {

@@ -8,6 +8,7 @@ using Admin.Server.Features.Inventory.Dtos;
 using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.Inventory.Services;
 using Admin.Server.Features.LowCode.Entities;
+using Admin.Server.Features.Quality.ClosedLoop.Entities;
 using Admin.Server.Features.Quality.Entities;
 using Admin.Server.Features.Warehouse.OtherScrap.Entities;
 using Admin.Server.Features.Warehouse.OtherScrap.Gates;
@@ -535,6 +536,7 @@ public sealed class ScrapLifecycleExtension(
                 break;
 
             case DocAction.Unaudit:
+                await EnsureNoClosedLinkedNcAsync(context, "报废单", ct);
                 await HandleBeforeUnexecuteAsync(context, ct);
                 break;
         }
@@ -609,6 +611,63 @@ public sealed class ScrapLifecycleExtension(
                 })
                 .Where(l => lockIds.Contains(l.Id) && !l.IsDeleted)
                 .ExecuteCommandAsync(ct);
+        }
+    }
+
+    private static async Task EnsureNoClosedLinkedNcAsync(
+        DocumentExtensionContext context,
+        string docLabel,
+        CancellationToken ct)
+    {
+        var db = context.Db;
+        if (!db.DbMaintenance.IsAnyTable("qm_nonconforming_review", false)
+            || !db.DbMaintenance.IsAnyTable("qm_nc", false))
+        {
+            return;
+        }
+
+        var doc = context.Document;
+        var reviewIdsFromLines = doc.Lines
+            .Where(l => string.Equals(l.SourcePage, "qm_nonconforming_review", StringComparison.OrdinalIgnoreCase) && l.SourceId is > 0)
+            .Select(l => l.SourceId!.Value)
+            .Distinct()
+            .ToList();
+        var iqcLineIdsFromLines = doc.Lines
+            .Where(l => string.Equals(l.SourcePage, "pur_iqc", StringComparison.OrdinalIgnoreCase) && l.SourceLineId is > 0)
+            .Select(l => l.SourceLineId!.Value)
+            .Distinct()
+            .ToList();
+
+        var reviews = await db.Queryable<QmNonconformingReview>()
+            .Where(r => r.TenantId == context.TenantId && !r.IsDeleted)
+            .Where(r => (r.ResultDocType == doc.DocType && r.ResultDocId == doc.Id)
+                     || (reviewIdsFromLines.Count > 0 && reviewIdsFromLines.Contains(r.Id))
+                     || (iqcLineIdsFromLines.Count > 0 && iqcLineIdsFromLines.Contains(r.IqcLineId)))
+            .ToListAsync(ct);
+
+        if (reviews.Count == 0)
+        {
+            return;
+        }
+
+        var reviewIds = reviews.Select(r => r.Id).Distinct().ToList();
+        var lockIds = reviews.Where(r => r.LockId is > 0).Select(r => r.LockId!.Value).Distinct().ToList();
+
+        var closedNc = await db.Queryable<QmNonconformance>()
+            .Where(n => n.TenantId == context.TenantId
+                     && !n.IsDeleted
+                     && n.Status == QmsNcStatuses.Closed
+                     && ((n.ReviewId != null && reviewIds.Contains(n.ReviewId.Value))
+                         || (lockIds.Count > 0 && n.FreezeLockId != null && lockIds.Contains(n.FreezeLockId.Value))))
+            .OrderBy(n => n.Id)
+            .FirstAsync(ct);
+
+        if (closedNc is not null)
+        {
+            throw new BizException(
+                $"关联质量异常单「{closedNc.NcNo}」已关闭，禁止反审核{docLabel}「{doc.DocNo}」，请先确认异常处理闭环状态",
+                422,
+                422);
         }
     }
 

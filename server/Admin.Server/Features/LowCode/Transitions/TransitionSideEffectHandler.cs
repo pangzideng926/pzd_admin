@@ -11,6 +11,8 @@ using Admin.Server.Features.LowCode.Rules;
 using Admin.Server.Features.LowCode.Runtime;
 using Admin.Server.Features.LowCode.SystemBinding;
 using Admin.Server.Features.System.Params;
+using Admin.Server.Features.Warehouse.Purchase.Entities;
+using Admin.Server.Features.Warehouse.Purchase.Gates;
 using Microsoft.AspNetCore.Http;
 using SqlSugar;
 
@@ -417,6 +419,34 @@ public sealed class TransitionSideEffectHandler(
                 excludeTargetPage: ctx.PageCode,
                 excludeTargetId: ctx.RecordId,
                 ct);
+
+            if (fromLineId is > 0
+                && string.Equals(fromPage, PurchaseDocTypes.Order, StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(ctx.PageCode, PurchaseDocTypes.Delivery, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(ctx.PageCode, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(ctx.PageCode, PurchaseDocTypes.Receipt, StringComparison.OrdinalIgnoreCase)))
+            {
+                var customRemaining = await PurchaseGateHelper.ComputeTransitionPullRemainingAsync(
+                    db,
+                    ctx.TenantId,
+                    fromPage,
+                    ctx.PageCode,
+                    fromLineId.Value,
+                    ct,
+                    excludeTargetPage: ctx.PageCode,
+                    excludeTargetId: ctx.RecordId);
+                if (customRemaining.HasValue)
+                {
+                    var remaining = Math.Max(0m, customRemaining.Value);
+                    var effectiveRemaining = effective.LimitValues.Count > 0
+                        ? Math.Max(0m, Math.Min(remaining, effective.LimitValues.Min()))
+                        : remaining;
+                    effective = new EffectiveRemainingResult(
+                        effective.SourceCalculation with { Remaining = remaining },
+                        effective.LimitValues,
+                        effectiveRemaining);
+                }
+            }
 
             var requestedQty = group.Sum(l => l.Qty);
             string? occupiedMsg = null;

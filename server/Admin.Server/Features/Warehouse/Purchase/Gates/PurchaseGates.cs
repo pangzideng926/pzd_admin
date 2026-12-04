@@ -204,7 +204,21 @@ internal static class PurchaseGateHelper
     }
 
     /// <summary>
-    /// 计算采购订单行当前实时剩余可收/可入数量（含超收比例，扣除已执行与兄弟未关闭单据占用）。
+    /// 计算采购订单行当前实时净已入库数量（扣除来自入库单/暂收入库单及让步入库的退货量，不误扣未入库的 IQC 不合格退货）。
+    /// </summary>
+    public static async Task<decimal> ComputeOrderLineEffectiveExecutedAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        WmsPurOrderLine orderLine,
+        CancellationToken ct)
+    {
+        var (effectiveExecuted, _) = await ComputeOrderLineEffectiveStateAsync(
+            db, tenantId, orderLine, string.Empty, 0L, ct);
+        return effectiveExecuted;
+    }
+
+    /// <summary>
+    /// 计算采购订单行当前实时剩余可收/可入数量（含超收比例，扣除净已执行、兄弟未关闭单据占用，并释放退货与 IQC 拒收量）。
     /// </summary>
     public static async Task<(decimal AllowedTotal, decimal Remaining)> ComputeOrderLineRemainingAsync(
         ISqlSugarClient db,
@@ -234,36 +248,14 @@ internal static class PurchaseGateHelper
 
         var allowedTotal = Math.Round(orderLine.Qty * (1m + overPct / 100m), 6, MidpointRounding.AwayFromZero);
 
-        var siblingDeliveryOccupied = await SumDirectOccupiedAsync<WmsPurDeliveryLine, WmsPurDeliveryHeader>(
-            db,
-            tenantId,
-            PurchaseDocTypes.Order,
-            orderLine.Id,
-            excludeHeaderId: string.Equals(currentDocType, PurchaseDocTypes.Delivery, StringComparison.OrdinalIgnoreCase) ? currentDocId : 0L,
-            ct);
+        var (_, occupiedTotal) = await ComputeOrderLineEffectiveStateAsync(
+            db, tenantId, orderLine, currentDocType, currentDocId, ct);
 
-        var siblingReceiveOccupied = await SumDirectOccupiedAsync<WmsPurReceiveLine, WmsPurReceiveHeader>(
-            db,
-            tenantId,
-            PurchaseDocTypes.Order,
-            orderLine.Id,
-            excludeHeaderId: string.Equals(currentDocType, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase) ? currentDocId : 0L,
-            ct);
-
-        var siblingReceiptOccupied = await SumDirectOccupiedAsync<WmsPurReceiptLine, WmsPurReceiptHeader>(
-            db,
-            tenantId,
-            PurchaseDocTypes.Order,
-            orderLine.Id,
-            excludeHeaderId: string.Equals(currentDocType, PurchaseDocTypes.Receipt, StringComparison.OrdinalIgnoreCase) ? currentDocId : 0L,
-            ct);
-
-        var occupiedTotal = Math.Max(orderLine.ExecutedQty, siblingDeliveryOccupied + siblingReceiveOccupied + siblingReceiptOccupied);
         return (allowedTotal, Math.Max(0m, allowedTotal - occupiedTotal));
     }
 
     /// <summary>
-    /// 计算送货单行当前实时剩余可收/可入数量（含超收比例）。
+    /// 计算送货单行当前实时剩余可收/可入数量（含超收比例，扣除退货与 IQC 不合格拒收释放量）。
     /// </summary>
     public static async Task<(decimal AllowedTotal, decimal Remaining)> ComputeDeliveryLineRemainingAsync(
         ISqlSugarClient db,
@@ -293,23 +285,9 @@ internal static class PurchaseGateHelper
 
         var allowedTotal = Math.Round(deliveryLine.Qty * (1m + overPct / 100m), 6, MidpointRounding.AwayFromZero);
 
-        var siblingReceiveOccupied = await SumDirectOccupiedAsync<WmsPurReceiveLine, WmsPurReceiveHeader>(
-            db,
-            tenantId,
-            PurchaseDocTypes.Delivery,
-            deliveryLine.Id,
-            excludeHeaderId: string.Equals(currentDocType, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase) ? currentDocId : 0L,
-            ct);
+        var occupiedTotal = await ComputeDeliveryLineEffectiveOccupiedAsync(
+            db, tenantId, deliveryLine, currentDocType, currentDocId, ct);
 
-        var siblingReceiptOccupied = await SumDirectOccupiedAsync<WmsPurReceiptLine, WmsPurReceiptHeader>(
-            db,
-            tenantId,
-            PurchaseDocTypes.Delivery,
-            deliveryLine.Id,
-            excludeHeaderId: string.Equals(currentDocType, PurchaseDocTypes.Receipt, StringComparison.OrdinalIgnoreCase) ? currentDocId : 0L,
-            ct);
-
-        var occupiedTotal = Math.Max(deliveryLine.ExecutedQty, siblingReceiveOccupied + siblingReceiptOccupied);
         return (allowedTotal, Math.Max(0m, allowedTotal - occupiedTotal));
     }
 
@@ -370,13 +348,45 @@ internal static class PurchaseGateHelper
     }
 
     /// <summary>
-    /// 拉单候选专用的采购订单行跨路径剩余数量计算（扣除跨路径送货/暂收/入库占用，不含超收上浮，已收满返回 0）。
+    /// 采购流转拉单/下推统一跨路径剩余数量计算入口（供 <c>TransitionExecutionService</c> 与 <c>TransitionSideEffectHandler</c> 共用）。
+    /// </summary>
+    public static Task<decimal?> ComputeTransitionPullRemainingAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        string sourcePage,
+        string targetPage,
+        long sourceLineId,
+        CancellationToken ct,
+        string? excludeTargetPage = null,
+        long? excludeTargetId = null)
+    {
+        var sp = sourcePage.Trim().ToLowerInvariant();
+        var tp = targetPage.Trim().ToLowerInvariant();
+
+        return sp switch
+        {
+            PurchaseDocTypes.Iqc when tp == PurchaseDocTypes.Receipt
+                => ComputeIqcLinePullRemainingAsync(db, tenantId, sourceLineId, ct, excludeTargetPage, excludeTargetId),
+            PurchaseDocTypes.Order when tp is PurchaseDocTypes.Delivery or PurchaseDocTypes.Receive or PurchaseDocTypes.Receipt
+                => ComputeOrderLinePullRemainingAsync(db, tenantId, sourceLineId, ct, excludeTargetPage, excludeTargetId),
+            PurchaseDocTypes.Delivery when tp is PurchaseDocTypes.Receive or PurchaseDocTypes.Receipt
+                => ComputeDeliveryLinePullRemainingAsync(db, tenantId, sourceLineId, ct, excludeTargetPage, excludeTargetId),
+            PurchaseDocTypes.Receive when tp is PurchaseDocTypes.TempReceipt or PurchaseDocTypes.Receipt
+                => ComputeReceiveLinePullRemainingAsync(db, tenantId, sourceLineId, ct, excludeTargetPage, excludeTargetId),
+            _ => Task.FromResult<decimal?>(null)
+        };
+    }
+
+    /// <summary>
+    /// 拉单候选专用的采购订单行跨路径剩余数量计算（扣除跨路径送货/暂收/入库净占用并释放退货及 IQC 拒收量，不含超收上浮，已收满返回 0）。
     /// </summary>
     public static async Task<decimal?> ComputeOrderLinePullRemainingAsync(
         ISqlSugarClient db,
         long tenantId,
         long orderLineId,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? excludeTargetPage = null,
+        long? excludeTargetId = null)
     {
         if (!db.DbMaintenance.IsAnyTable(PurchaseTables.OrderLine, false))
         {
@@ -391,27 +401,21 @@ internal static class PurchaseGateHelper
             return null;
         }
 
-        var siblingDeliveryOccupied = await SumDirectOccupiedAsync<WmsPurDeliveryLine, WmsPurDeliveryHeader>(
-            db, tenantId, PurchaseDocTypes.Order, orderLine.Id, excludeHeaderId: 0L, ct);
-        var siblingReceiveOccupied = await SumDirectOccupiedAsync<WmsPurReceiveLine, WmsPurReceiveHeader>(
-            db, tenantId, PurchaseDocTypes.Order, orderLine.Id, excludeHeaderId: 0L, ct);
-        var siblingReceiptOccupied = await SumDirectOccupiedAsync<WmsPurReceiptLine, WmsPurReceiptHeader>(
-            db, tenantId, PurchaseDocTypes.Order, orderLine.Id, excludeHeaderId: 0L, ct);
-
-        var occupiedTotal = Math.Max(
-            orderLine.ExecutedQty,
-            siblingDeliveryOccupied + siblingReceiveOccupied + siblingReceiptOccupied);
+        var (_, occupiedTotal) = await ComputeOrderLineEffectiveStateAsync(
+            db, tenantId, orderLine, excludeTargetPage ?? string.Empty, excludeTargetId ?? 0L, ct);
         return Math.Max(0m, orderLine.Qty - occupiedTotal);
     }
 
     /// <summary>
-    /// 拉单候选专用的采购送货单行跨路径剩余数量计算（扣除跨路径暂收/入库占用，不含超收上浮，已收满返回 0）。
+    /// 拉单候选专用的采购送货单行跨路径剩余数量计算（扣除跨路径暂收/入库净占用并释放退货及 IQC 拒收量，不含超收上浮，已收满返回 0）。
     /// </summary>
     public static async Task<decimal?> ComputeDeliveryLinePullRemainingAsync(
         ISqlSugarClient db,
         long tenantId,
         long deliveryLineId,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? excludeTargetPage = null,
+        long? excludeTargetId = null)
     {
         if (!db.DbMaintenance.IsAnyTable(PurchaseTables.DeliveryLine, false))
         {
@@ -426,12 +430,8 @@ internal static class PurchaseGateHelper
             return null;
         }
 
-        var siblingReceiveOccupied = await SumDirectOccupiedAsync<WmsPurReceiveLine, WmsPurReceiveHeader>(
-            db, tenantId, PurchaseDocTypes.Delivery, deliveryLine.Id, excludeHeaderId: 0L, ct);
-        var siblingReceiptOccupied = await SumDirectOccupiedAsync<WmsPurReceiptLine, WmsPurReceiptHeader>(
-            db, tenantId, PurchaseDocTypes.Delivery, deliveryLine.Id, excludeHeaderId: 0L, ct);
-
-        var occupiedTotal = Math.Max(deliveryLine.ExecutedQty, siblingReceiveOccupied + siblingReceiptOccupied);
+        var occupiedTotal = await ComputeDeliveryLineEffectiveOccupiedAsync(
+            db, tenantId, deliveryLine, excludeTargetPage ?? string.Empty, excludeTargetId ?? 0L, ct);
         return Math.Max(0m, deliveryLine.Qty - occupiedTotal);
     }
 
@@ -442,7 +442,9 @@ internal static class PurchaseGateHelper
         ISqlSugarClient db,
         long tenantId,
         long receiveLineId,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? excludeTargetPage = null,
+        long? excludeTargetId = null)
     {
         if (!db.DbMaintenance.IsAnyTable(PurchaseTables.ReceiveLine, false))
         {
@@ -458,7 +460,7 @@ internal static class PurchaseGateHelper
         }
 
         return await ComputeReceiveLinePoolRemainingAsync(
-            db, tenantId, receiveLine, string.Empty, currentDocId: 0L, ct);
+            db, tenantId, receiveLine, excludeTargetPage ?? string.Empty, excludeTargetId ?? 0L, ct);
     }
 
     /// <summary>
@@ -468,7 +470,9 @@ internal static class PurchaseGateHelper
         ISqlSugarClient db,
         long tenantId,
         long iqcLineId,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? excludeTargetPage = null,
+        long? excludeTargetId = null)
     {
         if (!db.DbMaintenance.IsAnyTable(PurchaseTables.IqcLine, false))
         {
@@ -483,7 +487,10 @@ internal static class PurchaseGateHelper
             return null;
         }
 
-        var remaining = await ComputeIqcLineRemainingAsync(db, tenantId, iqcLine, excludeReceiptHeaderId: 0L, ct);
+        var excludeRcpId = string.Equals(excludeTargetPage, PurchaseDocTypes.Receipt, StringComparison.OrdinalIgnoreCase)
+            ? excludeTargetId ?? 0L
+            : 0L;
+        var remaining = await ComputeIqcLineRemainingAsync(db, tenantId, iqcLine, excludeReceiptHeaderId: excludeRcpId, ct);
         var receiveLineId = iqcLine.ReceiveLineId
             ?? (string.Equals(iqcLine.SourcePage, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase)
                 ? iqcLine.SourceLineId
@@ -497,7 +504,7 @@ internal static class PurchaseGateHelper
             if (receiveLine is not null)
             {
                 var poolRem = await ComputeReceiveLinePoolRemainingAsync(
-                    db, tenantId, receiveLine, PurchaseDocTypes.Receipt, currentDocId: 0L, ct);
+                    db, tenantId, receiveLine, PurchaseDocTypes.Receipt, currentDocId: excludeRcpId, ct);
                 remaining = Math.Min(remaining, poolRem);
             }
         }
@@ -528,27 +535,365 @@ internal static class PurchaseGateHelper
         return Math.Max(0m, iqcLine.UnqualifiedQty - used);
     }
 
-    private static async Task<decimal> SumDirectOccupiedAsync<TLine, THeader>(
+    private sealed record DownstreamOrderState(
+        Dictionary<long, decimal> ReceiveNetOccupied,
+        Dictionary<long, decimal> ReceiveReturnedFromReceipts,
+        Dictionary<long, decimal> ReceiveIqcReleased,
+        decimal UnreceiptedIqcReturned);
+
+    private static async Task<(decimal EffectiveExecuted, decimal OccupiedTotal)> ComputeOrderLineEffectiveStateAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        WmsPurOrderLine orderLine,
+        string currentDocType,
+        long currentDocId,
+        CancellationToken ct)
+    {
+        var excludeDlvHeaderId = string.Equals(currentDocType, PurchaseDocTypes.Delivery, StringComparison.OrdinalIgnoreCase) ? currentDocId : 0L;
+        var excludeRcvHeaderId = string.Equals(currentDocType, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase) ? currentDocId : 0L;
+        var excludeRcpHeaderId = string.Equals(currentDocType, PurchaseDocTypes.Receipt, StringComparison.OrdinalIgnoreCase) ? currentDocId : 0L;
+
+        var deliveryRows = db.DbMaintenance.IsAnyTable(PurchaseTables.DeliveryLine, false)
+            ? await db.Queryable<WmsPurDeliveryLine, WmsPurDeliveryHeader>((l, h) => l.HeaderId == h.Id)
+                .Where((l, h) => l.TenantId == tenantId
+                              && !l.IsDeleted
+                              && !h.IsDeleted
+                              && l.SourcePage == PurchaseDocTypes.Order
+                              && l.SourceLineId == orderLine.Id)
+                .Select((l, h) => new { l.Id, l.HeaderId, h.DocStatus, l.Qty, l.ExecutedQty })
+                .ToListAsync(ct)
+            : [];
+
+        var dlvLineIds = deliveryRows.Select(d => d.Id).Distinct().ToList();
+
+        var receiveRows = db.DbMaintenance.IsAnyTable(PurchaseTables.ReceiveLine, false)
+            ? await db.Queryable<WmsPurReceiveLine, WmsPurReceiveHeader>((l, h) => l.HeaderId == h.Id)
+                .Where((l, h) => l.TenantId == tenantId
+                              && !l.IsDeleted
+                              && !h.IsDeleted
+                              && ((l.SourcePage == PurchaseDocTypes.Order && l.SourceLineId == orderLine.Id)
+                                  || (dlvLineIds.Count > 0
+                                      && l.SourcePage == PurchaseDocTypes.Delivery
+                                      && l.SourceLineId != null
+                                      && dlvLineIds.Contains(l.SourceLineId.Value))))
+                .Select((l, h) => new { l.Id, l.HeaderId, l.SourcePage, l.SourceLineId, h.DocStatus, l.Qty, l.ExecutedQty })
+                .ToListAsync(ct)
+            : [];
+
+        var rcvInputs = receiveRows
+            .Select(r => (r.Id, r.HeaderId, r.DocStatus, r.Qty, r.ExecutedQty))
+            .ToList();
+
+        var downstream = await ComputeDownstreamForReceivesAsync(
+            db,
+            tenantId,
+            rcvInputs,
+            excludeRcpHeaderId,
+            ct);
+
+        decimal dlvOccupied = 0m;
+        foreach (var d in deliveryRows)
+        {
+            if (d.HeaderId == excludeDlvHeaderId)
+            {
+                continue;
+            }
+
+            var childReceives = receiveRows
+                .Where(r => string.Equals(r.SourcePage, PurchaseDocTypes.Delivery, StringComparison.OrdinalIgnoreCase)
+                         && r.SourceLineId == d.Id)
+                .ToList();
+
+            var returnedUnderDlv = childReceives.Sum(r => downstream.ReceiveReturnedFromReceipts.GetValueOrDefault(r.Id))
+                + await SumDirectReceiptReturnedAsync(db, tenantId, PurchaseDocTypes.Delivery, d.Id, ct);
+
+            var iqcReleasedUnderDlv = childReceives.Sum(r => downstream.ReceiveIqcReleased.GetValueOrDefault(r.Id));
+            var rawOcc = d.DocStatus == DocStatuses.Closed ? d.ExecutedQty : Math.Max(d.Qty, d.ExecutedQty);
+            var netOcc = d.DocStatus == DocStatuses.Closed
+                ? Math.Max(0m, rawOcc - returnedUnderDlv)
+                : Math.Max(0m, rawOcc - returnedUnderDlv - iqcReleasedUnderDlv);
+
+            dlvOccupied += netOcc;
+        }
+
+        var rcvOccupied = receiveRows
+            .Where(r => string.Equals(r.SourcePage, PurchaseDocTypes.Order, StringComparison.OrdinalIgnoreCase)
+                     && r.SourceLineId == orderLine.Id
+                     && r.HeaderId != excludeRcvHeaderId)
+            .Sum(r => downstream.ReceiveNetOccupied.GetValueOrDefault(r.Id));
+
+        var directReceiptRows = db.DbMaintenance.IsAnyTable(PurchaseTables.ReceiptLine, false)
+            ? await db.Queryable<WmsPurReceiptLine, WmsPurReceiptHeader>((l, h) => l.HeaderId == h.Id)
+                .Where((l, h) => l.TenantId == tenantId
+                              && !l.IsDeleted
+                              && !h.IsDeleted
+                              && l.SourcePage == PurchaseDocTypes.Order
+                              && l.SourceLineId == orderLine.Id
+                              && l.HeaderId != excludeRcpHeaderId)
+                .Select((l, h) => new { h.DocStatus, l.Qty, l.ExecutedQty, l.ReturnedQty })
+                .ToListAsync(ct)
+            : [];
+
+        var rcpOccupied = directReceiptRows.Sum(r =>
+            Math.Max(0m, (r.DocStatus == DocStatuses.Closed ? r.ExecutedQty : Math.Max(r.Qty, r.ExecutedQty)) - r.ReturnedQty));
+
+        var receiptedReturned = Math.Max(0m, orderLine.ReturnedQty - downstream.UnreceiptedIqcReturned);
+        var effectiveExecuted = Math.Max(0m, orderLine.ExecutedQty - receiptedReturned);
+        var occupiedTotal = Math.Max(effectiveExecuted, dlvOccupied + rcvOccupied + rcpOccupied);
+        return (effectiveExecuted, occupiedTotal);
+    }
+
+    private static async Task<decimal> ComputeDeliveryLineEffectiveOccupiedAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        WmsPurDeliveryLine deliveryLine,
+        string currentDocType,
+        long currentDocId,
+        CancellationToken ct)
+    {
+        var excludeRcvHeaderId = string.Equals(currentDocType, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase) ? currentDocId : 0L;
+        var excludeRcpHeaderId = string.Equals(currentDocType, PurchaseDocTypes.Receipt, StringComparison.OrdinalIgnoreCase) ? currentDocId : 0L;
+
+        var receiveRows = db.DbMaintenance.IsAnyTable(PurchaseTables.ReceiveLine, false)
+            ? await db.Queryable<WmsPurReceiveLine, WmsPurReceiveHeader>((l, h) => l.HeaderId == h.Id)
+                .Where((l, h) => l.TenantId == tenantId
+                              && !l.IsDeleted
+                              && !h.IsDeleted
+                              && l.SourcePage == PurchaseDocTypes.Delivery
+                              && l.SourceLineId == deliveryLine.Id)
+                .Select((l, h) => new { l.Id, l.HeaderId, h.DocStatus, l.Qty, l.ExecutedQty })
+                .ToListAsync(ct)
+            : [];
+
+        var downstream = await ComputeDownstreamForReceivesAsync(
+            db,
+            tenantId,
+            receiveRows.Select(r => (r.Id, r.HeaderId, r.DocStatus, r.Qty, r.ExecutedQty)).ToList(),
+            excludeRcpHeaderId,
+            ct);
+
+        var childRcvOccupied = receiveRows
+            .Where(r => r.HeaderId != excludeRcvHeaderId)
+            .Sum(r => downstream.ReceiveNetOccupied.GetValueOrDefault(r.Id));
+
+        var directReceiptRows = db.DbMaintenance.IsAnyTable(PurchaseTables.ReceiptLine, false)
+            ? await db.Queryable<WmsPurReceiptLine, WmsPurReceiptHeader>((l, h) => l.HeaderId == h.Id)
+                .Where((l, h) => l.TenantId == tenantId
+                              && !l.IsDeleted
+                              && !h.IsDeleted
+                              && l.SourcePage == PurchaseDocTypes.Delivery
+                              && l.SourceLineId == deliveryLine.Id)
+                .Select((l, h) => new { l.HeaderId, h.DocStatus, l.Qty, l.ExecutedQty, l.ReturnedQty })
+                .ToListAsync(ct)
+            : [];
+
+        var childRcpOccupied = directReceiptRows
+            .Where(r => r.HeaderId != excludeRcpHeaderId)
+            .Sum(r => Math.Max(0m, (r.DocStatus == DocStatuses.Closed ? r.ExecutedQty : Math.Max(r.Qty, r.ExecutedQty)) - r.ReturnedQty));
+
+        var totalReturnedOnDelivery = directReceiptRows.Sum(r => r.ReturnedQty)
+            + receiveRows.Sum(r => downstream.ReceiveReturnedFromReceipts.GetValueOrDefault(r.Id));
+        var effectiveExecuted = Math.Max(0m, deliveryLine.ExecutedQty - totalReturnedOnDelivery);
+
+        return Math.Max(effectiveExecuted, childRcvOccupied + childRcpOccupied);
+    }
+
+    private static async Task<decimal> SumDirectReceiptReturnedAsync(
         ISqlSugarClient db,
         long tenantId,
         string sourcePage,
         long sourceLineId,
-        long excludeHeaderId,
         CancellationToken ct)
-        where TLine : Admin.Server.Features.Documents.Entities.WmsDocumentLineBase, new()
-        where THeader : Admin.Server.Features.Documents.Entities.WmsDocumentHeaderBase, new()
     {
-        var rows = await db.Queryable<TLine, THeader>((l, h) => l.HeaderId == h.Id)
+        if (!db.DbMaintenance.IsAnyTable(PurchaseTables.ReceiptLine, false))
+        {
+            return 0m;
+        }
+
+        var rows = await db.Queryable<WmsPurReceiptLine, WmsPurReceiptHeader>((l, h) => l.HeaderId == h.Id)
             .Where((l, h) => l.TenantId == tenantId
                           && !l.IsDeleted
                           && !h.IsDeleted
                           && l.SourcePage == sourcePage
-                          && l.SourceLineId == sourceLineId
-                          && l.HeaderId != excludeHeaderId)
-            .Select((l, h) => new { h.DocStatus, l.Qty, l.ExecutedQty })
+                          && l.SourceLineId == sourceLineId)
+            .Select((l, h) => l.ReturnedQty)
             .ToListAsync(ct);
 
-        return rows.Sum(r => r.DocStatus == DocStatuses.Closed ? r.ExecutedQty : Math.Max(r.Qty, r.ExecutedQty));
+        return rows.Sum();
+    }
+
+    private static async Task<DownstreamOrderState> ComputeDownstreamForReceivesAsync(
+        ISqlSugarClient db,
+        long tenantId,
+        List<(long Id, long HeaderId, int DocStatus, decimal Qty, decimal ExecutedQty)> receiveRows,
+        long excludeRcpHeaderId,
+        CancellationToken ct)
+    {
+        var receiveNetOccupied = new Dictionary<long, decimal>(receiveRows.Count);
+        var receiveReturnedFromReceipts = new Dictionary<long, decimal>(receiveRows.Count);
+        var receiveIqcReleased = new Dictionary<long, decimal>(receiveRows.Count);
+        var unreceiptedIqcReturned = 0m;
+
+        var rcvLineIds = receiveRows.Select(r => r.Id).Distinct().ToList();
+        if (rcvLineIds.Count == 0)
+        {
+            return new DownstreamOrderState(
+                receiveNetOccupied,
+                receiveReturnedFromReceipts,
+                receiveIqcReleased,
+                0m);
+        }
+
+        var iqcRows = db.DbMaintenance.IsAnyTable(PurchaseTables.IqcLine, false)
+            ? await db.Queryable<WmsPurIqcLine, WmsPurIqcHeader>((q, h) => q.HeaderId == h.Id)
+                .Where((q, h) => q.TenantId == tenantId
+                              && !q.IsDeleted
+                              && !h.IsDeleted
+                              && ((q.ReceiveLineId != null && rcvLineIds.Contains(q.ReceiveLineId.Value))
+                                  || (q.SourcePage == PurchaseDocTypes.Receive
+                                      && q.SourceLineId != null
+                                      && rcvLineIds.Contains(q.SourceLineId.Value))))
+                .Select((q, h) => new
+                {
+                    q.Id,
+                    q.ReceiveLineId,
+                    q.SourcePage,
+                    q.SourceLineId,
+                    h.DocStatus,
+                    q.UnqualifiedQty,
+                    q.ReturnedQty
+                })
+                .ToListAsync(ct)
+            : [];
+
+        var iqcLineIds = iqcRows.Select(q => q.Id).Distinct().ToList();
+
+        var tempReceiptRows = db.DbMaintenance.IsAnyTable(PurchaseTables.TempReceiptLine, false)
+            ? await db.Queryable<WmsPurTempReceiptLine, WmsPurTempReceiptHeader>((l, h) => l.HeaderId == h.Id)
+                .Where((l, h) => l.TenantId == tenantId
+                              && !l.IsDeleted
+                              && !h.IsDeleted
+                              && ((l.ReceiveLineId != null && rcvLineIds.Contains(l.ReceiveLineId.Value))
+                                  || (l.SourcePage == PurchaseDocTypes.Receive
+                                      && l.SourceLineId != null
+                                      && rcvLineIds.Contains(l.SourceLineId.Value))))
+                .Select((l, h) => new
+                {
+                    l.Id,
+                    l.ReceiveLineId,
+                    l.SourcePage,
+                    l.SourceLineId,
+                    l.ReturnedQty
+                })
+                .ToListAsync(ct)
+            : [];
+
+        var receiptRows = db.DbMaintenance.IsAnyTable(PurchaseTables.ReceiptLine, false)
+            ? await db.Queryable<WmsPurReceiptLine, WmsPurReceiptHeader>((l, h) => l.HeaderId == h.Id)
+                .Where((l, h) => l.TenantId == tenantId
+                              && !l.IsDeleted
+                              && !h.IsDeleted
+                              && ((l.ReceiveLineId != null && rcvLineIds.Contains(l.ReceiveLineId.Value))
+                                  || (l.SourcePage == PurchaseDocTypes.Receive
+                                      && l.SourceLineId != null
+                                      && rcvLineIds.Contains(l.SourceLineId.Value))
+                                  || (iqcLineIds.Count > 0
+                                      && ((l.IqcLineId != null && iqcLineIds.Contains(l.IqcLineId.Value))
+                                          || (l.SourcePage == PurchaseDocTypes.Iqc
+                                              && l.SourceLineId != null
+                                              && iqcLineIds.Contains(l.SourceLineId.Value))))))
+                .Select((l, h) => new
+                {
+                    l.Id,
+                    l.HeaderId,
+                    l.ReceiveLineId,
+                    l.IqcLineId,
+                    l.SourcePage,
+                    l.SourceLineId,
+                    l.Qty,
+                    l.ExecutedQty,
+                    l.ReturnedQty,
+                    h.DocStatus,
+                    h.ReceiptPath
+                })
+                .ToListAsync(ct)
+            : [];
+
+        var iqcToReceiveMap = new Dictionary<long, long>();
+        var iqcReleasedMap = new Dictionary<long, decimal>();
+        foreach (var q in iqcRows)
+        {
+            var rId = q.ReceiveLineId
+                ?? (string.Equals(q.SourcePage, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase)
+                    ? q.SourceLineId
+                    : null);
+            if (rId is > 0)
+            {
+                iqcToReceiveMap[q.Id] = rId.Value;
+            }
+
+            if (q.DocStatus != DocStatuses.Audited)
+            {
+                continue;
+            }
+
+            var concessionRows = receiptRows
+                .Where(rcp => string.Equals(rcp.ReceiptPath, "concession", StringComparison.OrdinalIgnoreCase)
+                           && (rcp.IqcLineId == q.Id
+                               || (string.Equals(rcp.SourcePage, PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase)
+                                   && rcp.SourceLineId == q.Id)))
+                .ToList();
+
+            var concessionOcc = concessionRows
+                .Where(rcp => rcp.HeaderId != excludeRcpHeaderId)
+                .Sum(rcp => rcp.DocStatus == DocStatuses.Closed ? rcp.ExecutedQty : Math.Max(rcp.Qty, rcp.ExecutedQty));
+
+            var concessionExec = concessionRows.Sum(rcp => rcp.ExecutedQty);
+
+            var unqualRejected = Math.Max(0m, q.UnqualifiedQty - concessionOcc);
+            iqcReleasedMap[q.Id] = Math.Max(unqualRejected, q.ReturnedQty);
+            unreceiptedIqcReturned += Math.Min(q.ReturnedQty, Math.Max(0m, q.UnqualifiedQty - concessionExec));
+        }
+
+        foreach (var rcv in receiveRows)
+        {
+            var returnedTemp = tempReceiptRows
+                .Where(t => t.ReceiveLineId == rcv.Id
+                         || (string.Equals(t.SourcePage, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase)
+                             && t.SourceLineId == rcv.Id))
+                .Sum(t => t.ReturnedQty);
+
+            var returnedRcp = receiptRows
+                .Where(rcp =>
+                    rcp.ReceiveLineId == rcv.Id
+                    || (string.Equals(rcp.SourcePage, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase)
+                        && rcp.SourceLineId == rcv.Id)
+                    || (rcp.IqcLineId is > 0 && iqcToReceiveMap.TryGetValue(rcp.IqcLineId.Value, out var m1) && m1 == rcv.Id)
+                    || (string.Equals(rcp.SourcePage, PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase)
+                        && rcp.SourceLineId is > 0
+                        && iqcToReceiveMap.TryGetValue(rcp.SourceLineId.Value, out var m2)
+                        && m2 == rcv.Id))
+                .Sum(rcp => rcp.ReturnedQty);
+
+            var returnedFromReceipts = returnedTemp + returnedRcp;
+            var iqcReleased = iqcToReceiveMap
+                .Where(kv => kv.Value == rcv.Id)
+                .Sum(kv => iqcReleasedMap.GetValueOrDefault(kv.Key));
+
+            receiveReturnedFromReceipts[rcv.Id] = returnedFromReceipts;
+            receiveIqcReleased[rcv.Id] = iqcReleased;
+
+            var rawOcc = rcv.DocStatus == DocStatuses.Closed ? rcv.ExecutedQty : Math.Max(rcv.Qty, rcv.ExecutedQty);
+            receiveNetOccupied[rcv.Id] = rcv.DocStatus == DocStatuses.Closed
+                ? Math.Max(0m, rawOcc - returnedFromReceipts)
+                : Math.Max(0m, rawOcc - returnedFromReceipts - iqcReleased);
+        }
+
+        return new DownstreamOrderState(
+            receiveNetOccupied,
+            receiveReturnedFromReceipts,
+            receiveIqcReleased,
+            unreceiptedIqcReturned);
     }
 
     private static async Task<decimal> SumPendingReceivePoolAsync<TLine, THeader>(
@@ -1110,10 +1455,12 @@ public sealed class ReceiptLimitAndPoolGate(
                             var overPct = Math.Max(0m, await PurchaseGateHelper.ReadDecimalParamAsync(
                                 paramResolver, context.ParamSnapshot, PurchaseParamKeys.OverReceiptPercent, paramCtx, 0m, ct));
                             var allowedTotal = Math.Round(ordLine.Qty * (1m + overPct / 100m), 6, MidpointRounding.AwayFromZero);
-                            if (ordLine.ExecutedQty + requested > allowedTotal)
+                            var effectiveExecuted = await PurchaseGateHelper.ComputeOrderLineEffectiveExecutedAsync(
+                                context.Db, context.TenantId, ordLine, ct);
+                            if (effectiveExecuted + requested > allowedTotal)
                             {
                                 throw new BizException(
-                                    $"超出采购订单「{ordHeader.DocNo}」允许收货上限（上限 {PurchaseGateHelper.FormatQty(allowedTotal)}，已入 {PurchaseGateHelper.FormatQty(ordLine.ExecutedQty)}）",
+                                    $"超出采购订单「{ordHeader.DocNo}」允许收货上限（上限 {PurchaseGateHelper.FormatQty(allowedTotal)}，已入 {PurchaseGateHelper.FormatQty(effectiveExecuted)}）",
                                     422,
                                     422);
                             }
@@ -1319,7 +1666,7 @@ public sealed class IqcQtyAndRecheckGate(IParamResolver paramResolver) : IDocume
 }
 
 /// <summary>
-/// 门禁 7：采购退货单可退量、超退权限+原因必填及无源审核权限校验（<c>gate.pur_return_limit</c>）。
+/// 门禁 7：采购退货单可退量（禁止超退）及无源审核权限校验（<c>gate.pur_return_limit</c>）。
 /// </summary>
 public sealed class ReturnLimitGate(
     IDbLockManager dbLockManager,
@@ -1364,30 +1711,11 @@ public sealed class ReturnLimitGate(
             return;
         }
 
-        var headerReason = PurchaseGateHelper.ReadString(doc.ExtraFields, "return_reason")
-            ?? PurchaseGateHelper.ReadString(context.ActionPayload, "reason")
-            ?? doc.Remark;
-
         var grouped = sourcedLines
             .GroupBy(l => (SourcePage: l.SourcePage!.Trim().ToLowerInvariant(), SourceLineId: l.SourceLineId!.Value))
             .OrderBy(g => g.Key.SourcePage, StringComparer.Ordinal)
             .ThenBy(g => g.Key.SourceLineId)
             .ToList();
-
-        IReadOnlySet<string>? cachedPerms = null;
-        async Task<bool> HasOverReturnPermAsync()
-        {
-            if (currentUser?.IsSuperAdmin == true)
-            {
-                return true;
-            }
-            if (context.UserId <= 0)
-            {
-                return false;
-            }
-            cachedPerms ??= await permissionProvider.GetPermissionsAsync(context.UserId, context.TenantId, ct);
-            return cachedPerms.Contains(PurchasePermissions.ReturnOverReturn, StringComparer.OrdinalIgnoreCase);
-        }
 
         foreach (var grp in grouped)
         {
@@ -1452,26 +1780,10 @@ public sealed class ReturnLimitGate(
 
             if (requested > effectiveReturnable)
             {
-                var hasReason = grp.All(l =>
-                    !string.IsNullOrWhiteSpace(PurchaseGateHelper.ReadString(l.ExtraFields, "return_reason"))
-                    || !string.IsNullOrWhiteSpace(l.Remark)
-                    || !string.IsNullOrWhiteSpace(headerReason));
-
-                if (!hasReason)
-                {
-                    throw new BizException(
-                        $"退货数量 {PurchaseGateHelper.FormatQty(requested)} 超出可退数量 {PurchaseGateHelper.FormatQty(effectiveReturnable)}，必须填写超退原因",
-                        422,
-                        422);
-                }
-
-                if (!await HasOverReturnPermAsync())
-                {
-                    throw new BizException(
-                        $"退货数量超出可退数量，超退需要独立权限 {PurchasePermissions.ReturnOverReturn}",
-                        422,
-                        422);
-                }
+                throw new BizException(
+                    $"退货数量 {PurchaseGateHelper.FormatQty(requested)} 超出可退数量 {PurchaseGateHelper.FormatQty(effectiveReturnable)}，禁止超退",
+                    422,
+                    422);
             }
         }
     }
