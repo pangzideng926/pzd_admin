@@ -338,7 +338,16 @@ public sealed class StockExecutionService(
 
                     if (recommend.TotalAvailable < remaining)
                     {
-                        throw new BizException($"可用不足，当前可发 {FormatQty(allocatedFromReservations + recommend.TotalAvailable)}", 422, 422);
+                        var matLabel = string.IsNullOrWhiteSpace(material.Name)
+                            ? material.Code
+                            : $"{material.Code} {material.Name}".Trim();
+                        var lotPart = string.IsNullOrWhiteSpace(targetLotNo)
+                            ? string.Empty
+                            : $"（批号：{targetLotNo.Trim()}）";
+                        throw new BizException(
+                            $"物料「{matLabel}」{lotPart}可用不足，当前可发 {FormatQty(allocatedFromReservations + recommend.TotalAvailable)}（本次需发 {FormatQty(line.Qty)}）",
+                            422,
+                            422);
                     }
 
                     foreach (var cand in recommend.Candidates)

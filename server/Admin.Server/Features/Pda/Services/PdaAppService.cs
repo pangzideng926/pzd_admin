@@ -1590,12 +1590,20 @@ public sealed partial class PdaAppService(
             return [];
         }
 
+        var mat = await db.Queryable<MdMaterial>().Where(m => m.Id == materialId).FirstAsync(ct);
+        var isItemMaterial = mat is not null
+            && string.Equals(
+                MaterialControlTypes.Normalize(mat.ControlType),
+                MaterialControlTypes.Item,
+                StringComparison.OrdinalIgnoreCase);
+
         var kw = keyword?.Trim();
         var balances = await db.Queryable<InvBalance>()
-            .Where(b => b.MaterialId == materialId && b.OnHand > 0m && b.LotNo != "")
+            .Where(b => b.MaterialId == materialId && b.OnHand > 0m)
+            .WhereIF(!isItemMaterial, b => b.LotNo != "")
             .WhereIF(hasWhScope, b => allowedWhIds.Contains(b.WarehouseId))
             .WhereIF(warehouseId is > 0, b => b.WarehouseId == warehouseId!.Value)
-            .WhereIF(!string.IsNullOrEmpty(kw), b => b.LotNo.Contains(kw!))
+            .WhereIF(!isItemMaterial && !string.IsNullOrEmpty(kw), b => b.LotNo.Contains(kw!))
             .ToListAsync(ct);
 
         var tenantId = ResolveTenantId();
@@ -1610,7 +1618,7 @@ public sealed partial class PdaAppService(
                 var effectiveAvailable = Math.Min(unlockedOnHand, b.Available + selfReservedQty);
                 return (Balance: b, SelfReservedQty: selfReservedQty, EffectiveAvailable: effectiveAvailable, UnlockedOnHand: unlockedOnHand);
             })
-            .Where(x => !string.IsNullOrWhiteSpace(x.Balance.LotNo)
+            .Where(x => (isItemMaterial || !string.IsNullOrWhiteSpace(x.Balance.LotNo))
                         && x.UnlockedOnHand > 0m
                         && x.EffectiveAvailable > 0m)
             .ToList();
@@ -1620,7 +1628,6 @@ public sealed partial class PdaAppService(
             return [];
         }
 
-        var mat = await db.Queryable<MdMaterial>().Where(m => m.Id == materialId).FirstAsync(ct);
         var whIds = filtered.Select(x => x.Balance.WarehouseId).Where(id => id > 0).Distinct().ToList();
         var locIds = filtered.Select(x => x.Balance.LocationId).Where(id => id > 0).Distinct().ToList();
 
@@ -1632,6 +1639,28 @@ public sealed partial class PdaAppService(
             ? []
             : (await db.Queryable<MdLocation>().Where(l => locIds.Contains(l.Id)).ToListAsync(ct))
                 .ToDictionary(l => l.Id);
+
+        if (isItemMaterial && !string.IsNullOrEmpty(kw))
+        {
+            filtered = filtered
+                .Where(x =>
+                {
+                    var b = x.Balance;
+                    whMap.TryGetValue(b.WarehouseId, out var w);
+                    locMap.TryGetValue(b.LocationId, out var l);
+                    return (!string.IsNullOrWhiteSpace(b.LotNo) && b.LotNo.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                           || (w?.Code.Contains(kw, StringComparison.OrdinalIgnoreCase) == true)
+                           || (w?.Name.Contains(kw, StringComparison.OrdinalIgnoreCase) == true)
+                           || (l?.Code.Contains(kw, StringComparison.OrdinalIgnoreCase) == true)
+                           || (l?.Name.Contains(kw, StringComparison.OrdinalIgnoreCase) == true);
+                })
+                .ToList();
+
+            if (filtered.Count == 0)
+            {
+                return [];
+            }
+        }
 
         return filtered
             .Select(x =>
@@ -1650,7 +1679,7 @@ public sealed partial class PdaAppService(
                     LocationId = b.LocationId,
                     LocationCode = loc?.Code ?? string.Empty,
                     LocationName = loc?.Name ?? string.Empty,
-                    LotNo = b.LotNo.Trim(),
+                    LotNo = (b.LotNo ?? string.Empty).Trim(),
                     OnHand = b.OnHand,
                     Available = x.EffectiveAvailable,
                     ReservedForSourceQty = x.SelfReservedQty,
@@ -2958,28 +2987,11 @@ public sealed partial class PdaAppService(
                     .Where(l => l.TenantId == tenantId && !l.IsDeleted && distinctIds.Contains(l.Id))
                     .ToListAsync(ct);
 
-                var pendingReceipts = await db.Queryable<WmsPurReceiptLine, WmsPurReceiptHeader>((l, h) => l.HeaderId == h.Id)
-                    .Where((l, h) => l.TenantId == tenantId
-                                  && !l.IsDeleted
-                                  && !h.IsDeleted
-                                  && h.DocStatus != DocStatuses.Closed
-                                  && h.ReceiptPath != "concession"
-                                  && !l.ChainWrittenBack
-                                  && l.SourcePage == PurchaseDocTypes.Iqc
-                                  && l.SourceLineId != null
-                                  && distinctIds.Contains(l.SourceLineId.Value))
-                    .Select((l, h) => new { l.SourceLineId, l.Qty })
-                    .ToListAsync(ct);
-
-                var pendingBySrc = pendingReceipts
-                    .Where(r => r.SourceLineId.HasValue)
-                    .GroupBy(r => r.SourceLineId!.Value)
-                    .ToDictionary(g => g.Key, g => g.Sum(x => x.Qty));
-
                 foreach (var line in iqcLines)
                 {
-                    pendingBySrc.TryGetValue(line.Id, out var pending);
-                    map[line.Id] = Math.Max(0m, line.QualifiedQty - line.ExecutedQty - pending);
+                    var pullRem = await PurchaseGateHelper.ComputeIqcLinePullRemainingAsync(
+                        db, tenantId, line.Id, ct);
+                    map[line.Id] = pullRem ?? Math.Max(0m, line.QualifiedQty - line.ExecutedQty);
                 }
                 break;
             }
@@ -3004,20 +3016,11 @@ public sealed partial class PdaAppService(
                     .Where(l => l.TenantId == tenantId && !l.IsDeleted && distinctIds.Contains(l.Id))
                     .ToListAsync(ct);
 
-                var delOccupied = await SumDirectOccupiedBySourceLinesAsync<WmsPurDeliveryLine, WmsPurDeliveryHeader>(
-                    tenantId, PurchaseDocTypes.Order, distinctIds, ct);
-                var recOccupied = await SumDirectOccupiedBySourceLinesAsync<WmsPurReceiveLine, WmsPurReceiveHeader>(
-                    tenantId, PurchaseDocTypes.Order, distinctIds, ct);
-                var rcpOccupied = await SumDirectOccupiedBySourceLinesAsync<WmsPurReceiptLine, WmsPurReceiptHeader>(
-                    tenantId, PurchaseDocTypes.Order, distinctIds, ct);
-
                 foreach (var line in orderLines)
                 {
-                    delOccupied.TryGetValue(line.Id, out var d);
-                    recOccupied.TryGetValue(line.Id, out var r);
-                    rcpOccupied.TryGetValue(line.Id, out var p);
-                    var occupied = Math.Max(line.ExecutedQty, d + r + p);
-                    map[line.Id] = Math.Max(0m, line.Qty - occupied);
+                    var pullRem = await PurchaseGateHelper.ComputeOrderLinePullRemainingAsync(
+                        db, tenantId, line.Id, ct);
+                    map[line.Id] = pullRem ?? Math.Max(0m, line.Qty - line.ExecutedQty);
                 }
                 break;
             }
@@ -3028,49 +3031,17 @@ public sealed partial class PdaAppService(
                     .Where(l => l.TenantId == tenantId && !l.IsDeleted && distinctIds.Contains(l.Id))
                     .ToListAsync(ct);
 
-                var recOccupied = await SumDirectOccupiedBySourceLinesAsync<WmsPurReceiveLine, WmsPurReceiveHeader>(
-                    tenantId, PurchaseDocTypes.Delivery, distinctIds, ct);
-                var rcpOccupied = await SumDirectOccupiedBySourceLinesAsync<WmsPurReceiptLine, WmsPurReceiptHeader>(
-                    tenantId, PurchaseDocTypes.Delivery, distinctIds, ct);
-
                 foreach (var line in delLines)
                 {
-                    recOccupied.TryGetValue(line.Id, out var r);
-                    rcpOccupied.TryGetValue(line.Id, out var p);
-                    var occupied = Math.Max(line.ExecutedQty, r + p);
-                    map[line.Id] = Math.Max(0m, line.Qty - occupied);
+                    var pullRem = await PurchaseGateHelper.ComputeDeliveryLinePullRemainingAsync(
+                        db, tenantId, line.Id, ct);
+                    map[line.Id] = pullRem ?? Math.Max(0m, line.Qty - line.ExecutedQty);
                 }
                 break;
             }
         }
 
         return map;
-    }
-
-    private async Task<Dictionary<long, decimal>> SumDirectOccupiedBySourceLinesAsync<TLine, THeader>(
-        long tenantId,
-        string sourcePage,
-        List<long> sourceLineIds,
-        CancellationToken ct)
-        where TLine : Admin.Server.Features.Documents.Entities.WmsDocumentLineBase, new()
-        where THeader : Admin.Server.Features.Documents.Entities.WmsDocumentHeaderBase, new()
-    {
-        var rows = await db.Queryable<TLine, THeader>((l, h) => l.HeaderId == h.Id)
-            .Where((l, h) => l.TenantId == tenantId
-                          && !l.IsDeleted
-                          && !h.IsDeleted
-                          && l.SourcePage == sourcePage
-                          && l.SourceLineId != null
-                          && sourceLineIds.Contains(l.SourceLineId.Value))
-            .Select((l, h) => new { l.SourceLineId, h.DocStatus, l.Qty, l.ExecutedQty })
-            .ToListAsync(ct);
-
-        return rows
-            .Where(r => r.SourceLineId.HasValue)
-            .GroupBy(r => r.SourceLineId!.Value)
-            .ToDictionary(
-                g => g.Key,
-                g => g.Sum(r => r.DocStatus == DocStatuses.Closed ? r.ExecutedQty : Math.Max(r.Qty, r.ExecutedQty)));
     }
 
     private static PdaScanCheckResultDto BuildInvalidScan(

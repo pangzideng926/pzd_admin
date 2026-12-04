@@ -123,6 +123,42 @@ internal static class SalesGateHelper
     public static string FormatQty(decimal value)
         => value.ToString("0.######", CultureInfo.InvariantCulture);
 
+    public static async Task<string> FormatMaterialPrefixAsync(
+        ISqlSugarClient db,
+        long materialId,
+        CancellationToken ct)
+    {
+        if (materialId <= 0)
+        {
+            return string.Empty;
+        }
+
+        string label;
+        try
+        {
+            if (db.DbMaintenance.IsAnyTable("md_material", false))
+            {
+                var mat = await db.Queryable<MdMaterial>()
+                    .Where(m => m.Id == materialId)
+                    .Select(m => new { m.Code, m.Name })
+                    .FirstAsync(ct);
+                label = mat is not null
+                    ? (string.IsNullOrWhiteSpace(mat.Name) ? mat.Code : $"{mat.Code} {mat.Name}".Trim())
+                    : $"#{materialId}";
+            }
+            else
+            {
+                label = $"#{materialId}";
+            }
+        }
+        catch
+        {
+            label = $"#{materialId}";
+        }
+
+        return $"物料「{label}」";
+    }
+
     public static async Task<ParamResolveContext> BuildParamContextAsync(
         ISqlSugarClient db,
         long materialId,
@@ -338,8 +374,9 @@ public sealed class DeliveryShippableLimitGate(
 
             if (!allowOverIssue)
             {
+                var matPrefix = await SalesGateHelper.FormatMaterialPrefixAsync(context.Db, orderLine.MaterialId, ct);
                 throw new BizException(
-                    $"超出销售订单「{orderHeader.DocNo}」可发数量，当前可发 {SalesGateHelper.FormatQty(shippable)}，本次请求 {SalesGateHelper.FormatQty(requested)}",
+                    $"{matPrefix}超出销售订单「{orderHeader.DocNo}」可发数量，当前可发 {SalesGateHelper.FormatQty(shippable)}，本次请求 {SalesGateHelper.FormatQty(requested)}",
                     422,
                     422);
             }
@@ -647,8 +684,9 @@ public sealed class ReturnLimitAndSourceGate(
 
             if (requested > effectiveReturnable)
             {
+                var matPrefix = await SalesGateHelper.FormatMaterialPrefixAsync(context.Db, deliveryLine.MaterialId, ct);
                 throw new BizException(
-                    $"退货数量 {SalesGateHelper.FormatQty(requested)} 超出销售发货单「{deliveryHeader.DocNo}」可退数量 {SalesGateHelper.FormatQty(effectiveReturnable)}",
+                    $"{matPrefix}退货数量 {SalesGateHelper.FormatQty(requested)} 超出销售发货单「{deliveryHeader.DocNo}」可退数量 {SalesGateHelper.FormatQty(effectiveReturnable)}",
                     422,
                     422);
             }

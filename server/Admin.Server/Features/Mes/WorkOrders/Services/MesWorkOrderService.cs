@@ -1825,6 +1825,7 @@ public sealed class MesWorkOrderService(
                 MaterialId = m.MaterialId,
                 MaterialCode = mat?.Code ?? string.Empty,
                 MaterialName = mat?.Name ?? string.Empty,
+                ControlType = mat?.ControlType,
                 UomId = m.UomId,
                 UomCode = uom?.Code ?? string.Empty,
                 UomName = uom?.Name ?? string.Empty,

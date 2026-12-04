@@ -117,6 +117,42 @@ internal static class PurchaseGateHelper
     public static string FormatQty(decimal value)
         => value.ToString("0.######", CultureInfo.InvariantCulture);
 
+    public static async Task<string> FormatMaterialPrefixAsync(
+        ISqlSugarClient db,
+        long materialId,
+        CancellationToken ct)
+    {
+        if (materialId <= 0)
+        {
+            return string.Empty;
+        }
+
+        string label;
+        try
+        {
+            if (db.DbMaintenance.IsAnyTable("md_material", false))
+            {
+                var mat = await db.Queryable<MdMaterial>()
+                    .Where(m => m.Id == materialId)
+                    .Select(m => new { m.Code, m.Name })
+                    .FirstAsync(ct);
+                label = mat is not null
+                    ? (string.IsNullOrWhiteSpace(mat.Name) ? mat.Code : $"{mat.Code} {mat.Name}".Trim())
+                    : $"#{materialId}";
+            }
+            else
+            {
+                label = $"#{materialId}";
+            }
+        }
+        catch
+        {
+            label = $"#{materialId}";
+        }
+
+        return $"物料「{label}」";
+    }
+
     public static async Task<ParamResolveContext> BuildParamContextAsync(
         ISqlSugarClient db,
         long materialId,
@@ -1133,8 +1169,9 @@ public sealed class OverReceiptCheckGate(
                 var requested = grp.Sum(l => l.Qty);
                 if (requested > remaining)
                 {
+                    var matPrefix = await PurchaseGateHelper.FormatMaterialPrefixAsync(context.Db, orderLine.MaterialId, ct);
                     throw new BizException(
-                        $"超出采购订单「{orderHeader.DocNo}」允许收货数量，当前剩余可收 {PurchaseGateHelper.FormatQty(remaining)}，本次请求 {PurchaseGateHelper.FormatQty(requested)}",
+                        $"{matPrefix}超出采购订单「{orderHeader.DocNo}」允许收货数量，当前剩余可收 {PurchaseGateHelper.FormatQty(remaining)}，本次请求 {PurchaseGateHelper.FormatQty(requested)}",
                         422,
                         422);
                 }
@@ -1196,8 +1233,9 @@ public sealed class OverReceiptCheckGate(
                 var requested = grp.Sum(l => l.Qty);
                 if (requested > remaining)
                 {
+                    var matPrefix = await PurchaseGateHelper.FormatMaterialPrefixAsync(context.Db, deliveryLine.MaterialId, ct);
                     throw new BizException(
-                        $"超出送货单「{deliveryHeader.DocNo}」允许收货数量，当前剩余可收 {PurchaseGateHelper.FormatQty(remaining)}，本次请求 {PurchaseGateHelper.FormatQty(requested)}",
+                        $"{matPrefix}超出送货单「{deliveryHeader.DocNo}」允许收货数量，当前剩余可收 {PurchaseGateHelper.FormatQty(remaining)}，本次请求 {PurchaseGateHelper.FormatQty(requested)}",
                         422,
                         422);
                 }
@@ -1365,8 +1403,9 @@ public sealed class ReceiptLimitAndPoolGate(
                     requestedByReceivePool[recLineId.Value] = requestedByReceivePool.GetValueOrDefault(recLineId.Value) + requested;
                     if (requestedByReceivePool[recLineId.Value] > receiveRemaining)
                     {
+                        var matPrefix = await PurchaseGateHelper.FormatMaterialPrefixAsync(context.Db, iqcLine.MaterialId, ct);
                         throw new BizException(
-                            $"超出暂收行共享池剩余数量（暂收剩余 {PurchaseGateHelper.FormatQty(receiveRemaining)}，检验合格剩余 {PurchaseGateHelper.FormatQty(iqcRemaining)}），本次合计请求 {PurchaseGateHelper.FormatQty(requestedByReceivePool[recLineId.Value])}",
+                            $"{matPrefix}超出暂收行共享池剩余数量（暂收剩余 {PurchaseGateHelper.FormatQty(receiveRemaining)}，检验合格剩余 {PurchaseGateHelper.FormatQty(iqcRemaining)}），本次合计请求 {PurchaseGateHelper.FormatQty(requestedByReceivePool[recLineId.Value])}",
                             422,
                             422);
                     }
@@ -1374,8 +1413,9 @@ public sealed class ReceiptLimitAndPoolGate(
 
                 if (requested > effectiveLimit)
                 {
+                    var matPrefix = await PurchaseGateHelper.FormatMaterialPrefixAsync(context.Db, iqcLine.MaterialId, ct);
                     throw new BizException(
-                        $"超出检验单「{iqcHeader.DocNo}」允许入库上限（当前上限 {PurchaseGateHelper.FormatQty(effectiveLimit)}，本次请求 {PurchaseGateHelper.FormatQty(requested)}）",
+                        $"{matPrefix}超出检验单「{iqcHeader.DocNo}」允许入库上限（当前上限 {PurchaseGateHelper.FormatQty(effectiveLimit)}，本次请求 {PurchaseGateHelper.FormatQty(requested)}）",
                         422,
                         422);
                 }
@@ -1430,8 +1470,9 @@ public sealed class ReceiptLimitAndPoolGate(
                 var requested = grp.Sum(l => l.Qty);
                 if (requested > receiveRemaining)
                 {
+                    var matPrefix = await PurchaseGateHelper.FormatMaterialPrefixAsync(context.Db, receiveLine.MaterialId, ct);
                     throw new BizException(
-                        $"超出暂收单「{receiveHeader.DocNo}」剩余可入数量（当前暂收池剩余 {PurchaseGateHelper.FormatQty(receiveRemaining)}，本次请求 {PurchaseGateHelper.FormatQty(requested)}）",
+                        $"{matPrefix}超出暂收单「{receiveHeader.DocNo}」剩余可入数量（当前暂收池剩余 {PurchaseGateHelper.FormatQty(receiveRemaining)}，本次请求 {PurchaseGateHelper.FormatQty(requested)}）",
                         422,
                         422);
                 }
@@ -1459,8 +1500,9 @@ public sealed class ReceiptLimitAndPoolGate(
                                 context.Db, context.TenantId, ordLine, ct);
                             if (effectiveExecuted + requested > allowedTotal)
                             {
+                                var matPrefix = await PurchaseGateHelper.FormatMaterialPrefixAsync(context.Db, ordLine.MaterialId, ct);
                                 throw new BizException(
-                                    $"超出采购订单「{ordHeader.DocNo}」允许收货上限（上限 {PurchaseGateHelper.FormatQty(allowedTotal)}，已入 {PurchaseGateHelper.FormatQty(effectiveExecuted)}）",
+                                    $"{matPrefix}超出采购订单「{ordHeader.DocNo}」允许收货上限（上限 {PurchaseGateHelper.FormatQty(allowedTotal)}，已入 {PurchaseGateHelper.FormatQty(effectiveExecuted)}）",
                                     422,
                                     422);
                             }
@@ -1721,6 +1763,7 @@ public sealed class ReturnLimitGate(
         {
             var (sourcePage, sourceLineId) = grp.Key;
             decimal returnable;
+            long srcMaterialId;
 
             switch (sourcePage)
             {
@@ -1732,6 +1775,7 @@ public sealed class ReturnLimitGate(
                         .FirstAsync(ct)
                         ?? throw new BizException($"来源采购入库行 {sourceLineId} 不存在或已删除", 422, 422);
                     returnable = src.ExecutedQty - src.ReturnedQty;
+                    srcMaterialId = src.MaterialId;
                     break;
                 }
 
@@ -1743,6 +1787,7 @@ public sealed class ReturnLimitGate(
                         .FirstAsync(ct)
                         ?? throw new BizException($"来源暂收入库行 {sourceLineId} 不存在或已删除", 422, 422);
                     returnable = src.ExecutedQty - src.ReturnedQty;
+                    srcMaterialId = src.MaterialId;
                     break;
                 }
 
@@ -1754,6 +1799,7 @@ public sealed class ReturnLimitGate(
                         .FirstAsync(ct)
                         ?? throw new BizException($"来源来料检验行 {sourceLineId} 不存在或已删除", 422, 422);
                     returnable = Math.Max(src.UnqualifiedQty, src.ExecutedQty) - src.ReturnedQty;
+                    srcMaterialId = src.MaterialId;
                     break;
                 }
 
@@ -1780,8 +1826,9 @@ public sealed class ReturnLimitGate(
 
             if (requested > effectiveReturnable)
             {
+                var matPrefix = await PurchaseGateHelper.FormatMaterialPrefixAsync(context.Db, srcMaterialId, ct);
                 throw new BizException(
-                    $"退货数量 {PurchaseGateHelper.FormatQty(requested)} 超出可退数量 {PurchaseGateHelper.FormatQty(effectiveReturnable)}，禁止超退",
+                    $"{matPrefix}退货数量 {PurchaseGateHelper.FormatQty(requested)} 超出可退数量 {PurchaseGateHelper.FormatQty(effectiveReturnable)}，禁止超退",
                     422,
                     422);
             }

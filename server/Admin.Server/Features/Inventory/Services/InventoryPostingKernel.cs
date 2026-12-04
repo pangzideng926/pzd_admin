@@ -10,6 +10,7 @@ using Admin.Server.Features.Barcode.Entities;
 using Admin.Server.Features.Barcode.Services;
 using Admin.Server.Features.Inventory.Dtos;
 using Admin.Server.Features.Inventory.Entities;
+using Admin.Server.Features.MasterData.Entities;
 using SqlSugar;
 
 namespace Admin.Server.Features.Inventory.Services;
@@ -644,7 +645,8 @@ public sealed class InventoryPostingKernel(
 
             if (balance is null)
             {
-                throw new BizException($"库存不足：可动用锁定 {FormatQty(0m)}，可用 {FormatQty(0m)}", 422, 422);
+                var matPrefix = await FormatMaterialPrefixAsync(key.MaterialId, key.LotNo, ct);
+                throw new BizException($"{matPrefix}库存不足：可动用锁定 {FormatQty(0m)}，可用 {FormatQty(0m)}", 422, 422);
             }
 
             decimal reserveConsume = 0m;
@@ -653,7 +655,8 @@ public sealed class InventoryPostingKernel(
                 // 涉及可用库存消耗时与非锁出库一致：待核维度可用量按 0 拦截；纯锁消耗（R=0）保持不拦截
                 if (balance.NeedsCheck)
                 {
-                    throw new BizException("当前维度库存待核，可用量为 0，请等待一致性核对或盘点调整处理", 422, 422);
+                    var matPrefix = await FormatMaterialPrefixAsync(key.MaterialId, key.LotNo, ct);
+                    throw new BizException($"{matPrefix}当前维度库存待核，可用量为 0，请等待一致性核对或盘点调整处理", 422, 422);
                 }
 
                 reserveConsume = ConsumeMatchingReservations(
@@ -662,7 +665,8 @@ public sealed class InventoryPostingKernel(
 
                 if (balance.Available < freeAvailableNeed)
                 {
-                    throw new BizException($"库存不足：可动用锁定 {FormatQty(lockConsume)}，可用 {FormatQty(balance.Available + reserveConsume)}", 422, 422);
+                    var matPrefix = await FormatMaterialPrefixAsync(key.MaterialId, key.LotNo, ct);
+                    throw new BizException($"{matPrefix}库存不足：可动用锁定 {FormatQty(lockConsume)}，可用 {FormatQty(balance.Available + reserveConsume)}", 422, 422);
                 }
             }
 
@@ -692,7 +696,8 @@ public sealed class InventoryPostingKernel(
         {
             if (balance is not null && balance.NeedsCheck)
             {
-                throw new BizException("当前维度库存待核，可用量为 0，请等待一致性核对或盘点调整处理", 422, 422);
+                var matPrefix = await FormatMaterialPrefixAsync(key.MaterialId, key.LotNo, ct);
+                throw new BizException($"{matPrefix}当前维度库存待核，可用量为 0，请等待一致性核对或盘点调整处理", 422, 422);
             }
 
             var matchingRes = FindMatchingReservations(cmd, key, state);
@@ -705,7 +710,8 @@ public sealed class InventoryPostingKernel(
 
             if (balance is null || freeAvailable < freeAvailableNeed)
             {
-                throw new BizException($"可用不足，当前可发 {FormatQty(freeAvailable + maxOwnReserved)}", 422, 422);
+                var matPrefix = await FormatMaterialPrefixAsync(key.MaterialId, key.LotNo, ct);
+                throw new BizException($"{matPrefix}可用不足，当前可发 {FormatQty(freeAvailable + maxOwnReserved)}", 422, 422);
             }
 
             if (reserveConsume > 0m)
@@ -787,13 +793,15 @@ public sealed class InventoryPostingKernel(
         var fromBalance = state.TryGetBalance(fromKey);
         if (fromBalance is not null && fromBalance.NeedsCheck)
         {
-            throw new BizException("当前维度库存待核，可用量为 0，请等待一致性核对或盘点调整处理", 422, 422);
+            var matPrefix = await FormatMaterialPrefixAsync(fromKey.MaterialId, fromKey.LotNo, ct);
+            throw new BizException($"{matPrefix}当前维度库存待核，可用量为 0，请等待一致性核对或盘点调整处理", 422, 422);
         }
 
         var available = fromBalance?.Available ?? 0m;
         if (fromBalance is null || available < cmd.Qty)
         {
-            throw new BizException($"可用不足，当前可发 {FormatQty(available)}", 422, 422);
+            var matPrefix = await FormatMaterialPrefixAsync(fromKey.MaterialId, fromKey.LotNo, ct);
+            throw new BizException($"{matPrefix}可用不足，当前可发 {FormatQty(available)}", 422, 422);
         }
 
         var toBalance = state.GetOrCreateBalance(toKey, operatorId, now);
@@ -867,13 +875,15 @@ public sealed class InventoryPostingKernel(
         var fromBalance = state.TryGetBalance(key);
         if (fromBalance is not null && fromBalance.NeedsCheck)
         {
-            throw new BizException("当前维度库存待核，可用量为 0，请等待一致性核对或盘点调整处理", 422, 422);
+            var matPrefix = await FormatMaterialPrefixAsync(key.MaterialId, key.LotNo, ct);
+            throw new BizException($"{matPrefix}当前维度库存待核，可用量为 0，请等待一致性核对或盘点调整处理", 422, 422);
         }
 
         var available = fromBalance?.Available ?? 0m;
         if (fromBalance is null || available < cmd.Qty)
         {
-            throw new BizException($"可用不足，当前可发 {FormatQty(available)}", 422, 422);
+            var matPrefix = await FormatMaterialPrefixAsync(key.MaterialId, key.LotNo, ct);
+            throw new BizException($"{matPrefix}可用不足，当前可发 {FormatQty(available)}", 422, 422);
         }
 
         fromBalance.OnHand -= cmd.Qty;
@@ -1045,7 +1055,8 @@ public sealed class InventoryPostingKernel(
 
         if (balance is null || available < cmd.Qty)
         {
-            throw new BizException($"可用不足，无法锁定：当前可用 {FormatQty(available)}", 422, 422);
+            var matPrefix = await FormatMaterialPrefixAsync(key.MaterialId, key.LotNo, ct);
+            throw new BizException($"{matPrefix}可用不足，无法锁定：当前可用 {FormatQty(available)}", 422, 422);
         }
 
         balance.Locked += cmd.Qty;
@@ -1244,7 +1255,8 @@ public sealed class InventoryPostingKernel(
 
                         if (balance is null || balance.OnHand < qty || balance.Locked < unreleased || available < needAvailable)
                         {
-                            throw new BizException($"库存不足，无法撤销：当前可用 {FormatQty(available)}", 422, 422);
+                            var matPrefix = await FormatMaterialPrefixAsync(key.MaterialId, key.LotNo, ct);
+                            throw new BizException($"{matPrefix}库存不足，无法撤销：当前可用 {FormatQty(available)}", 422, 422);
                         }
 
                         if (unreleased > 0m)
@@ -1265,7 +1277,8 @@ public sealed class InventoryPostingKernel(
                         var available = balance?.Available ?? 0m;
                         if (balance is null || available < qty)
                         {
-                            throw new BizException($"库存不足，无法撤销：当前可用 {FormatQty(available)}", 422, 422);
+                            var matPrefix = await FormatMaterialPrefixAsync(key.MaterialId, key.LotNo, ct);
+                            throw new BizException($"{matPrefix}库存不足，无法撤销：当前可用 {FormatQty(available)}", 422, 422);
                         }
 
                         balance.OnHand -= qty;
@@ -1361,7 +1374,8 @@ public sealed class InventoryPostingKernel(
                     var toAvailable = toBalance?.Available ?? 0m;
                     if (toBalance is null || toAvailable < qty)
                     {
-                        throw new BizException($"库存不足，无法撤销：当前可用 {FormatQty(toAvailable)}", 422, 422);
+                        var matPrefix = await FormatMaterialPrefixAsync(toKey.MaterialId, toKey.LotNo, ct);
+                        throw new BizException($"{matPrefix}库存不足，无法撤销：当前可用 {FormatQty(toAvailable)}", 422, 422);
                     }
 
                     var fromBalance = state.GetOrCreateBalance(fromKey, operatorId, now);
@@ -1447,7 +1461,8 @@ public sealed class InventoryPostingKernel(
                     var available = toBalance?.Available ?? 0m;
                     if (toBalance is null || available < origCmd.Qty)
                     {
-                        throw new BizException($"库存不足，无法撤销：当前可用 {FormatQty(available)}", 422, 422);
+                        var matPrefix = await FormatMaterialPrefixAsync(toKey.MaterialId, toKey.LotNo, ct);
+                        throw new BizException($"{matPrefix}库存不足，无法撤销：当前可用 {FormatQty(available)}", 422, 422);
                     }
 
                     transit.ConfirmedQty = Math.Max(0m, transit.ConfirmedQty - origCmd.Qty);
@@ -1525,7 +1540,8 @@ public sealed class InventoryPostingKernel(
                     var available = balance?.Available ?? 0m;
                     if (balance is null || available < origCmd.Qty)
                     {
-                        throw new BizException($"库存不足，无法撤销：当前可用 {FormatQty(available)}", 422, 422);
+                        var matPrefix = await FormatMaterialPrefixAsync(key.MaterialId, key.LotNo, ct);
+                        throw new BizException($"{matPrefix}库存不足，无法撤销：当前可用 {FormatQty(available)}", 422, 422);
                     }
 
                     foreach (var consumed in origRes.ConsumedLocks)
@@ -2531,6 +2547,40 @@ public sealed class InventoryPostingKernel(
             consumedReservations.Add(new PostingReservationConsumption(res.Id, take));
             remaining -= take;
         }
+    }
+
+    private async Task<string> FormatMaterialPrefixAsync(long materialId, string? lotNo, CancellationToken ct)
+    {
+        if (materialId <= 0)
+        {
+            return string.Empty;
+        }
+
+        string label;
+        try
+        {
+            if (db.DbMaintenance.IsAnyTable("md_material", false))
+            {
+                var mat = await db.Queryable<MdMaterial>()
+                    .Where(m => m.Id == materialId)
+                    .Select(m => new { m.Code, m.Name })
+                    .FirstAsync(ct);
+                label = mat is not null
+                    ? (string.IsNullOrWhiteSpace(mat.Name) ? mat.Code : $"{mat.Code} {mat.Name}".Trim())
+                    : $"#{materialId}";
+            }
+            else
+            {
+                label = $"#{materialId}";
+            }
+        }
+        catch
+        {
+            label = $"#{materialId}";
+        }
+
+        var lotPart = string.IsNullOrWhiteSpace(lotNo) ? string.Empty : $"（批号：{lotNo.Trim()}）";
+        return $"物料「{label}」{lotPart}";
     }
 
     private static string FormatQty(decimal value)

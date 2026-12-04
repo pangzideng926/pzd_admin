@@ -116,13 +116,15 @@ public sealed class InventoryReservationService(
 
                 if (bal is not null && bal.NeedsCheck)
                 {
-                    throw new BizException("当前维度库存待核，可用量为 0，无法建立预留", 422, 422);
+                    var matPrefix = await FormatMaterialPrefixAsync(req.MaterialId, req.LotNo, ct);
+                    throw new BizException($"{matPrefix}当前维度库存待核，可用量为 0，无法建立预留", 422, 422);
                 }
 
                 var available = bal?.Available ?? 0m;
                 if (bal is null || available < req.Qty)
                 {
-                    throw new BizException($"可用不足，无法预留：当前可用 {FormatQty(available)}，请求预留 {FormatQty(req.Qty)}", 422, 422);
+                    var matPrefix = await FormatMaterialPrefixAsync(req.MaterialId, req.LotNo, ct);
+                    throw new BizException($"{matPrefix}可用不足，无法预留：当前可用 {FormatQty(available)}，请求预留 {FormatQty(req.Qty)}", 422, 422);
                 }
 
                 bal.Reserved += req.Qty;
@@ -237,7 +239,10 @@ public sealed class InventoryReservationService(
             var totalAvail = usable.Sum(r => r.RemainingQty);
             if (totalAvail < request.Qty)
             {
-                throw new BizException($"预留余额不足：当前剩余 {FormatQty(totalAvail)}，请求消耗 {FormatQty(request.Qty)}", 422, 422);
+                var matId = request.MaterialId > 0 ? request.MaterialId : usable[0].MaterialId;
+                var lot = !string.IsNullOrWhiteSpace(request.LotNo) ? request.LotNo : usable[0].LotNo;
+                var matPrefix = await FormatMaterialPrefixAsync(matId, lot, ct);
+                throw new BizException($"{matPrefix}预留余额不足：当前剩余 {FormatQty(totalAvail)}，请求消耗 {FormatQty(request.Qty)}", 422, 422);
             }
 
             var dims = usable
@@ -804,6 +809,40 @@ public sealed class InventoryReservationService(
         {
             throw new BizException("预留来源单据页面和单据 ID 不能为空", 422, 422);
         }
+    }
+
+    private async Task<string> FormatMaterialPrefixAsync(long materialId, string? lotNo, CancellationToken ct)
+    {
+        if (materialId <= 0)
+        {
+            return string.Empty;
+        }
+
+        string label;
+        try
+        {
+            if (db.DbMaintenance.IsAnyTable("md_material", false))
+            {
+                var mat = await db.Queryable<MdMaterial>()
+                    .Where(m => m.Id == materialId)
+                    .Select(m => new { m.Code, m.Name })
+                    .FirstAsync(ct);
+                label = mat is not null
+                    ? (string.IsNullOrWhiteSpace(mat.Name) ? mat.Code : $"{mat.Code} {mat.Name}".Trim())
+                    : $"#{materialId}";
+            }
+            else
+            {
+                label = $"#{materialId}";
+            }
+        }
+        catch
+        {
+            label = $"#{materialId}";
+        }
+
+        var lotPart = string.IsNullOrWhiteSpace(lotNo) ? string.Empty : $"（批号：{lotNo.Trim()}）";
+        return $"物料「{label}」{lotPart}";
     }
 
     private static string FormatQty(decimal value)

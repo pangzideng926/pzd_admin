@@ -98,6 +98,7 @@ public sealed class WorkOrderMaterialDto
     public long MaterialId { get; set; }
     public string MaterialCode { get; set; } = string.Empty;
     public string MaterialName { get; set; } = string.Empty;
+    public string? ControlType { get; set; }
     public long UomId { get; set; }
     public string UomCode { get; set; } = string.Empty;
     public string UomName { get; set; } = string.Empty;
