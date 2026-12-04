@@ -11,8 +11,16 @@ import type { ContainerDetailDto } from '@/core/pdaTypes';
 
 type ContainerTab = 'pack' | 'unpack' | 'transfer';
 
-export default function ContainerWorkPage() {
-  const [tab, setTab] = useState<ContainerTab>('pack');
+export default function ContainerWorkPage({
+  lockedTab,
+  title = '容器装拆转箱',
+  pageKey = 'work-container',
+}: {
+  lockedTab?: ContainerTab;
+  title?: string;
+  pageKey?: string;
+} = {}) {
+  const [tab, setTab] = useState<ContainerTab>(lockedTab ?? 'pack');
   const [containerCode, setContainerCode] = useState('');
   const [containerDetail, setContainerDetail] = useState<ContainerDetailDto | null>(null);
   const [toContainerCode, setToContainerCode] = useState('');
@@ -127,7 +135,8 @@ export default function ContainerWorkPage() {
   };
 
   return (
-    <PdaShell title="容器装拆转箱">
+    <PdaShell title={title} pageKey={pageKey}>
+      {lockedTab ? null : (
       <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -152,6 +161,7 @@ export default function ContainerWorkPage() {
           </button>
         ))}
       </div>
+      )}
 
       <PdaScanBar
         value={scanner.inputValue}

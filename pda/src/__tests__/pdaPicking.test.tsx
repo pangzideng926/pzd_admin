@@ -104,7 +104,7 @@ describe('PDA PickingWorkPage', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('拣货打包')).toBeInTheDocument();
+      expect(screen.getByText('拣货')).toBeInTheDocument();
     });
     expect(screen.getByTestId('todo-badge-picking')).toHaveTextContent('2');
   });

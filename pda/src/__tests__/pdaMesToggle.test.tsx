@@ -101,11 +101,11 @@ describe('PDA MES tenant toggle gating', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('WMS 作业工作台')).toBeInTheDocument();
+      expect(screen.getByText('作业首页')).toBeInTheDocument();
     });
 
     expect(screen.queryByTestId('pda-mes-entry-section')).not.toBeInTheDocument();
-    expect(screen.queryByText('MES 工位作业入口')).not.toBeInTheDocument();
+    expect(screen.queryByText('工位报工')).not.toBeInTheDocument();
   });
 
   it('renders MES workstation entry container on HomePage when enableMes is true', async () => {
@@ -119,7 +119,7 @@ describe('PDA MES tenant toggle gating', () => {
         isSuperAdmin: false,
         isTenantAdmin: false,
       },
-      permissions: ['lc:pur_receipt:select'],
+      permissions: ['lc:pur_receipt:select', 'mes:report:select'],
       menus: [],
       enableMes: true,
     });
@@ -134,7 +134,7 @@ describe('PDA MES tenant toggle gating', () => {
       expect(screen.getByTestId('pda-mes-entry-section')).toBeInTheDocument();
     });
 
-    expect(screen.getByText('MES 工位作业入口')).toBeInTheDocument();
+    expect(screen.getByTestId('pda-mes-workstation-btn')).toBeInTheDocument();
   });
 
   it('navigates to /work/mes from HomePage MES workstation card when enableMes is true and mes:report:select is granted', async () => {
@@ -157,7 +157,7 @@ describe('PDA MES tenant toggle gating', () => {
       <MemoryRouter initialEntries={['/']}>
         <Routes>
           <Route path="/" element={<HomePage />} />
-          <Route path="/work/mes" element={<div data-testid="mes-workstation-route">MES工位路由已打开</div>} />
+          <Route path="/mes/station" element={<div data-testid="mes-workstation-route">MES工位路由已打开</div>} />
         </Routes>
       </MemoryRouter>,
     );

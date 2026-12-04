@@ -385,7 +385,7 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
       }
 
       if (evt.key.length === 1) {
-        const withinWedgeWindow = now - hidBufferRef.current.lastKeyAt <= 120;
+        const withinWedgeWindow = now - hidBufferRef.current.lastKeyAt <= 80;
         hidBufferRef.current = {
           chars: withinWedgeWindow ? hidBufferRef.current.chars + evt.key : evt.key,
           lastKeyAt: now,

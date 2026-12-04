@@ -39,7 +39,15 @@ interface SalesDraftState {
   overrideReason: string;
 }
 
-export default function SalesWorkPage() {
+export default function SalesWorkPage({
+  lockedModes,
+  title = '销售发货与退货',
+  pageKey = 'work-sales',
+}: {
+  lockedModes?: SalesMode[];
+  title?: string;
+  pageKey?: string;
+} = {}) {
   const draft = usePdaDraft<SalesDraftState>({
     pagePath: '/work/sales',
     isEmpty: (d) =>
@@ -52,7 +60,13 @@ export default function SalesWorkPage() {
       !d.overrideReason,
   });
 
-  const [mode, setMode] = useState<SalesMode>(() => draft.initialDraft?.mode ?? 'order_ship');
+  const [mode, setMode] = useState<SalesMode>(() => {
+    const draftMode = draft.initialDraft?.mode;
+    if (lockedModes && lockedModes.length > 0) {
+      return draftMode && lockedModes.includes(draftMode) ? draftMode : lockedModes[0];
+    }
+    return draftMode ?? 'order_ship';
+  });
   const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
   const [selectedDoc, setSelectedDoc] = useState<PdaDocumentDetailDto | null>(
     () => draft.initialDraft?.selectedDoc ?? null,
@@ -222,7 +236,7 @@ export default function SalesWorkPage() {
       if (items.length > 0) {
         const first = items[0];
         setSelectedLot(first);
-        const rem = line.remainingQty ?? Math.max(0, line.qty - line.executedQty);
+        const rem = line.remainingQty ?? line.qty - line.executedQty;
         const initQty = rem > 0 ? Math.min(rem, first.available) : first.available;
         setLotPickQty(initQty > 0 ? String(initQty) : '');
       } else {
@@ -653,18 +667,19 @@ export default function SalesWorkPage() {
     setAllowFifoOverride(false);
     setOverrideReason('');
     draft.clearDraft();
-    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.setSuccessFeedback('已加入待确认，恢复网络后逐笔确认');
     scanner.focusInput();
   };
 
   return (
-    <PdaShell title="销售发货与退货">
+    <PdaShell title={title} pageKey={pageKey}>
       <PdaDraftBanner
         visible={draft.restoredNotice}
         onClear={handleClearDraft}
         onDismiss={draft.dismissNotice}
       />
 
+      {(lockedModes && lockedModes.length <= 1) ? null : (
       <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -672,7 +687,7 @@ export default function SalesWorkPage() {
             ['delivery_exec', '发货单出库'],
             ['sal_return', '销售退货'],
           ] as const
-        ).map(([m, label]) => (
+        ).filter(([m]) => !lockedModes || lockedModes.includes(m)).map(([m, label]) => (
           <button
             key={m}
             type="button"
@@ -685,6 +700,7 @@ export default function SalesWorkPage() {
           </button>
         ))}
       </div>
+      )}
 
       <PdaScanBar
         value={scanner.inputValue}
@@ -759,7 +775,10 @@ export default function SalesWorkPage() {
           </div>
           <div className="space-y-1.5">
             {selectedDoc.lines.map((line) => {
-              const remaining = line.remainingQty ?? Math.max(0, line.qty - line.executedQty);
+              const remaining =
+                typeof line.remainingQty === 'number'
+                  ? line.remainingQty
+                  : Math.max(0, line.qty - line.executedQty);
               const isLotCtrl = line.controlType?.toLowerCase() === 'lot';
               return (
                 <div
@@ -780,7 +799,7 @@ export default function SalesWorkPage() {
                       </div>
                     </div>
                     <span className="shrink-0 font-mono font-bold tabular-nums text-indigo-700">
-                      待发 {remaining}
+                      未发 {remaining}
                     </span>
                   </div>
 
@@ -882,7 +901,7 @@ export default function SalesWorkPage() {
                                 data-testid={`sales-lot-reserved-${lot.lotNo}`}
                                 className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800"
                               >
-                                本单预留 {lot.reservedForSourceQty}
+                                预留 本单预留 {lot.reservedForSourceQty}
                               </span>
                             ) : null}
                           </div>

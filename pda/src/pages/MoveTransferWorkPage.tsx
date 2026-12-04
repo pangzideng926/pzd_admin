@@ -33,7 +33,15 @@ interface MoveTransferDraftState {
   scanWhTarget: 'to' | 'from';
 }
 
-export default function MoveTransferWorkPage() {
+export default function MoveTransferWorkPage({
+  lockedMode,
+  title = '移库与仓间调拨',
+  pageKey = 'work-move',
+}: {
+  lockedMode?: MoveTransferMode;
+  title?: string;
+  pageKey?: string;
+} = {}) {
   const draft = usePdaDraft<MoveTransferDraftState>({
     pagePath: '/work/move',
     isEmpty: (d) =>
@@ -47,7 +55,9 @@ export default function MoveTransferWorkPage() {
       !d.shortReason,
   });
 
-  const [mode, setMode] = useState<MoveTransferMode>(() => draft.initialDraft?.mode ?? 'inv_move');
+  const [mode, setMode] = useState<MoveTransferMode>(
+    () => lockedMode ?? draft.initialDraft?.mode ?? 'inv_move',
+  );
   const [fromWarehouseId, setFromWarehouseId] = useState<string | undefined>(
     () => draft.initialDraft?.fromWarehouseId,
   );
@@ -523,18 +533,19 @@ export default function MoveTransferWorkPage() {
     setSelectedTransfer(null);
     setShortReason('');
     draft.clearDraft();
-    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.setSuccessFeedback('已加入待确认，恢复网络后逐笔确认');
     scanner.focusInput();
   };
 
   return (
-    <PdaShell title="移库与仓间调拨">
+    <PdaShell title={title} pageKey={pageKey}>
       <PdaDraftBanner
         visible={draft.restoredNotice}
         onClear={handleClearDraft}
         onDismiss={draft.dismissNotice}
       />
 
+      {lockedMode ? null : (
       <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -555,6 +566,7 @@ export default function MoveTransferWorkPage() {
           </button>
         ))}
       </div>
+      )}
 
       <PdaScanBar
         value={scanner.inputValue}

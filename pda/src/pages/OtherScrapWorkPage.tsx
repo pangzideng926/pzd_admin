@@ -47,7 +47,15 @@ interface OtherScrapDraftState {
   reason: string;
 }
 
-export default function OtherScrapWorkPage() {
+export default function OtherScrapWorkPage({
+  lockedMode,
+  title = '其他出入库与报废',
+  pageKey = 'work-other',
+}: {
+  lockedMode?: OtherScrapMode;
+  title?: string;
+  pageKey?: string;
+} = {}) {
   const params = usePdaAuthStore((s) => s.params);
   const scrapRequireApproval = Boolean(params?.scrapPdaRequireApproval);
 
@@ -65,7 +73,9 @@ export default function OtherScrapWorkPage() {
       !d.reason,
   });
 
-  const [mode, setMode] = useState<OtherScrapMode>(() => draft.initialDraft?.mode ?? 'oth_in');
+  const [mode, setMode] = useState<OtherScrapMode>(
+    () => lockedMode ?? draft.initialDraft?.mode ?? 'oth_in',
+  );
   const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
   const [selectedApply, setSelectedApply] = useState<PdaDocumentDetailDto | null>(
     () => draft.initialDraft?.selectedApply ?? null,
@@ -568,18 +578,19 @@ export default function OtherScrapWorkPage() {
     setSelectedReasonPreset('');
     setReason('');
     draft.clearDraft();
-    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.setSuccessFeedback('已加入待确认，恢复网络后逐笔确认');
     scanner.focusInput();
   };
 
   return (
-    <PdaShell title="其他出入库与报废">
+    <PdaShell title={title} pageKey={pageKey}>
       <PdaDraftBanner
         visible={draft.restoredNotice}
         onClear={handleClearDraft}
         onDismiss={draft.dismissNotice}
       />
 
+      {lockedMode ? null : (
       <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -600,6 +611,7 @@ export default function OtherScrapWorkPage() {
           </button>
         ))}
       </div>
+      )}
 
       <PdaScanBar
         value={scanner.inputValue}

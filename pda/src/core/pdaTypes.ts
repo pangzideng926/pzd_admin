@@ -397,6 +397,7 @@ export interface PdaDocumentLineDetailWireDto {
   toWarehouseName?: string | null;
   toLocationCode?: string | null;
   toLocationName?: string | null;
+  remainingQty?: number | null;
 }
 
 /** 后端 PDA 单据详情的真实响应结构（document 聚合 + 包装行集合）。 */

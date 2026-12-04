@@ -1,6 +1,7 @@
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { extractSubmitDocNo, type PdaSubmitPhase } from '@/core/pdaSubmitGuard';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
+import { ResultPanel } from '@/ui/ResultPanel';
 
 interface PdaSubmitFooterProps {
   label: string;
@@ -84,16 +85,19 @@ export function PdaSubmitFooter({
       ) : null}
 
       {status === 'success' ? (
-        <div
-          role="status"
-          data-testid="pda-submit-success-banner"
-          className="flex items-start gap-2 rounded-lg border border-emerald-300 bg-emerald-50 p-2.5 text-xs font-semibold text-emerald-900"
-        >
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-          <span>
-            {`${successText}${resolvedDocNo ? `：${resolvedDocNo}` : ''}${confirmedFromQuery ? '（来自超时结果查询）' : ''}`}
-          </span>
-        </div>
+        <>
+          <ResultPanel title={successText} docNo={resolvedDocNo} subtitle={confirmedFromQuery ? '来自超时结果查询' : undefined} />
+          <div
+            role="status"
+            data-testid="pda-submit-success-banner"
+            className="flex items-start gap-2 rounded-lg border border-emerald-300 bg-emerald-50 p-2.5 text-xs font-semibold text-emerald-900"
+          >
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+            <span>
+              {`${successText}${resolvedDocNo ? `：${resolvedDocNo}` : ''}${confirmedFromQuery ? '（来自超时结果查询）' : ''}`}
+            </span>
+          </div>
+        </>
       ) : null}
 
       <button
@@ -111,7 +115,7 @@ export function PdaSubmitFooter({
           ? '待确认（已锁定）'
           : !isOnline
             ? canOfflineEnqueue
-              ? '离线暂存队列（联网自动同步）'
+              ? '离线暂存'
               : '离线状态禁止提交'
             : label}
       </button>
