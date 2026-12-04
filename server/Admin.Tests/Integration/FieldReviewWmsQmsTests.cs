@@ -584,13 +584,7 @@ public sealed class FieldReviewWmsQmsTests
             }
         }
 
-        // 4. 冻结释放后允许关闭 NC (200)
-        var closeNcARes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/qms/nc/{ncA.Id}/close", token, new { remark = "退货过账后闭环" }));
-        closeNcARes.StatusCode.Should().Be(HttpStatusCode.OK, await closeNcARes.Content.ReadAsStringAsync());
-        var closedNcA = JsonSerializer.Deserialize<ApiResult<NcDto>>(await closeNcARes.Content.ReadAsStringAsync(), JsonOptions)!.Data!;
-        closedNcA.Status.Should().Be(QmsNcStatuses.Closed);
-
-        // 5. #122：反审核 pur_return 恢复冻结库存时，InvLock.Status 同步恢复为 Active
+        // 4. #122：NC 关闭前反审 pur_return 恢复冻结库存时，InvLock.Status 同步恢复为 Active，且 NC 关闭被 422 拦截
         var unauditReturnRes = await client.SendAsync(Authorized(
             HttpMethod.Post,
             $"/api/v1/lc/{PurchaseDocTypes.Return}/status",
@@ -606,6 +600,42 @@ public sealed class FieldReviewWmsQmsTests
             {
                 var lk = await db.Queryable<InvLock>().Where(l => l.Id == mrbA.LockId!.Value).FirstAsync();
                 lk.Status.Should().Be(InventoryLockStatuses.Active);
+            }
+        }
+
+        var closeBlockedAfterUnauditReturn = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/qms/nc/{ncA.Id}/close", token, new { remark = "退货反审核后不可关闭" }));
+        closeBlockedAfterUnauditReturn.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+
+        // 5. 重新审核 pur_return 释放冻结 -> 关闭 NC (200) -> #137：NC 关闭后禁止反审退货单 (422)
+        var reAuditReturnRes = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/lc/{PurchaseDocTypes.Return}/status",
+            token,
+            new { ids = new[] { returnDocId }, to = 2 },
+            idempotencyKey: $"fr-reret-{returnDocId}"));
+        reAuditReturnRes.StatusCode.Should().Be(HttpStatusCode.OK, await reAuditReturnRes.Content.ReadAsStringAsync());
+
+        var closeNcARes = await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/qms/nc/{ncA.Id}/close", token, new { remark = "退货过账后闭环" }));
+        closeNcARes.StatusCode.Should().Be(HttpStatusCode.OK, await closeNcARes.Content.ReadAsStringAsync());
+        var closedNcA = JsonSerializer.Deserialize<ApiResult<NcDto>>(await closeNcARes.Content.ReadAsStringAsync(), JsonOptions)!.Data!;
+        closedNcA.Status.Should().Be(QmsNcStatuses.Closed);
+
+        var blockedUnauditAfterNcClose = await client.SendAsync(Authorized(
+            HttpMethod.Post,
+            $"/api/v1/lc/{PurchaseDocTypes.Return}/status",
+            token,
+            new { ids = new[] { returnDocId }, to = 1 },
+            idempotencyKey: $"fr-unret-closed-{returnDocId}"));
+        blockedUnauditAfterNcClose.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity, await blockedUnauditAfterNcClose.Content.ReadAsStringAsync());
+        ReadErrorMessage(await blockedUnauditAfterNcClose.Content.ReadAsStringAsync()).Should().Contain(closedNcA.NcNo);
+
+        await using (var scope = app.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+            using (db.WithoutTenantFilter())
+            {
+                var lk = await db.Queryable<InvLock>().Where(l => l.Id == mrbA.LockId!.Value).FirstAsync();
+                lk.Status.Should().Be(InventoryLockStatuses.Released);
             }
         }
 

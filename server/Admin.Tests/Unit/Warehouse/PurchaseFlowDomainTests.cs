@@ -1174,25 +1174,25 @@ public sealed class PurchaseFlowDomainTests
             return agg;
         }
 
+        // #128：禁止采购超退——无论是否填写原因或持有 ReturnOverReturn 权限，一律 422 拦截
         await FluentActions.Invoking(() => scope.Commands.SaveAsync(new DocumentSaveRequest
         {
             DocType = PurchaseDocTypes.Return,
             Document = BuildOverReturn()
-        })).Should().ThrowAsync<BizException>().Where(e => e.HttpStatusCode == 422 && e.Message.Contains("原因"));
+        })).Should().ThrowAsync<BizException>().Where(e => e.HttpStatusCode == 422 && e.Message.Contains("禁止超退"));
 
         await FluentActions.Invoking(() => scope.Commands.SaveAsync(new DocumentSaveRequest
         {
             DocType = PurchaseDocTypes.Return,
             Document = BuildOverReturn("整批质量抽检不合格全退")
-        })).Should().ThrowAsync<BizException>().Where(e => e.HttpStatusCode == 422 && e.Message.Contains(PurchasePermissions.ReturnOverReturn));
+        })).Should().ThrowAsync<BizException>().Where(e => e.HttpStatusCode == 422 && e.Message.Contains("禁止超退"));
 
         scope.Permissions.GrantedPermissions.Add(PurchasePermissions.ReturnOverReturn);
-        var overRetAllowed = await scope.Commands.SaveAsync(new DocumentSaveRequest
+        await FluentActions.Invoking(() => scope.Commands.SaveAsync(new DocumentSaveRequest
         {
             DocType = PurchaseDocTypes.Return,
             Document = BuildOverReturn("整批质量抽检不合格全退")
-        });
-        overRetAllowed.Document.Id.Should().BeGreaterThan(0);
+        })).Should().ThrowAsync<BizException>().Where(e => e.HttpStatusCode == 422 && e.Message.Contains("禁止超退"));
 
         // 无源采购退货单审核权限拦截与放行
         var noSrcRet = new DocumentAggregate
@@ -1446,5 +1446,248 @@ public sealed class PurchaseFlowDomainTests
             DocType = PurchaseDocTypes.Receipt,
             Document = exceedPool
         })).Should().ThrowAsync<BizException>().Where(e => e.HttpStatusCode == 422 && e.Message.Contains("共享池"));
+    }
+
+    // ==================== 10. #125 采购退货/拒收释放 PO 余量与自动重开 ====================
+
+    [Fact]
+    public async Task P1_ReturnAfterFullReceipt_ShouldReleasePoRemaining_ReopenClosedOrder_AndAllowReReceipt()
+    {
+        using var scope = new PurchaseTestScope();
+        var seed = await SeedMasterDataAsync(scope.Db);
+
+        var ordAgg = new DocumentAggregate { PartnerId = seed.Supplier.Id, WarehouseId = seed.MainWh.Id };
+        var ordLine = ordAgg.AddLine(new DocumentLine { MaterialId = seed.ExemptMat.Id, UomId = seed.PcsUom.Id, Qty = 100m });
+        var order = await CreateAndAuditAsync(scope.Commands, PurchaseDocTypes.Order, ordAgg, "d125-p1-ord");
+
+        var rcp1Agg = new DocumentAggregate { PartnerId = seed.Supplier.Id, WarehouseId = seed.MainWh.Id };
+        var rcp1Line = rcp1Agg.AddLine(new DocumentLine
+        {
+            MaterialId = seed.ExemptMat.Id,
+            UomId = seed.PcsUom.Id,
+            Qty = 100m,
+            WarehouseId = seed.MainWh.Id,
+            LocationId = seed.LocA1.Id,
+            SourcePage = PurchaseDocTypes.Order,
+            SourceId = order.Id,
+            SourceLineId = ordLine.Id
+        });
+        var rcp1 = await CreateAndAuditAsync(scope.Commands, PurchaseDocTypes.Receipt, rcp1Agg, "d125-p1-rcp1");
+
+        var ordClosed = (await scope.Commands.GetByIdAsync(PurchaseDocTypes.Order, order.Id))!;
+        ordClosed.DocStatus.Should().Be(DocStatuses.Closed);
+        ordClosed.Progress.Should().Be(DocProgresses.Completed);
+
+        // 退货 20 -> PO 恢复 Audited + Partial，且释放可收余量 20
+        var retAgg = new DocumentAggregate { PartnerId = seed.Supplier.Id, WarehouseId = seed.MainWh.Id };
+        retAgg.AddLine(new DocumentLine
+        {
+            MaterialId = seed.ExemptMat.Id,
+            UomId = seed.PcsUom.Id,
+            Qty = 20m,
+            WarehouseId = seed.MainWh.Id,
+            LocationId = seed.LocA1.Id,
+            SourcePage = PurchaseDocTypes.Receipt,
+            SourceId = rcp1.Id,
+            SourceLineId = rcp1Line.Id
+        });
+        var ret = await CreateAndAuditAsync(scope.Commands, PurchaseDocTypes.Return, retAgg, "d125-p1-ret");
+
+        var ordReopened = (await scope.Commands.GetByIdAsync(PurchaseDocTypes.Order, order.Id))!;
+        ordReopened.DocStatus.Should().Be(DocStatuses.Audited);
+        ordReopened.Progress.Should().Be(DocProgresses.Partial);
+        ordReopened.ClosedAt.Should().BeNull();
+        ordReopened.Lines[0].ReturnedQty.Should().Be(20m);
+
+        // 反审退货 -> PO 恢复 Closed + Completed
+        await scope.Commands.ExecuteActionAsync(new DocumentActionRequest
+        {
+            DocType = PurchaseDocTypes.Return,
+            DocumentId = ret.Id,
+            Action = DocAction.Unaudit,
+            IdempotencyKey = "d125-p1-unret"
+        });
+        var ordReClosed = (await scope.Commands.GetByIdAsync(PurchaseDocTypes.Order, order.Id))!;
+        ordReClosed.DocStatus.Should().Be(DocStatuses.Closed);
+        ordReClosed.Progress.Should().Be(DocProgresses.Completed);
+
+        // 再次审核退货后，允许重新入库 20（禁止超收 21），入满 20 后 PO 再次自动关闭
+        await scope.Commands.ExecuteActionAsync(new DocumentActionRequest
+        {
+            DocType = PurchaseDocTypes.Return,
+            DocumentId = ret.Id,
+            Action = DocAction.Audit,
+            IdempotencyKey = "d125-p1-reret"
+        });
+
+        var rcpOverAgg = new DocumentAggregate { PartnerId = seed.Supplier.Id, WarehouseId = seed.MainWh.Id };
+        rcpOverAgg.AddLine(new DocumentLine
+        {
+            MaterialId = seed.ExemptMat.Id,
+            UomId = seed.PcsUom.Id,
+            Qty = 21m,
+            WarehouseId = seed.MainWh.Id,
+            LocationId = seed.LocA1.Id,
+            SourcePage = PurchaseDocTypes.Order,
+            SourceId = order.Id,
+            SourceLineId = ordLine.Id
+        });
+        await FluentActions.Invoking(() => scope.Commands.SaveAsync(new DocumentSaveRequest
+        {
+            DocType = PurchaseDocTypes.Receipt,
+            Document = rcpOverAgg
+        })).Should().ThrowAsync<BizException>().Where(e => e.HttpStatusCode == 422);
+
+        var rcp2Agg = new DocumentAggregate { PartnerId = seed.Supplier.Id, WarehouseId = seed.MainWh.Id };
+        rcp2Agg.AddLine(new DocumentLine
+        {
+            MaterialId = seed.ExemptMat.Id,
+            UomId = seed.PcsUom.Id,
+            Qty = 20m,
+            WarehouseId = seed.MainWh.Id,
+            LocationId = seed.LocA1.Id,
+            SourcePage = PurchaseDocTypes.Order,
+            SourceId = order.Id,
+            SourceLineId = ordLine.Id
+        });
+        await CreateAndAuditAsync(scope.Commands, PurchaseDocTypes.Receipt, rcp2Agg, "d125-p1-rcp2");
+
+        var ordFinal = (await scope.Commands.GetByIdAsync(PurchaseDocTypes.Order, order.Id))!;
+        ordFinal.DocStatus.Should().Be(DocStatuses.Closed);
+        ordFinal.Progress.Should().Be(DocProgresses.Completed);
+    }
+
+    [Fact]
+    public async Task P5_IqcUnqualifiedRejection_AndIqcReturn_ShouldReleasePoRemaining_WithoutDoubleRelease()
+    {
+        using var scope = new PurchaseTestScope();
+        var seed = await SeedMasterDataAsync(scope.Db);
+
+        var ordAgg = new DocumentAggregate { PartnerId = seed.Supplier.Id, WarehouseId = seed.MainWh.Id };
+        var ordLine = ordAgg.AddLine(new DocumentLine
+        {
+            MaterialId = seed.StrictMat.Id,
+            UomId = seed.PcsUom.Id,
+            Qty = 100m,
+            LotNo = "LOT-D125"
+        });
+        var order = await CreateAndAuditAsync(scope.Commands, PurchaseDocTypes.Order, ordAgg, "d125-p5-ord");
+
+        var rcv1Agg = new DocumentAggregate { PartnerId = seed.Supplier.Id, WarehouseId = seed.MainWh.Id };
+        rcv1Agg.AddLine(new DocumentLine
+        {
+            MaterialId = seed.StrictMat.Id,
+            UomId = seed.PcsUom.Id,
+            Qty = 100m,
+            WarehouseId = seed.MainWh.Id,
+            LocationId = seed.LocA1.Id,
+            LotNo = "LOT-D125",
+            SourcePage = PurchaseDocTypes.Order,
+            SourceId = order.Id,
+            SourceLineId = ordLine.Id
+        });
+        var rcv1 = await CreateAndAuditAsync(scope.Commands, PurchaseDocTypes.Receive, rcv1Agg, "d125-p5-rcv1");
+        var iqcId = Convert.ToInt64((await scope.Commands.GetByIdAsync(PurchaseDocTypes.Receive, rcv1.Id))!.Lines[0].ExtraFields["iqc_id"]);
+        var iqc = (await scope.Commands.GetByIdAsync(PurchaseDocTypes.Iqc, iqcId))!;
+        iqc.Lines[0].QualifiedQty = 70m;
+        iqc.Lines[0].UnqualifiedQty = 30m;
+        iqc.Lines[0].ExtraFields["defect_id"] = seed.Defect.Id;
+        await scope.Commands.SaveAsync(new DocumentSaveRequest { DocType = PurchaseDocTypes.Iqc, Document = iqc, ExpectedVersion = iqc.Version });
+        await scope.Commands.ExecuteActionAsync(new DocumentActionRequest { DocType = PurchaseDocTypes.Iqc, DocumentId = iqcId, Action = DocAction.Confirm });
+        await scope.Commands.ExecuteActionAsync(new DocumentActionRequest { DocType = PurchaseDocTypes.Iqc, DocumentId = iqcId, Action = DocAction.Audit });
+
+        // 合格 70 检验入库
+        var rcp1Agg = new DocumentAggregate { PartnerId = seed.Supplier.Id, WarehouseId = seed.MainWh.Id };
+        rcp1Agg.AddLine(new DocumentLine
+        {
+            MaterialId = seed.StrictMat.Id,
+            UomId = seed.PcsUom.Id,
+            Qty = 70m,
+            WarehouseId = seed.MainWh.Id,
+            LocationId = seed.LocA1.Id,
+            LotNo = "LOT-D125",
+            SourcePage = PurchaseDocTypes.Iqc,
+            SourceId = iqcId,
+            SourceLineId = iqc.Lines[0].Id
+        });
+        await CreateAndAuditAsync(scope.Commands, PurchaseDocTypes.Receipt, rcp1Agg, "d125-p5-rcp1");
+
+        // 不合格 30 按 pur_iqc 退货后，PO 余量仍只释放 30（禁止超收 31，绝不双倍释放为 60）
+        var retAgg = new DocumentAggregate { PartnerId = seed.Supplier.Id, WarehouseId = seed.MainWh.Id };
+        retAgg.AddLine(new DocumentLine
+        {
+            MaterialId = seed.StrictMat.Id,
+            UomId = seed.PcsUom.Id,
+            Qty = 30m,
+            WarehouseId = seed.MainWh.Id,
+            LocationId = seed.LocA1.Id,
+            LotNo = "LOT-D125",
+            SourcePage = PurchaseDocTypes.Iqc,
+            SourceId = iqcId,
+            SourceLineId = iqc.Lines[0].Id
+        });
+        await CreateAndAuditAsync(scope.Commands, PurchaseDocTypes.Return, retAgg, "d125-p5-ret");
+
+        // 允许按 PO 补收 30（禁止超收 31）
+        var rcvOverAgg = new DocumentAggregate { PartnerId = seed.Supplier.Id, WarehouseId = seed.MainWh.Id };
+        rcvOverAgg.AddLine(new DocumentLine
+        {
+            MaterialId = seed.StrictMat.Id,
+            UomId = seed.PcsUom.Id,
+            Qty = 31m,
+            WarehouseId = seed.MainWh.Id,
+            LocationId = seed.LocA1.Id,
+            LotNo = "LOT-D125",
+            SourcePage = PurchaseDocTypes.Order,
+            SourceId = order.Id,
+            SourceLineId = ordLine.Id
+        });
+        await FluentActions.Invoking(() => scope.Commands.SaveAsync(new DocumentSaveRequest
+        {
+            DocType = PurchaseDocTypes.Receive,
+            Document = rcvOverAgg
+        })).Should().ThrowAsync<BizException>().Where(e => e.HttpStatusCode == 422);
+
+        var rcv2Agg = new DocumentAggregate { PartnerId = seed.Supplier.Id, WarehouseId = seed.MainWh.Id };
+        rcv2Agg.AddLine(new DocumentLine
+        {
+            MaterialId = seed.StrictMat.Id,
+            UomId = seed.PcsUom.Id,
+            Qty = 30m,
+            WarehouseId = seed.MainWh.Id,
+            LocationId = seed.LocA1.Id,
+            LotNo = "LOT-D125",
+            SourcePage = PurchaseDocTypes.Order,
+            SourceId = order.Id,
+            SourceLineId = ordLine.Id
+        });
+        var rcv2 = await CreateAndAuditAsync(scope.Commands, PurchaseDocTypes.Receive, rcv2Agg, "d125-p5-rcv2");
+        var iqc2Id = Convert.ToInt64((await scope.Commands.GetByIdAsync(PurchaseDocTypes.Receive, rcv2.Id))!.Lines[0].ExtraFields["iqc_id"]);
+        var iqc2 = (await scope.Commands.GetByIdAsync(PurchaseDocTypes.Iqc, iqc2Id))!;
+        iqc2.Lines[0].QualifiedQty = 30m;
+        iqc2.Lines[0].UnqualifiedQty = 0m;
+        await scope.Commands.SaveAsync(new DocumentSaveRequest { DocType = PurchaseDocTypes.Iqc, Document = iqc2, ExpectedVersion = iqc2.Version });
+        await scope.Commands.ExecuteActionAsync(new DocumentActionRequest { DocType = PurchaseDocTypes.Iqc, DocumentId = iqc2Id, Action = DocAction.Confirm });
+        await scope.Commands.ExecuteActionAsync(new DocumentActionRequest { DocType = PurchaseDocTypes.Iqc, DocumentId = iqc2Id, Action = DocAction.Audit });
+
+        var rcp2Agg = new DocumentAggregate { PartnerId = seed.Supplier.Id, WarehouseId = seed.MainWh.Id };
+        rcp2Agg.AddLine(new DocumentLine
+        {
+            MaterialId = seed.StrictMat.Id,
+            UomId = seed.PcsUom.Id,
+            Qty = 30m,
+            WarehouseId = seed.MainWh.Id,
+            LocationId = seed.LocA1.Id,
+            LotNo = "LOT-D125",
+            SourcePage = PurchaseDocTypes.Iqc,
+            SourceId = iqc2Id,
+            SourceLineId = iqc2.Lines[0].Id
+        });
+        await CreateAndAuditAsync(scope.Commands, PurchaseDocTypes.Receipt, rcp2Agg, "d125-p5-rcp2");
+
+        var ordFinal = (await scope.Commands.GetByIdAsync(PurchaseDocTypes.Order, order.Id))!;
+        ordFinal.DocStatus.Should().Be(DocStatuses.Closed);
+        ordFinal.Progress.Should().Be(DocProgresses.Completed);
+        ordFinal.Lines[0].ExecutedQty.Should().Be(100m);
     }
 }
