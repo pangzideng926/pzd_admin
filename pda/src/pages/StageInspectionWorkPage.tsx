@@ -294,7 +294,10 @@ export default function StageInspectionWorkPage() {
       Number.isNaN(unqualifiedQty) ||
       unqualifiedQty < 0
     ) {
-      scanner.setErrorFeedback('合格数量与不合格数量不能为负数', { showOverlay: true });
+      scanner.setErrorFeedback('合格数量与不合格数量不能为负数', {
+        category: 'validation',
+        showOverlay: true,
+      });
       return;
     }
 
@@ -334,7 +337,10 @@ export default function StageInspectionWorkPage() {
       await loadList();
       scanner.focusInput();
     } else if (outcome.error) {
-      scanner.setErrorFeedback(outcome.error, { showOverlay: true });
+      scanner.setErrorFeedback(outcome.error, {
+        category: 'submit',
+        showOverlay: true,
+      });
     }
   };
 
@@ -342,7 +348,10 @@ export default function StageInspectionWorkPage() {
     if (!selectedDetail) return;
     const reason = releaseReason.trim();
     if (!reason) {
-      scanner.setErrorFeedback('评审解冻放行必须填写放行原因', { showOverlay: true });
+      scanner.setErrorFeedback('评审解冻放行必须填写放行原因', {
+        category: 'validation',
+        showOverlay: true,
+      });
       return;
     }
 
@@ -360,7 +369,10 @@ export default function StageInspectionWorkPage() {
       scanner.focusInput();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '在制冻结放行失败';
-      scanner.setErrorFeedback(msg, { showOverlay: true });
+      scanner.setErrorFeedback(msg, {
+        category: 'submit',
+        showOverlay: true,
+      });
     } finally {
       setReleasing(false);
     }

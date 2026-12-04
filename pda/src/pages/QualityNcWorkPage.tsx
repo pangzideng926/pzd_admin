@@ -248,7 +248,10 @@ export default function QualityNcWorkPage() {
     if (!selectedMrb) return;
     const reason = mrbReason.trim();
     if (!reason) {
-      scanner.setErrorFeedback('评审处置必须填写处理意见', { showOverlay: true });
+      scanner.setErrorFeedback('评审处置必须填写处理意见', {
+        category: 'validation',
+        showOverlay: true,
+      });
       return;
     }
 
@@ -281,7 +284,10 @@ export default function QualityNcWorkPage() {
       await loadMrbList();
       scanner.focusInput();
     } else if (outcome.error) {
-      scanner.setErrorFeedback(outcome.error, { showOverlay: true });
+      scanner.setErrorFeedback(outcome.error, {
+        category: 'submit',
+        showOverlay: true,
+      });
     }
   };
 
@@ -297,7 +303,10 @@ export default function QualityNcWorkPage() {
       scanner.focusInput();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '进入评审失败';
-      scanner.setErrorFeedback(msg, { showOverlay: true });
+      scanner.setErrorFeedback(msg, {
+        category: 'submit',
+        showOverlay: true,
+      });
     } finally {
       setNcReviewing(false);
     }
@@ -323,7 +332,10 @@ export default function QualityNcWorkPage() {
         setSelectedNc(list.find((x) => x.id === selectedNc.id) ?? null);
         scanner.focusInput();
       } else if (outcome.error) {
-        scanner.setErrorFeedback(outcome.error, { showOverlay: true });
+        scanner.setErrorFeedback(outcome.error, {
+          category: 'submit',
+          showOverlay: true,
+        });
       }
       return;
     }
@@ -346,7 +358,10 @@ export default function QualityNcWorkPage() {
       await loadNcList();
       scanner.focusInput();
     } else if (outcome.error) {
-      scanner.setErrorFeedback(outcome.error, { showOverlay: true });
+      scanner.setErrorFeedback(outcome.error, {
+        category: 'submit',
+        showOverlay: true,
+      });
     }
   };
 

@@ -8,6 +8,7 @@ import {
   ScanBarcode,
 } from 'lucide-react';
 import { useState, type KeyboardEvent, type RefObject } from 'react';
+import { resolveErrorOverlayMeta } from '@/core/pdaFeedback';
 import type { ScanFeedback } from '@/core/pdaScanner';
 import { PdaCameraScannerModal } from './PdaCameraScannerModal';
 
@@ -44,6 +45,9 @@ export function PdaScanBar({
 }: PdaScanBarProps) {
   const [cameraOpen, setCameraOpen] = useState(false);
   const [hardwareKeyMode, setHardwareKeyMode] = useState(false);
+  const overlayMeta = errorOverlay
+    ? resolveErrorOverlayMeta(errorOverlay.category)
+    : null;
 
   return (
     <>
@@ -151,18 +155,18 @@ export function PdaScanBar({
         }}
       />
 
-      {errorOverlay ? (
+      {errorOverlay && overlayMeta ? (
         <div
           role="alertdialog"
           aria-modal="true"
-          aria-label="扫码异常提示"
+          aria-label={overlayMeta.ariaLabel}
           data-testid="pda-scan-error-overlay"
           className="fixed inset-0 z-50 flex flex-col justify-between bg-red-700/95 p-5 text-white backdrop-blur-xs"
         >
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-red-900/70 px-3 py-1 text-xs font-bold tracking-wide">
               <AlertTriangle className="h-4 w-4 text-amber-300" />
-              扫码失败告警
+              {overlayMeta.title}
             </span>
             {errorOverlay.errorCode ? (
               <span className="font-mono text-xs text-red-200">{errorOverlay.errorCode}</span>
@@ -201,7 +205,7 @@ export function PdaScanBar({
             onClick={() => onDismissErrorOverlay?.()}
             className="h-13 w-full rounded-2xl bg-white text-base font-extrabold text-red-700 shadow-lg active:bg-red-50"
           >
-            我知道了，继续扫码
+            {overlayMeta.buttonText}
           </button>
         </div>
       ) : null}

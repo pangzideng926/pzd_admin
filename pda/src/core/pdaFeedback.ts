@@ -1,6 +1,12 @@
 export type ScanFeedbackKind = 'success' | 'error';
 export type ErrorFeedbackCategory = 'scan' | 'validation' | 'submit';
 
+export interface ErrorOverlayMeta {
+  title: string;
+  ariaLabel: string;
+  buttonText: string;
+}
+
 const NON_SCAN_VALIDATION_GUIDANCE = '请核对页面必填项与单据状态后重新提交。';
 const NON_SCAN_SUBMIT_GUIDANCE = '请根据错误提示核对单据状态、库存余量或网络后重试提交。';
 
@@ -10,18 +16,120 @@ const NON_SCAN_MESSAGE_PATTERNS = [
   '请至少',
   '必须填写',
   '请填写',
+  '请输入',
   '必须大于',
   '正整数',
   '不能为负数',
   '不能超过',
   '超出',
-  '提交失败',
-  '审核失败',
-  '加载',
   '没有明细',
   '不良原因',
   '报废原因',
+  '格式不正确',
+  '不能为空',
 ];
+
+const NON_SCAN_SUBMIT_PATTERNS = [
+  '提交失败',
+  '审核失败',
+  '加载',
+  '查询',
+  '同步失败',
+  '库存不足',
+  '可用不足',
+  '禁止',
+];
+
+const SCAN_ERROR_CODES = new Set([
+  'unknown',
+  'lot_required',
+  'unit_barcode_required',
+  'duplicate_container',
+  'duplicate_barcode',
+  'container_disabled',
+  'container_held',
+  'empty_container',
+  'barcode_void',
+  'barcode_held',
+  'barcode_flow_status_invalid',
+  'material_mismatch',
+  'lot_mismatch',
+  'barcode_used_in_other_doc',
+  'warehouse_disabled',
+  'location_disabled',
+  'location_frozen',
+  'location_mismatch',
+  'scan_not_found',
+]);
+
+const VALIDATION_ERROR_CODES = new Set(['invalid_qty', 'over_pick']);
+const SUBMIT_ERROR_CODES = new Set(['offline', 'gate_rejected', 'over_report']);
+
+/**
+ * 推断错误反馈类别，避免表单校验或提单失败被误标为扫码失败告警。
+ */
+export function inferErrorFeedbackCategory(
+  errorCode?: string | null,
+  reason?: string | null,
+  category?: ErrorFeedbackCategory,
+  hasRawValue = false,
+  hasCustomGuidance = false,
+): ErrorFeedbackCategory {
+  if (category) {
+    return category;
+  }
+
+  const normalizedCode = errorCode?.trim().toLowerCase() ?? '';
+  if (hasRawValue || (normalizedCode && SCAN_ERROR_CODES.has(normalizedCode))) {
+    return 'scan';
+  }
+  if (normalizedCode && VALIDATION_ERROR_CODES.has(normalizedCode)) {
+    return 'validation';
+  }
+  if (normalizedCode && SUBMIT_ERROR_CODES.has(normalizedCode)) {
+    return 'submit';
+  }
+
+  const msg = reason ?? '';
+  if (NON_SCAN_MESSAGE_PATTERNS.some((pattern) => msg.includes(pattern))) {
+    return 'validation';
+  }
+  if (NON_SCAN_SUBMIT_PATTERNS.some((pattern) => msg.includes(pattern))) {
+    return 'submit';
+  }
+  if (hasCustomGuidance && !normalizedCode) {
+    return 'validation';
+  }
+
+  return 'scan';
+}
+
+/**
+ * 返回全屏告警弹窗的标题、无障碍标签与关闭按钮文案。
+ */
+export function resolveErrorOverlayMeta(
+  category?: ErrorFeedbackCategory,
+): ErrorOverlayMeta {
+  if (category === 'validation') {
+    return {
+      title: '校验失败提示',
+      ariaLabel: '校验失败提示',
+      buttonText: '我知道了，返回修改',
+    };
+  }
+  if (category === 'submit') {
+    return {
+      title: '提交失败告警',
+      ariaLabel: '提交失败告警',
+      buttonText: '我知道了',
+    };
+  }
+  return {
+    title: '扫码失败告警',
+    ariaLabel: '扫码异常提示',
+    buttonText: '我知道了，继续扫码',
+  };
+}
 
 const ERROR_GUIDANCE_BY_CODE: Record<string, string> = {
   unknown:
@@ -73,10 +181,17 @@ export function resolveScanErrorGuidance(
   category?: ErrorFeedbackCategory,
   hasRawValue = false,
 ): string {
-  if (category === 'validation') {
+  const effectiveCategory = inferErrorFeedbackCategory(
+    errorCode,
+    reason,
+    category,
+    hasRawValue,
+    false,
+  );
+  if (category === 'validation' || (!category && effectiveCategory === 'validation')) {
     return NON_SCAN_VALIDATION_GUIDANCE;
   }
-  if (category === 'submit') {
+  if (category === 'submit' || (!category && effectiveCategory === 'submit')) {
     return NON_SCAN_SUBMIT_GUIDANCE;
   }
 
@@ -86,14 +201,6 @@ export function resolveScanErrorGuidance(
   }
 
   const msg = reason ?? '';
-  if (
-    !category &&
-    !hasRawValue &&
-    !normalizedCode &&
-    NON_SCAN_MESSAGE_PATTERNS.some((pattern) => msg.includes(pattern))
-  ) {
-    return NON_SCAN_VALIDATION_GUIDANCE;
-  }
 
   if (msg.includes('冻结')) {
     return ERROR_GUIDANCE_BY_CODE.location_frozen;

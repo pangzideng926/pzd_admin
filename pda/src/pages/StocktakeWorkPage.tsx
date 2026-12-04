@@ -523,6 +523,16 @@ export default function StocktakeWorkPage() {
       method: 'POST',
       endpoint: `/pda/stocktake/${encodeURIComponent(selectedPlan.id)}/count`,
       body: requestPayload,
+      lineMeta: requestPayload.lines.map((lineReq) => {
+        const planLine = selectedPlan.lines.find((l) => l.id === lineReq.lineId);
+        return {
+          materialId: planLine?.materialId,
+          materialCode: planLine?.materialCode ?? undefined,
+          materialName: planLine?.materialName ?? undefined,
+          lotNo: planLine?.lotNo ?? undefined,
+          qty: (lineReq.firstCountQty ?? lineReq.recountQty) ?? undefined,
+        };
+      }),
     });
     setSelectedPlan(null);
     setCounts({});

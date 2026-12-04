@@ -12,6 +12,7 @@ import { pdaApi } from '@/core/pdaHttp';
 import { formatControlTypeLabel, formatDocTypeLabel } from '@/core/pdaLabels';
 import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import {
+  buildOfflineLineMetaFromEntries,
   buildSubmitPayloadFromEntries,
   getScannedContainers,
   mergeScanResultIntoEntries,
@@ -769,6 +770,16 @@ export default function PurchaseWorkPage() {
           remark: iqcRemark.trim() || undefined,
           lines: payloadLines,
         },
+        lineMeta: payloadLines.map((pl) => {
+          const docLine = activeDoc.lines.find((l) => l.id === pl.lineId);
+          return {
+            materialId: docLine?.materialId,
+            materialCode: docLine?.materialCode ?? undefined,
+            materialName: docLine?.materialName ?? undefined,
+            lotNo: docLine?.lotNo ?? undefined,
+            qty: pl.qualifiedQty + pl.unqualifiedQty,
+          };
+        }),
       });
       setIqcLineInputs({});
       setIqcDefectDesc('');
@@ -805,6 +816,7 @@ export default function PurchaseWorkPage() {
           lines,
           barcodes,
         },
+        lineMeta: buildOfflineLineMetaFromEntries(lines, scannedEntries),
       });
       setScannedEntries([]);
       setManualLine(null);

@@ -166,11 +166,28 @@ export function extractSubmitDocNo(res: unknown): string | null {
       ? (result.document as Record<string, unknown>)
       : null;
 
+  const docExtra =
+    document?.extraFields && typeof document.extraFields === 'object'
+      ? (document.extraFields as Record<string, unknown>)
+      : null;
+  const dataDocExtra =
+    dataDoc?.extraFields && typeof dataDoc.extraFields === 'object'
+      ? (dataDoc.extraFields as Record<string, unknown>)
+      : null;
+
   const candidates: unknown[] = [
     r.docNo,
+    r.doc_no,
+    r.diffDocNo,
     document?.docNo,
+    document?.doc_no,
+    docExtra?.diff_doc_no,
     dataDoc?.docNo,
+    dataDoc?.doc_no,
+    dataDocExtra?.diff_doc_no,
     data?.docNo,
+    data?.doc_no,
+    data?.diffDocNo,
     resultDoc?.docNo,
     result?.docNo,
     data?.reportNo,

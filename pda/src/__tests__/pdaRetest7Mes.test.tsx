@@ -311,6 +311,8 @@ describe('PDA retest 7 MES fixes (#134, #135, #139, #140, #142)', () => {
         expect.objectContaining({ workOrderId: '1001', warehouseId: '303' }),
       );
       const overlay = screen.getByTestId('pda-scan-error-overlay');
+      expect(overlay).toHaveTextContent('提交失败告警');
+      expect(overlay).not.toHaveTextContent('扫码失败告警');
       expect(overlay).toHaveTextContent('原料主仓库存不足');
       expect(overlay).toHaveTextContent('请根据错误原因核对库存余量、FQC 检验单或工单状态后重试。');
       expect(overlay).not.toHaveTextContent('请核对所扫条码');
@@ -318,7 +320,7 @@ describe('PDA retest 7 MES fixes (#134, #135, #139, #140, #142)', () => {
     });
     expect(screen.getByText('待提交领料清单（1 条）')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '我知道了，继续扫码' }));
+    fireEvent.click(screen.getByRole('button', { name: '我知道了' }));
 
     // 重试提交成功
     fireEvent.click(screen.getByRole('button', { name: '确认领料并过账' }));
@@ -498,6 +500,8 @@ describe('PDA retest 7 MES fixes (#134, #135, #139, #140, #142)', () => {
 
     await waitFor(() => {
       const overlay = screen.getByTestId('pda-scan-error-overlay');
+      expect(overlay).toHaveTextContent('校验失败提示');
+      expect(overlay).not.toHaveTextContent('扫码失败告警');
       expect(overlay).toHaveTextContent('超出可正常入库上限，必须填写超产原因');
       expect(overlay).toHaveTextContent('请补全表单必填项后重新提交。');
       expect(overlay).not.toHaveTextContent('请核对所扫条码');
@@ -505,7 +509,7 @@ describe('PDA retest 7 MES fixes (#134, #135, #139, #140, #142)', () => {
     });
     expect(postSpy).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: '我知道了，继续扫码' }));
+    fireEvent.click(screen.getByRole('button', { name: '我知道了，返回修改' }));
 
     // 5. 填回正常数量，首次原子提审失败保留输入且只调 create-and-audit
     fireEvent.change(screen.getByLabelText('完工入库数量'), { target: { value: '10' } });
@@ -513,6 +517,8 @@ describe('PDA retest 7 MES fixes (#134, #135, #139, #140, #142)', () => {
 
     await waitFor(() => {
       const overlay = screen.getByTestId('pda-scan-error-overlay');
+      expect(overlay).toHaveTextContent('提交失败告警');
+      expect(overlay).not.toHaveTextContent('扫码失败告警');
       expect(overlay).toHaveTextContent('FQC 检验合格量不足');
       expect(overlay).toHaveTextContent('请根据错误原因核对库存余量、FQC 检验单或工单状态后重试。');
       expect(overlay).not.toHaveTextContent('请核对所扫条码');
@@ -521,7 +527,7 @@ describe('PDA retest 7 MES fixes (#134, #135, #139, #140, #142)', () => {
     expect(screen.getByLabelText('成品批号（留空自动生成）')).toHaveValue('FQC-LOT-B');
     expect(screen.getByLabelText('完工入库数量')).toHaveValue(10);
 
-    fireEvent.click(screen.getByRole('button', { name: '我知道了，继续扫码' }));
+    fireEvent.click(screen.getByRole('button', { name: '我知道了' }));
 
     // 6. 再次提审成功，走 /mes/completions/create-and-audit
     fireEvent.click(screen.getByRole('button', { name: '创建并审核完工入库' }));
@@ -658,6 +664,8 @@ describe('PDA retest 7 MES fixes (#134, #135, #139, #140, #142)', () => {
 
     await waitFor(() => {
       const overlay = screen.getByTestId('pda-scan-error-overlay');
+      expect(overlay).toHaveTextContent('校验失败提示');
+      expect(overlay).not.toHaveTextContent('扫码失败告警');
       expect(overlay).toHaveTextContent('完工入库数量必须大于 0');
       expect(overlay).toHaveTextContent('请补全表单必填项后重新提交。');
       expect(screen.getByTestId('pda-scan-feedback')).not.toHaveTextContent('继续扫码');

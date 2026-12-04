@@ -1,8 +1,9 @@
 import { useEffect, type ReactNode } from 'react';
-import { Home, LogOut, WifiOff } from 'lucide-react';
+import { CheckCircle2, Home, LogOut, WifiOff, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useOnlineStatus, usePdaAuthStore } from '@/core/pdaAuthStore';
 import { pdaApi } from '@/core/pdaHttp';
+import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import { PdaOfflineQueueDrawer } from './PdaOfflineQueueDrawer';
 import { PdaSubmitStatusBanner } from './PdaSubmitStatusBanner';
 
@@ -23,6 +24,8 @@ export function PdaShell({ title, children, hideBackHome = false }: PdaShellProp
   const refreshToken = usePdaAuthStore((s) => s.refreshToken);
   const setBootstrap = usePdaAuthStore((s) => s.setBootstrap);
   const clearAuth = usePdaAuthStore((s) => s.clearAuth);
+  const lastSyncSummary = usePdaOfflineQueueStore((s) => s.lastSyncSummary);
+  const dismissSyncSummary = usePdaOfflineQueueStore((s) => s.dismissSyncSummary);
 
   useEffect(() => {
     if (!accessToken || meLoaded) {
@@ -125,6 +128,31 @@ export function PdaShell({ title, children, hideBackHome = false }: PdaShellProp
       ) : null}
 
       <PdaSubmitStatusBanner />
+
+      {lastSyncSummary ? (
+        <div
+          role="status"
+          data-testid="pda-offline-sync-banner"
+          className={`flex items-start justify-between gap-2 border-b px-3 py-2 text-xs font-semibold ${
+            lastSyncSummary.failed > 0
+              ? 'border-amber-200 bg-amber-50 text-amber-900'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+          }`}
+        >
+          <div className="flex items-start gap-1.5">
+            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{lastSyncSummary.message}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="关闭同步提示"
+            onClick={() => dismissSyncSummary()}
+            className="shrink-0 rounded p-0.5 text-current opacity-70 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
 
       <main className="flex-1 space-y-3 p-3 pb-8">{children}</main>
     </div>

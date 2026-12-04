@@ -104,6 +104,7 @@ export default function MesMaterialWorkPage() {
   const [activeBomId, setActiveBomId] = useState<string | null>(null);
   const [availableLots, setAvailableLots] = useState<PdaAvailableLotDto[]>([]);
   const [lotsLoading, setLotsLoading] = useState(false);
+  const [lotsAllWarehouseFallback, setLotsAllWarehouseFallback] = useState(false);
   const [lotQtyInputs, setLotQtyInputs] = useState<Record<string, string>>({});
 
   const [returnLotInput, setReturnLotInput] = useState('');
@@ -236,14 +237,23 @@ export default function MesMaterialWorkPage() {
       }
 
       setLotsLoading(true);
+      setLotsAllWarehouseFallback(false);
       try {
-        const lots = await pdaApi.getAvailableLots(
+        let lots = await pdaApi.getAvailableLots(
           String(bom.materialId),
           warehouseId || undefined,
         );
-        setAvailableLots(Array.isArray(lots) ? lots : []);
+        let list = Array.isArray(lots) ? lots : [];
+        if (list.length === 0 && warehouseId) {
+          lots = await pdaApi.getAvailableLots(String(bom.materialId), undefined);
+          list = Array.isArray(lots) ? lots : [];
+          if (list.length > 0) {
+            setLotsAllWarehouseFallback(true);
+          }
+        }
+        setAvailableLots(list);
         const nextInputs: Record<string, string> = {};
-        for (const lot of Array.isArray(lots) ? lots : []) {
+        for (const lot of list) {
           const key = `${lot.warehouseId}:${lot.locationId}:${lot.lotNo}`;
           const suggest =
             bom.stillRequiredQty > 0
@@ -270,6 +280,7 @@ export default function MesMaterialWorkPage() {
   ) => {
     if (!Number.isFinite(qty) || qty <= 0) {
       scanner.setErrorFeedback('领料数量必须大于 0', {
+        category: 'validation',
         guidance: FORM_VALIDATION_GUIDANCE,
         showOverlay: true,
       });
@@ -306,6 +317,7 @@ export default function MesMaterialWorkPage() {
     const qty = Number(returnQtyInput);
     if (!Number.isFinite(qty) || qty <= 0) {
       scanner.setErrorFeedback('退料数量必须大于 0', {
+        category: 'validation',
         guidance: FORM_VALIDATION_GUIDANCE,
         showOverlay: true,
       });
@@ -503,6 +515,7 @@ export default function MesMaterialWorkPage() {
     if (!enableMes || !selectedWo) return;
     if (pendingLines.length === 0) {
       scanner.setErrorFeedback('请先添加领料或退料明细', {
+        category: 'validation',
         guidance: FORM_VALIDATION_GUIDANCE,
         showOverlay: true,
       });
@@ -513,6 +526,7 @@ export default function MesMaterialWorkPage() {
       warehouseId || pendingLines.find((l) => l.warehouseId)?.warehouseId || '';
     if (!effectiveWarehouseId) {
       scanner.setErrorFeedback('请选择作业仓库（或选择带仓库信息的库存批次）', {
+        category: 'validation',
         guidance: FORM_VALIDATION_GUIDANCE,
         showOverlay: true,
       });
@@ -555,6 +569,7 @@ export default function MesMaterialWorkPage() {
         scanner.focusInput();
       } else if (outcome.error) {
         scanner.setErrorFeedback(outcome.error, {
+          category: 'submit',
           guidance: SUBMIT_ERROR_GUIDANCE,
           showOverlay: true,
         });
@@ -598,6 +613,7 @@ export default function MesMaterialWorkPage() {
       scanner.focusInput();
     } else if (outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
+        category: 'submit',
         guidance: SUBMIT_ERROR_GUIDANCE,
         showOverlay: true,
       });
@@ -828,11 +844,16 @@ export default function MesMaterialWorkPage() {
 
                   {expanded && mode === 'issue' ? (
                     <div className="space-y-2 border-t border-slate-200 pt-2">
+                      {lotsAllWarehouseFallback ? (
+                        <div className="rounded-md bg-blue-50 px-2 py-1 text-[11px] text-blue-800">
+                          当前所选仓库暂无可用库存，已自动展示其他仓库可用库存
+                        </div>
+                      ) : null}
                       {lotsLoading ? (
-                        <div className="text-xs text-slate-500">查询在库可用批次中...</div>
+                        <div className="text-xs text-slate-500">查询在库可用批次/库存中...</div>
                       ) : availableLots.length === 0 ? (
                         <div className="text-xs text-amber-700">
-                          当前物料暂无可用库存批次，可切换仓库后重试
+                          当前物料暂无可用库存，可切换仓库后重试
                         </div>
                       ) : (
                         availableLots.map((lot) => {
@@ -844,7 +865,7 @@ export default function MesMaterialWorkPage() {
                             >
                               <div className="flex items-center justify-between text-xs">
                                 <span className="font-bold text-slate-800">
-                                  批次 {lot.lotNo || '无批次'}
+                                  {lot.lotNo ? `批次 ${lot.lotNo}` : '无批次库存（普通物料）'}
                                 </span>
                                 <span className="font-semibold text-emerald-700">
                                   可用 {formatQty(lot.available)}

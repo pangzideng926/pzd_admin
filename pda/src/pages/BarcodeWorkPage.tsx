@@ -229,7 +229,7 @@ export default function BarcodeWorkPage() {
   const handleSubmit = () => {
     if (tab === 'generate') {
       if (!materialId) {
-        scanner.setErrorFeedback('请选择物料');
+        scanner.setErrorFeedback('请选择物料', { category: 'validation' });
         return;
       }
       void submitState.submit(
@@ -259,20 +259,20 @@ export default function BarcodeWorkPage() {
 
     if (tab === 'bindInStock') {
       if (!bindWarehouseId || !bindLocationId) {
-        scanner.setErrorFeedback('请选择补码仓库与库位');
+        scanner.setErrorFeedback('请选择补码仓库与库位', { category: 'validation' });
         return;
       }
       if (!bindMaterialId) {
-        scanner.setErrorFeedback('请选择补码物料或在下方点选在库明细');
+        scanner.setErrorFeedback('请选择补码物料或在下方点选在库明细', { category: 'validation' });
         return;
       }
       const qtyNum = Number(bindTotalQty || 0);
       if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
-        scanner.setErrorFeedback('补码数量必须大于 0');
+        scanner.setErrorFeedback('补码数量必须大于 0', { category: 'validation' });
         return;
       }
       if (bindKind === 'unit' && (!Number.isInteger(qtyNum) || qtyNum < 1 || qtyNum > 500)) {
-        scanner.setErrorFeedback('单品码补码数量必须为 1~500 的正整数');
+        scanner.setErrorFeedback('单品码补码数量必须为 1~500 的正整数', { category: 'validation' });
         return;
       }
 
@@ -308,7 +308,7 @@ export default function BarcodeWorkPage() {
     }
 
     if (!targetCode.trim()) {
-      scanner.setErrorFeedback('请先扫描或输入目标条码');
+      scanner.setErrorFeedback('请先扫描或输入目标条码', { category: 'validation' });
       return;
     }
 
@@ -339,7 +339,7 @@ export default function BarcodeWorkPage() {
     }
 
     if (mergeCodes.length === 0) {
-      scanner.setErrorFeedback('请至少再扫描 1 个待合并源条码');
+      scanner.setErrorFeedback('请至少再扫描 1 个待合并源条码', { category: 'validation' });
       return;
     }
     void submitState.submit(

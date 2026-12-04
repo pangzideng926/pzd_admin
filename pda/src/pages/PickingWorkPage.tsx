@@ -223,7 +223,9 @@ export default function PickingWorkPage() {
       setVerifiedLineIds(verified);
       scanner.focusInput();
     } catch (err) {
-      scanner.setErrorFeedback(err instanceof Error ? err.message : '加载拣货单详情失败');
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '加载拣货单详情失败', {
+        category: 'submit',
+      });
     }
   };
 
@@ -413,7 +415,7 @@ export default function PickingWorkPage() {
 
   const handleConfirmPick = () => {
     if (!selectedPick || !activeLine) {
-      scanner.setErrorFeedback('请先选择待拣货单据');
+      scanner.setErrorFeedback('请先选择待拣货单据', { category: 'validation' });
       return;
     }
     if (!locationConfirmed) {
@@ -423,13 +425,13 @@ export default function PickingWorkPage() {
       return;
     }
     if (!scannedTarget) {
-      scanner.setErrorFeedback('请先扫描物料或条码标签');
+      scanner.setErrorFeedback('请先扫描物料或条码标签', { category: 'validation' });
       return;
     }
 
     const qty = Number(pickQtyInput);
     if (!Number.isFinite(qty) || qty <= 0) {
-      scanner.setErrorFeedback('请输入大于 0 的拣货数量');
+      scanner.setErrorFeedback('请输入大于 0 的拣货数量', { category: 'validation' });
       return;
     }
     if (qty > activeLine.remainingQty) {
@@ -480,18 +482,19 @@ export default function PickingWorkPage() {
     if (!selectedPick || !activeLine) return;
     const shortQty = Number(shortQtyInput);
     if (!Number.isFinite(shortQty) || shortQty <= 0) {
-      scanner.setErrorFeedback('缺货数量必须大于 0');
+      scanner.setErrorFeedback('缺货数量必须大于 0', { category: 'validation' });
       return;
     }
     if (shortQty > activeLine.remainingQty) {
       scanner.setErrorFeedback(
         `缺货数量 ${formatQty(shortQty)} 不能超过剩余待拣数量 ${formatQty(activeLine.remainingQty)}`,
+        { category: 'validation' },
       );
       return;
     }
     const reason = shortReason.trim();
     if (!reason) {
-      scanner.setErrorFeedback('请填写缺货原因');
+      scanner.setErrorFeedback('请填写缺货原因', { category: 'validation' });
       return;
     }
 
@@ -526,29 +529,31 @@ export default function PickingWorkPage() {
 
   const handlePackSubmit = () => {
     if (!selectedPick) {
-      scanner.setErrorFeedback('请先选择待打包拣货单');
+      scanner.setErrorFeedback('请先选择待打包拣货单', { category: 'validation' });
       return;
     }
     const boxCount = Number(boxCountInput);
     if (!Number.isInteger(boxCount) || boxCount <= 0) {
-      scanner.setErrorFeedback('箱数必须为正整数');
+      scanner.setErrorFeedback('箱数必须为正整数', { category: 'validation' });
       return;
     }
     const weightVal = weightKgInput.trim() ? Number(weightKgInput) : undefined;
     if (weightVal !== undefined && (!Number.isFinite(weightVal) || weightVal < 0)) {
-      scanner.setErrorFeedback('重量格式不正确');
+      scanner.setErrorFeedback('重量格式不正确', { category: 'validation' });
       return;
     }
 
     const pickedLines = sortedLines.filter((l) => l.pickedQty > 0);
     if (pickedLines.length === 0) {
-      scanner.setErrorFeedback('已拣数量为 0，无法打包');
+      scanner.setErrorFeedback('已拣数量为 0，无法打包', { category: 'validation' });
       return;
     }
 
     const unverified = pickedLines.filter((l) => !verifiedLineIds[l.id]);
     if (unverified.length > 0) {
-      scanner.setErrorFeedback(`尚有 ${unverified.length} 行已拣明细未完成件数复核`);
+      scanner.setErrorFeedback(`尚有 ${unverified.length} 行已拣明细未完成件数复核`, {
+        category: 'validation',
+      });
       return;
     }
 

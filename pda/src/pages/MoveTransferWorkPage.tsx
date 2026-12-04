@@ -8,6 +8,7 @@ import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPic
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import {
+  buildOfflineLineMetaFromEntries,
   buildSubmitPayloadFromEntries,
   getScannedContainers,
   mergeScanResultIntoEntries,
@@ -442,6 +443,14 @@ export default function MoveTransferWorkPage() {
             })),
           },
         },
+        lineMeta: scannedEntries.map((e) => ({
+          materialId: e.materialId,
+          materialCode: e.materialCode ?? undefined,
+          materialName: e.materialName ?? undefined,
+          lotNo: e.lotNo ?? undefined,
+          qty: e.qty,
+          barcodeCode: e.barcodeCode,
+        })),
       });
     } else {
       if (scannedEntries.length === 0) {
@@ -477,6 +486,7 @@ export default function MoveTransferWorkPage() {
             lines,
             barcodes,
           },
+          lineMeta: buildOfflineLineMetaFromEntries(lines, scannedEntries),
         });
       } else {
         if (!toWarehouseId) {
@@ -504,6 +514,7 @@ export default function MoveTransferWorkPage() {
             lines,
             barcodes,
           },
+          lineMeta: buildOfflineLineMetaFromEntries(lines, scannedEntries),
         });
       }
     }

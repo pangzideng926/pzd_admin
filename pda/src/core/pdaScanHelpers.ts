@@ -1,3 +1,4 @@
+import type { PdaOfflineLineMeta } from './pdaOfflineQueue';
 import type {
   BcBarcodeDto,
   PdaDocBarcodeDto,
@@ -387,4 +388,31 @@ export function buildSubmitPayloadFromEntries(
     lines: Array.from(groupMap.values()),
     barcodes,
   };
+}
+
+/**
+ * 按合并后的提单行顺序生成离线队列的物料上下文元信息（严格与 body.lines 索引对齐）。
+ */
+export function buildOfflineLineMetaFromEntries(
+  lines: readonly PdaDocumentSubmitLineInput[],
+  entries: readonly ScannedEntry[],
+): PdaOfflineLineMeta[] {
+  return lines.map((line) => {
+    const matched = entries.find(
+      (e) =>
+        e.materialId === line.materialId &&
+        (e.lotNo ?? '') === (line.lotNo ?? '') &&
+        (line.sourceLineId === undefined ||
+          (e.sourceLineId ?? undefined) === line.sourceLineId),
+    ) ?? entries.find((e) => e.materialId === line.materialId);
+
+    return {
+      materialId: line.materialId,
+      materialCode: matched?.materialCode ?? undefined,
+      materialName: matched?.materialName ?? undefined,
+      lotNo: line.lotNo ?? undefined,
+      qty: line.qty,
+      barcodeCode: matched?.barcodeCode || undefined,
+    };
+  });
 }

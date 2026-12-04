@@ -31,7 +31,9 @@ export default function ContainerWorkPage() {
         `当前条码数：${detail.container.totalBarcodeCount}，总数量：${detail.container.totalQty}`,
       );
     } catch (err) {
-      scanner.setErrorFeedback(err instanceof Error ? err.message : '查询容器失败');
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '查询容器失败', {
+        category: 'submit',
+      });
     }
   };
 
@@ -60,13 +62,13 @@ export default function ContainerWorkPage() {
 
   const handleSubmit = () => {
     if (!containerCode.trim()) {
-      scanner.setErrorFeedback('请先扫描源容器码');
+      scanner.setErrorFeedback('请先扫描源容器码', { category: 'validation' });
       return;
     }
 
     if (tab === 'pack') {
       if (targetCodes.length === 0) {
-        scanner.setErrorFeedback('请扫描要装入的条码或子容器');
+        scanner.setErrorFeedback('请扫描要装入的条码或子容器', { category: 'validation' });
         return;
       }
       void submitState.submit(async (key) => {
@@ -84,7 +86,7 @@ export default function ContainerWorkPage() {
 
     if (tab === 'unpack') {
       if (!allFlag && targetCodes.length === 0) {
-        scanner.setErrorFeedback('请选择或扫描待拆出明细，或勾选整箱拆出');
+        scanner.setErrorFeedback('请选择或扫描待拆出明细，或勾选整箱拆出', { category: 'validation' });
         return;
       }
       void submitState.submit(async (key) => {
@@ -101,11 +103,11 @@ export default function ContainerWorkPage() {
     }
 
     if (!toContainerCode.trim()) {
-      scanner.setErrorFeedback('请扫描或输入目标容器码');
+      scanner.setErrorFeedback('请扫描或输入目标容器码', { category: 'validation' });
       return;
     }
     if (!allFlag && targetCodes.length === 0) {
-      scanner.setErrorFeedback('请扫描待转移明细，或勾选整箱转移');
+      scanner.setErrorFeedback('请扫描待转移明细，或勾选整箱转移', { category: 'validation' });
       return;
     }
     void submitState.submit(async (key) => {

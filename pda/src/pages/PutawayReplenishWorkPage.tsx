@@ -426,16 +426,16 @@ export default function PutawayReplenishWorkPage() {
 
   const handleRecommend = async () => {
     if (!warehouseId) {
-      scanner.setErrorFeedback('请先选择目标仓库');
+      scanner.setErrorFeedback('请先选择目标仓库', { category: 'validation' });
       return;
     }
     if (!materialId) {
-      scanner.setErrorFeedback('请先选择或扫描物料');
+      scanner.setErrorFeedback('请先选择或扫描物料', { category: 'validation' });
       return;
     }
     const qty = Number(putawayQty);
     if (!Number.isFinite(qty) || qty <= 0) {
-      scanner.setErrorFeedback('上架数量必须大于 0');
+      scanner.setErrorFeedback('上架数量必须大于 0', { category: 'validation' });
       return;
     }
 
@@ -457,7 +457,9 @@ export default function PutawayReplenishWorkPage() {
         res.matchedRuleCode ? `命中规则 ${res.matchedRuleCode}` : MATCH_TYPE_LABELS[res.matchType] ?? res.matchType,
       );
     } catch (err) {
-      scanner.setErrorFeedback(err instanceof Error ? err.message : '获取推荐库位失败');
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '获取推荐库位失败', {
+        category: 'submit',
+      });
     } finally {
       setRecommending(false);
     }
@@ -465,20 +467,20 @@ export default function PutawayReplenishWorkPage() {
 
   const handleConfirmPutaway = () => {
     if (!warehouseId || !materialId) {
-      scanner.setErrorFeedback('请先选择仓库和物料');
+      scanner.setErrorFeedback('请先选择仓库和物料', { category: 'validation' });
       return;
     }
     if (!actualLocationId && !actualLocationCode.trim()) {
-      scanner.setErrorFeedback('请先获取推荐库位或扫描实际目标上架库位');
+      scanner.setErrorFeedback('请先获取推荐库位或扫描实际目标上架库位', { category: 'validation' });
       return;
     }
     const qty = Number(putawayQty);
     if (!Number.isFinite(qty) || qty <= 0) {
-      scanner.setErrorFeedback('上架数量必须大于 0');
+      scanner.setErrorFeedback('上架数量必须大于 0', { category: 'validation' });
       return;
     }
     if (isOverridden && !overrideReason.trim()) {
-      scanner.setErrorFeedback('覆盖推荐库位时请填写覆盖原因');
+      scanner.setErrorFeedback('覆盖推荐库位时请填写覆盖原因', { category: 'validation' });
       return;
     }
 
@@ -514,7 +516,7 @@ export default function PutawayReplenishWorkPage() {
 
   const handleExecuteReplenish = () => {
     if (!selectedTask) {
-      scanner.setErrorFeedback('请先选择补货任务单');
+      scanner.setErrorFeedback('请先选择补货任务单', { category: 'validation' });
       return;
     }
     if (!fromConfirmed) {
@@ -531,7 +533,7 @@ export default function PutawayReplenishWorkPage() {
     }
     const qty = Number(replenishQtyInput);
     if (!Number.isFinite(qty) || qty <= 0) {
-      scanner.setErrorFeedback('补货数量必须大于 0');
+      scanner.setErrorFeedback('补货数量必须大于 0', { category: 'validation' });
       return;
     }
 

@@ -291,6 +291,7 @@ export default function MesCompletionWorkPage() {
     if (!enableMes || !selectedWo) return;
     if (!warehouseId) {
       scanner.setErrorFeedback('请选择成品入库仓库', {
+        category: 'validation',
         guidance: FORM_VALIDATION_GUIDANCE,
         showOverlay: true,
       });
@@ -298,6 +299,7 @@ export default function MesCompletionWorkPage() {
     }
     if (!Number.isFinite(numericQty) || numericQty <= 0) {
       scanner.setErrorFeedback('完工入库数量必须大于 0', {
+        category: 'validation',
         guidance: FORM_VALIDATION_GUIDANCE,
         showOverlay: true,
       });
@@ -305,6 +307,7 @@ export default function MesCompletionWorkPage() {
     }
     if (isOverProduce && !overProduceReason.trim()) {
       scanner.setErrorFeedback('超出可正常入库上限，必须填写超产原因', {
+        category: 'validation',
         guidance: FORM_VALIDATION_GUIDANCE,
         showOverlay: true,
       });
@@ -349,6 +352,7 @@ export default function MesCompletionWorkPage() {
       scanner.focusInput();
     } else if (outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
+        category: 'submit',
         guidance: SUBMIT_ERROR_GUIDANCE,
         showOverlay: true,
       });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
+  inferErrorFeedbackCategory,
   playScanFeedback,
   resolveScanErrorGuidance,
   type ErrorFeedbackCategory,
@@ -14,6 +15,7 @@ export interface ScanFeedback {
   guidance?: string;
   errorCode?: string;
   rawValue?: string;
+  category?: ErrorFeedbackCategory;
   timestamp?: number;
 }
 
@@ -458,13 +460,21 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
         typeof detailOrOpts === 'string'
           ? { detail: detailOrOpts }
           : (detailOrOpts ?? {});
+      const hasRawValue = Boolean(opts.rawValue?.trim());
+      const resolvedCategory = inferErrorFeedbackCategory(
+        opts.errorCode,
+        message,
+        opts.category,
+        hasRawValue,
+        Boolean(opts.guidance?.trim()),
+      );
       const guidance =
         opts.guidance?.trim() ||
         resolveScanErrorGuidance(
           opts.errorCode,
           message,
-          opts.category,
-          Boolean(opts.rawValue?.trim()),
+          resolvedCategory,
+          hasRawValue,
         );
       const payload: ScanFeedback = {
         type: 'error',
@@ -473,6 +483,7 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
         guidance,
         errorCode: opts.errorCode,
         rawValue: opts.rawValue,
+        category: resolvedCategory,
         timestamp: Date.now(),
       };
       setFeedback(payload);

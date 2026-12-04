@@ -435,7 +435,10 @@ export default function MesWorkstationPage() {
       return;
     }
     if (!scanResult || !selectedOp) {
-      scanner.setErrorFeedback('请先扫描工单或派工单', { showOverlay: true });
+      scanner.setErrorFeedback('请先扫描工单或派工单', {
+        category: 'validation',
+        showOverlay: true,
+      });
       return;
     }
 
@@ -465,6 +468,7 @@ export default function MesWorkstationPage() {
       scanner.focusInput();
     } else if (!outcome.pendingConfirm && outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
+        category: 'submit',
         errorCode: 'gate_rejected',
         guidance: '请核对工单状态及前道工序是否已有完工良品。',
         showOverlay: true,
@@ -481,7 +485,10 @@ export default function MesWorkstationPage() {
       return;
     }
     if (!scanResult || !selectedOp) {
-      scanner.setErrorFeedback('请先扫描工单或派工单', { showOverlay: true });
+      scanner.setErrorFeedback('请先扫描工单或派工单', {
+        category: 'validation',
+        showOverlay: true,
+      });
       return;
     }
 
@@ -492,6 +499,7 @@ export default function MesWorkstationPage() {
 
     if (goodQty < 0 || ngQty < 0 || scrapQty < 0 || workMinutes < 0) {
       scanner.setErrorFeedback('良品、不良、报废数量与工时均不能为负数', {
+        category: 'validation',
         errorCode: 'invalid_qty',
         showOverlay: true,
       });
@@ -500,6 +508,7 @@ export default function MesWorkstationPage() {
 
     if (goodQty + ngQty + scrapQty <= 0) {
       scanner.setErrorFeedback('良品、不良与报废数量之和必须大于 0', {
+        category: 'validation',
         errorCode: 'invalid_qty',
         showOverlay: true,
       });
@@ -546,6 +555,7 @@ export default function MesWorkstationPage() {
       scanner.focusInput();
     } else if (!outcome.pendingConfirm && outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
+        category: 'submit',
         errorCode: 'over_report',
         guidance: '请核对报工数量是否超出工序计划量或前道完工良品数。',
         showOverlay: true,
@@ -563,7 +573,10 @@ export default function MesWorkstationPage() {
     }
     const title = exceptionTitle.trim();
     if (!title) {
-      scanner.setErrorFeedback('请输入异常标题', { showOverlay: true });
+      scanner.setErrorFeedback('请输入异常标题', {
+        category: 'validation',
+        showOverlay: true,
+      });
       return;
     }
 
@@ -591,7 +604,10 @@ export default function MesWorkstationPage() {
       setExceptionOpen(false);
       scanner.focusInput();
     } else if (!outcome.pendingConfirm && outcome.error) {
-      scanner.setErrorFeedback(outcome.error, { showOverlay: true });
+      scanner.setErrorFeedback(outcome.error, {
+        category: 'submit',
+        showOverlay: true,
+      });
     }
   };
 

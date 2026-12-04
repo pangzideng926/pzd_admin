@@ -1,7 +1,25 @@
 import { useEffect, useState } from 'react';
-import { CloudOff, Loader2, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  CloudOff,
+  Loader2,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
-import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
+import {
+  applyEditableQueueDraft,
+  extractEditableQueueDraft,
+  getQueueItemMaterialTags,
+  usePdaOfflineQueueStore,
+  type EditableQueueDraft,
+  type EditableQueueLineDraft,
+  type PdaOfflineQueueItem,
+} from '@/core/pdaOfflineQueue';
 
 export function PdaOfflineQueueDrawer() {
   const isOnline = usePdaAuthStore((s) => s.isOnline);
@@ -11,10 +29,14 @@ export function PdaOfflineQueueDrawer() {
   const refreshScope = usePdaOfflineQueueStore((s) => s.refreshScope);
   const syncAll = usePdaOfflineQueueStore((s) => s.syncAll);
   const retryItem = usePdaOfflineQueueStore((s) => s.retryItem);
+  const updateItem = usePdaOfflineQueueStore((s) => s.updateItem);
   const removeItem = usePdaOfflineQueueStore((s) => s.removeItem);
   const clearAll = usePdaOfflineQueueStore((s) => s.clearAll);
 
   const [open, setOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<EditableQueueDraft | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
 
   useEffect(() => {
     refreshScope();
@@ -23,6 +45,119 @@ export function PdaOfflineQueueDrawer() {
   if (items.length === 0 && isOnline && !open) {
     return null;
   }
+
+  const startEdit = (item: PdaOfflineQueueItem) => {
+    const parsed = extractEditableQueueDraft(item);
+    if (!parsed) {
+      setEditError('当前任务不支持明细编辑，请删除后重新提交');
+      setEditingId(item.id);
+      setEditDraft(null);
+      return;
+    }
+    setEditingId(item.id);
+    setEditDraft(parsed);
+    setEditError(null);
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setEditDraft(null);
+    setEditError(null);
+  };
+
+  const updateDraftLine = (
+    idxInDraft: number,
+    patch: Partial<EditableQueueLineDraft>,
+  ) => {
+    setEditDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        lines: prev.lines.map((line, i) =>
+          i === idxInDraft ? { ...line, ...patch } : line,
+        ),
+      };
+    });
+    setEditError(null);
+  };
+
+  const removeDraftLine = (idxInDraft: number) => {
+    setEditDraft((prev) => {
+      if (!prev || prev.lines.length <= 1) return prev;
+      return {
+        ...prev,
+        lines: prev.lines.filter((_, i) => i !== idxInDraft),
+      };
+    });
+    setEditError(null);
+  };
+
+  const validateAndCommitEdit = (item: PdaOfflineQueueItem): boolean => {
+    if (!editDraft) {
+      setEditError('无可保存的编辑内容');
+      return false;
+    }
+    if (editDraft.lines.length === 0) {
+      setEditError('至少保留 1 条明细行');
+      return false;
+    }
+
+    for (const line of editDraft.lines) {
+      if (editDraft.kind === 'stocktake') {
+        if (
+          typeof line.firstCountQty !== 'number' ||
+          !Number.isFinite(line.firstCountQty) ||
+          line.firstCountQty < 0
+        ) {
+          setEditError(`${line.label} 实盘数量不能为负数`);
+          return false;
+        }
+      } else if (editDraft.kind === 'iqc') {
+        if (
+          typeof line.qualifiedQty !== 'number' ||
+          !Number.isFinite(line.qualifiedQty) ||
+          line.qualifiedQty < 0 ||
+          typeof line.unqualifiedQty !== 'number' ||
+          !Number.isFinite(line.unqualifiedQty) ||
+          line.unqualifiedQty < 0
+        ) {
+          setEditError(`${line.label} 合格与不合格数量不能为负数`);
+          return false;
+        }
+      } else if (
+        typeof line.qty !== 'number' ||
+        !Number.isFinite(line.qty) ||
+        line.qty <= 0
+      ) {
+        setEditError(`${line.label} 数量必须大于 0`);
+        return false;
+      }
+    }
+
+    const applied = applyEditableQueueDraft(item, editDraft);
+    updateItem(item.id, {
+      body: applied.body,
+      summary: applied.summary,
+      lineMeta: applied.lineMeta,
+      resetIdempotencyKey: true,
+    });
+    cancelEdit();
+    return true;
+  };
+
+  const handleSaveAndRetry = async (item: PdaOfflineQueueItem) => {
+    const ok = validateAndCommitEdit(item);
+    if (ok && isOnline) {
+      await retryItem(item.id);
+    }
+  };
+
+  const docNos =
+    lastSyncSummary?.docNos && lastSyncSummary.docNos.length > 0
+      ? lastSyncSummary.docNos
+      : lastSyncSummary?.lastDocNo
+        ? [lastSyncSummary.lastDocNo]
+        : [];
 
   return (
     <>
@@ -61,7 +196,7 @@ export function PdaOfflineQueueDrawer() {
                 </h2>
                 <p className="text-[11px] text-slate-500">
                   {isOnline
-                    ? '当前已联网，可立即按先进先出顺序重放同步'
+                    ? '当前已联网，可按先进先出同步，失败任务可直接修改后重试'
                     : '当前处于离线状态，联网后将自动同步队列任务'}
                 </p>
               </div>
@@ -78,13 +213,32 @@ export function PdaOfflineQueueDrawer() {
             {lastSyncSummary ? (
               <div
                 data-testid="pda-offline-sync-summary"
-                className={`border-b px-4 py-2 text-xs font-semibold ${
+                className={`space-y-1 border-b px-4 py-2 text-xs font-semibold ${
                   lastSyncSummary.failed > 0
                     ? 'border-amber-200 bg-amber-50 text-amber-900'
                     : 'border-emerald-200 bg-emerald-50 text-emerald-900'
                 }`}
               >
-                {lastSyncSummary.message}
+                <div className="flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>{lastSyncSummary.message}</span>
+                </div>
+                {docNos.length > 0 ? (
+                  <div
+                    data-testid="pda-offline-sync-docnos"
+                    className="flex flex-wrap items-center gap-1 text-[11px]"
+                  >
+                    <span>生成单号：</span>
+                    {docNos.map((docNo) => (
+                      <span
+                        key={docNo}
+                        className="rounded bg-white/80 px-1.5 py-0.5 font-mono font-bold text-emerald-800"
+                      >
+                        {docNo}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -106,7 +260,10 @@ export function PdaOfflineQueueDrawer() {
                 <button
                   type="button"
                   disabled={syncing}
-                  onClick={() => clearAll()}
+                  onClick={() => {
+                    cancelEdit();
+                    clearAll();
+                  }}
                   className="inline-flex min-h-10 items-center justify-center rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 active:bg-slate-100 disabled:opacity-50"
                 >
                   清空
@@ -120,68 +277,342 @@ export function PdaOfflineQueueDrawer() {
                   暂无待同步离线任务
                 </div>
               ) : (
-                items.map((item) => (
-                  <div
-                    key={item.id}
-                    data-testid={`offline-queue-item-${item.id}`}
-                    className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="font-bold text-slate-900">{item.actionLabel}</div>
-                        <div className="mt-0.5 text-[11px] text-slate-600">{item.summary}</div>
-                        <div className="mt-0.5 font-mono text-[10px] text-slate-400">
-                          {item.method} {item.endpoint}
+                items.map((item) => {
+                  const materialTags = getQueueItemMaterialTags(item);
+                  const isEditing = editingId === item.id;
+
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={`offline-queue-item-${item.id}`}
+                      className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-slate-900">{item.actionLabel}</div>
+                          <div className="mt-0.5 text-[11px] text-slate-600">{item.summary}</div>
+                          {materialTags.length > 0 ? (
+                            <div
+                              data-testid={`offline-queue-materials-${item.id}`}
+                              className="mt-1 flex flex-wrap gap-1"
+                            >
+                              {materialTags.map((tag, idx) => (
+                                <span
+                                  key={`${tag}-${idx}`}
+                                  className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-700"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                          <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                            {item.method} {item.endpoint}
+                          </div>
                         </div>
-                      </div>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${
-                          item.status === 'failed'
-                            ? 'bg-red-100 text-red-700'
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                            item.status === 'failed'
+                              ? 'bg-red-100 text-red-700'
+                              : item.status === 'syncing'
+                                ? 'bg-blue-100 text-blue-700'
+                                : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {item.status === 'failed'
+                            ? '同步失败'
                             : item.status === 'syncing'
-                              ? 'bg-blue-100 text-blue-700'
-                              : 'bg-amber-100 text-amber-800'
-                        }`}
-                      >
-                        {item.status === 'failed'
-                          ? '同步失败'
-                          : item.status === 'syncing'
-                            ? '同步中'
-                            : '待同步'}
-                      </span>
-                    </div>
-
-                    {item.status === 'failed' && item.errorMessage ? (
-                      <div
-                        role="alert"
-                        className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700"
-                      >
-                        {item.errorMessage}
+                              ? '同步中'
+                              : '待同步'}
+                        </span>
                       </div>
-                    ) : null}
 
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        disabled={!isOnline || syncing || item.status === 'syncing'}
-                        onClick={() => void retryItem(item.id)}
-                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 active:bg-slate-100 disabled:opacity-50"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        重试
-                      </button>
-                      <button
-                        type="button"
-                        disabled={item.status === 'syncing'}
-                        onClick={() => removeItem(item.id)}
-                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-red-200 bg-white px-3 text-xs font-semibold text-red-700 active:bg-red-50 disabled:opacity-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        删除
-                      </button>
+                      {item.status === 'failed' && item.errorMessage ? (
+                        <div
+                          role="alert"
+                          className="space-y-0.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700"
+                        >
+                          <div>{item.errorMessage}</div>
+                          {materialTags.length > 0 ? (
+                            <div className="text-[10px] font-normal text-red-600">
+                              涉及物料：{materialTags.join('；')}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {isEditing ? (
+                        <div
+                          data-testid={`offline-queue-editor-${item.id}`}
+                          className="space-y-2 rounded-lg border border-blue-200 bg-white p-2.5"
+                        >
+                          <div className="text-[11px] font-bold text-blue-900">
+                            修改任务参数（保存后将生成新幂等键重新提交）
+                          </div>
+
+                          {editDraft ? (
+                            <div className="space-y-2">
+                              {editDraft.lines.map((line, lineIdx) => (
+                                <div
+                                  key={`${line.index}-${lineIdx}`}
+                                  className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="truncate font-semibold text-slate-800">
+                                      {line.label}
+                                    </span>
+                                    {editDraft.lines.length > 1 &&
+                                    (editDraft.kind === 'standard_lines' ||
+                                      editDraft.kind === 'action_lines') ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => removeDraftLine(lineIdx)}
+                                        className="text-[11px] font-semibold text-red-600"
+                                      >
+                                        移除此行
+                                      </button>
+                                    ) : null}
+                                  </div>
+
+                                  {editDraft.kind === 'stocktake' ? (
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <div>
+                                        <label
+                                          htmlFor={`edit-count-${item.id}-${lineIdx}`}
+                                          className="block text-[10px] text-slate-500"
+                                        >
+                                          实盘数量
+                                        </label>
+                                        <input
+                                          id={`edit-count-${item.id}-${lineIdx}`}
+                                          type="number"
+                                          min="0"
+                                          step="any"
+                                          value={line.firstCountQty ?? 0}
+                                          onChange={(e) =>
+                                            updateDraftLine(lineIdx, {
+                                              firstCountQty: Number(e.target.value),
+                                            })
+                                          }
+                                          className="mt-0.5 h-9 w-full rounded border border-slate-300 bg-white px-2 text-xs font-bold text-slate-900"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label
+                                          htmlFor={`edit-diff-reason-${item.id}-${lineIdx}`}
+                                          className="block text-[10px] text-slate-500"
+                                        >
+                                          差异原因
+                                        </label>
+                                        <input
+                                          id={`edit-diff-reason-${item.id}-${lineIdx}`}
+                                          type="text"
+                                          value={line.diffReason ?? ''}
+                                          onChange={(e) =>
+                                            updateDraftLine(lineIdx, {
+                                              diffReason: e.target.value,
+                                            })
+                                          }
+                                          placeholder="可选"
+                                          className="mt-0.5 h-9 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900"
+                                        />
+                                      </div>
+                                    </div>
+                                  ) : editDraft.kind === 'iqc' ? (
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <div>
+                                        <label
+                                          htmlFor={`edit-qual-${item.id}-${lineIdx}`}
+                                          className="block text-[10px] text-slate-500"
+                                        >
+                                          合格数量
+                                        </label>
+                                        <input
+                                          id={`edit-qual-${item.id}-${lineIdx}`}
+                                          type="number"
+                                          min="0"
+                                          step="any"
+                                          value={line.qualifiedQty ?? 0}
+                                          onChange={(e) =>
+                                            updateDraftLine(lineIdx, {
+                                              qualifiedQty: Number(e.target.value),
+                                            })
+                                          }
+                                          className="mt-0.5 h-9 w-full rounded border border-slate-300 bg-white px-2 text-xs font-bold text-slate-900"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label
+                                          htmlFor={`edit-unqual-${item.id}-${lineIdx}`}
+                                          className="block text-[10px] text-slate-500"
+                                        >
+                                          不合格数量
+                                        </label>
+                                        <input
+                                          id={`edit-unqual-${item.id}-${lineIdx}`}
+                                          type="number"
+                                          min="0"
+                                          step="any"
+                                          value={line.unqualifiedQty ?? 0}
+                                          onChange={(e) =>
+                                            updateDraftLine(lineIdx, {
+                                              unqualifiedQty: Number(e.target.value),
+                                            })
+                                          }
+                                          className="mt-0.5 h-9 w-full rounded border border-slate-300 bg-white px-2 text-xs font-bold text-slate-900"
+                                        />
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <div>
+                                        <label
+                                          htmlFor={`edit-qty-${item.id}-${lineIdx}`}
+                                          className="block text-[10px] text-slate-500"
+                                        >
+                                          数量
+                                        </label>
+                                        <input
+                                          id={`edit-qty-${item.id}-${lineIdx}`}
+                                          type="number"
+                                          min="0"
+                                          step="any"
+                                          value={line.qty ?? 1}
+                                          onChange={(e) =>
+                                            updateDraftLine(lineIdx, {
+                                              qty: Number(e.target.value),
+                                            })
+                                          }
+                                          className="mt-0.5 h-9 w-full rounded border border-slate-300 bg-white px-2 text-xs font-bold text-slate-900"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label
+                                          htmlFor={`edit-lot-${item.id}-${lineIdx}`}
+                                          className="block text-[10px] text-slate-500"
+                                        >
+                                          批号（可选）
+                                        </label>
+                                        <input
+                                          id={`edit-lot-${item.id}-${lineIdx}`}
+                                          type="text"
+                                          value={line.lotNo ?? ''}
+                                          onChange={(e) =>
+                                            updateDraftLine(lineIdx, {
+                                              lotNo: e.target.value,
+                                            })
+                                          }
+                                          placeholder="批号"
+                                          className="mt-0.5 h-9 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900"
+                                        />
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+
+                              {editDraft.noteLabel ? (
+                                <div>
+                                  <label
+                                    htmlFor={`edit-note-${item.id}`}
+                                    className="block text-[10px] text-slate-500"
+                                  >
+                                    {editDraft.noteLabel}
+                                  </label>
+                                  <input
+                                    id={`edit-note-${item.id}`}
+                                    type="text"
+                                    value={editDraft.noteValue ?? ''}
+                                    onChange={(e) =>
+                                      setEditDraft((prev) =>
+                                        prev ? { ...prev, noteValue: e.target.value } : prev,
+                                      )
+                                    }
+                                    placeholder="可选说明"
+                                    className="mt-0.5 h-9 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900"
+                                  />
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
+
+                          {editError ? (
+                            <div className="text-[11px] font-semibold text-red-600">{editError}</div>
+                          ) : null}
+
+                          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={cancelEdit}
+                              className="inline-flex min-h-9 items-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700"
+                            >
+                              取消
+                            </button>
+                            {editDraft ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => validateAndCommitEdit(item)}
+                                  className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-blue-600 bg-white px-3 text-xs font-semibold text-blue-700"
+                                >
+                                  <Save className="h-3.5 w-3.5" />
+                                  保存修改
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!isOnline || syncing}
+                                  onClick={() => void handleSaveAndRetry(item)}
+                                  className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-blue-600 px-3 text-xs font-bold text-white disabled:bg-slate-300"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                  保存并重试
+                                </button>
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      <div className="flex items-center justify-end gap-2">
+                        {item.status !== 'syncing' ? (
+                          <button
+                            type="button"
+                            data-testid={`offline-queue-edit-${item.id}`}
+                            disabled={syncing}
+                            onClick={() => startEdit(item)}
+                            className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-blue-300 bg-white px-3 text-xs font-semibold text-blue-700 active:bg-blue-50 disabled:opacity-50"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            修改
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={!isOnline || syncing || item.status === 'syncing'}
+                          onClick={() => void retryItem(item.id)}
+                          className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 active:bg-slate-100 disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          重试
+                        </button>
+                        <button
+                          type="button"
+                          disabled={item.status === 'syncing'}
+                          onClick={() => {
+                            if (editingId === item.id) {
+                              cancelEdit();
+                            }
+                            removeItem(item.id);
+                          }}
+                          className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-red-200 bg-white px-3 text-xs font-semibold text-red-700 active:bg-red-50 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          删除
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

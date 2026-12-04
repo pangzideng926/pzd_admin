@@ -9,6 +9,7 @@ import { usePdaAuthStore } from '@/core/pdaAuthStore';
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import {
+  buildOfflineLineMetaFromEntries,
   buildSubmitPayloadFromEntries,
   getScannedContainers,
   mergeScanResultIntoEntries,
@@ -487,6 +488,13 @@ export default function OtherScrapWorkPage() {
             scrapReason: effectiveScrapReason,
           },
         },
+        lineMeta: activeDoc.lines.map((l) => ({
+          materialId: l.materialId,
+          materialCode: l.materialCode ?? undefined,
+          materialName: l.materialName ?? undefined,
+          lotNo: l.lotNo ?? undefined,
+          qty: l.qty,
+        })),
       });
     } else {
       if (scannedEntries.length === 0) {
@@ -551,6 +559,7 @@ export default function OtherScrapWorkPage() {
           lines,
           barcodes,
         },
+        lineMeta: buildOfflineLineMetaFromEntries(lines, scannedEntries),
       });
     }
 
