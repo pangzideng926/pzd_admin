@@ -97,6 +97,64 @@ public sealed class InventoryConsistencyService(
                         ? x.Qty
                         : -x.Qty));
 
+            // 统计在库补码（BindInStock）已把无码库存转化为有码库存的数量，避免后续 C-01 重复把已补码量视为无码流水净额
+            var boundInStockByDim = new Dictionary<InventoryDimensionKey, decimal>();
+            if (db.DbMaintenance.IsAnyTable("bc_barcode_log", false)
+                && db.DbMaintenance.IsAnyTable("bc_barcode", false))
+            {
+                var bindLogs = await db.Queryable<BcBarcodeLog>()
+                    .Where(l => l.Action == BarcodeActions.BindInStock)
+                    .ToListAsync(ct);
+
+                if (bindLogs.Count > 0)
+                {
+                    var bindBcIds = bindLogs.Select(l => l.BarcodeId).Distinct().ToList();
+                    var bindBarcodeById = (await db.Queryable<BcBarcode>()
+                            .Where(b => bindBcIds.Contains(b.Id))
+                            .ToListAsync(ct))
+                        .ToDictionary(b => b.Id);
+
+                    var splitOrMergedParentIds = db.DbMaintenance.IsAnyTable("bc_barcode_relation", false)
+                        ? (await db.Queryable<BcBarcodeRelation>()
+                                .Where(r => bindBcIds.Contains(r.ParentId))
+                                .Select(r => r.ParentId)
+                                .ToListAsync(ct))
+                            .ToHashSet()
+                        : [];
+
+                    foreach (var log in bindLogs)
+                    {
+                        if (!bindBarcodeById.TryGetValue(log.BarcodeId, out var bc) || !bc.MaterialId.HasValue)
+                        {
+                            continue;
+                        }
+
+                        // 若补码条码尚在库时被直接作废且无拆并换码子码替代，则不扣减无码净额（由 C-01 暴露缺码）
+                        if (string.Equals(bc.ValidStatus, BarcodeValidStatuses.Void, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(bc.FlowStatus, BarcodeFlowStatuses.InStock, StringComparison.OrdinalIgnoreCase)
+                            && !splitOrMergedParentIds.Contains(bc.Id))
+                        {
+                            continue;
+                        }
+
+                        var whId = log.ToWarehouseId ?? bc.WarehouseId;
+                        var locId = log.ToLocationId ?? bc.LocationId;
+                        if (!whId.HasValue || !locId.HasValue)
+                        {
+                            continue;
+                        }
+
+                        var dim = new InventoryDimensionKey(
+                            bc.MaterialId.Value,
+                            whId.Value,
+                            locId.Value,
+                            InventoryLotHelper.NormalizeLotNo(bc.LotNo));
+                        var boundQty = log.QtyAfter > 0m ? log.QtyAfter.Value : Math.Abs(log.QtyDelta ?? 0m);
+                        boundInStockByDim[dim] = boundInStockByDim.GetValueOrDefault(dim) + boundQty;
+                    }
+                }
+            }
+
             var barcodeQtyByDim = barcodes
                 .Where(b => b.MaterialId.HasValue && (trackedMaterialIds.Contains(b.MaterialId.Value)
                                                       || b.Kind is BarcodeKinds.Unit or BarcodeKinds.Lot))
@@ -120,7 +178,7 @@ public sealed class InventoryConsistencyService(
                 balanceByDim.TryGetValue(dim, out var bal);
                 barcodeQtyByDim.TryGetValue(dim, out var bcQty);
                 var balQty = bal?.OnHand ?? 0m;
-                var unbarcodedNet = Math.Max(0m, unbarcodedLedgerNetByDim.GetValueOrDefault(dim, 0m));
+                var unbarcodedNet = Math.Max(0m, unbarcodedLedgerNetByDim.GetValueOrDefault(dim, 0m) - boundInStockByDim.GetValueOrDefault(dim, 0m));
                 var expectedBarcodeQty = Math.Max(0m, balQty - unbarcodedNet);
                 var diff = expectedBarcodeQty - bcQty;
 
