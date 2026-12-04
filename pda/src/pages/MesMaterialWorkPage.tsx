@@ -23,9 +23,34 @@ import {
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
 import { usePdaSubmit } from '@/core/pdaSubmitGuard';
-import type { PdaAvailableLotDto } from '@/core/pdaTypes';
+import type { LookupWarehouseDto, PdaAvailableLotDto } from '@/core/pdaTypes';
 
 type MaterialMode = 'issue' | 'return';
+
+const FORM_VALIDATION_GUIDANCE = '请补全表单必填项后重新提交。';
+const SUBMIT_ERROR_GUIDANCE = '请根据错误原因核对库存余量、FQC 检验单或工单状态后重试。';
+
+function pickDefaultRawWarehouse(
+  warehouses: LookupWarehouseDto[],
+  lineSideWarehouseId?: string | null,
+): LookupWarehouseDto | undefined {
+  const candidates = warehouses.filter(
+    (w) =>
+      (w.status === undefined || w.status === 1) &&
+      w.type?.toLowerCase() !== 'lineside' &&
+      String(w.id) !== String(lineSideWarehouseId ?? ''),
+  );
+  const normal = candidates.filter((w) => !w.type || w.type.toLowerCase() === 'normal');
+  const pool = normal.length > 0 ? normal : candidates;
+  return (
+    pool.find(
+      (w) =>
+        w.name.includes('原料') ||
+        w.name.includes('主仓') ||
+        w.code.toUpperCase().includes('RM'),
+    ) ?? pool[0]
+  );
+}
 
 interface PendingMaterialLine {
   localKey: string;
@@ -89,12 +114,10 @@ export default function MesMaterialWorkPage() {
   const [pendingLines, setPendingLines] = useState<PendingMaterialLine[]>([]);
   const [overIssueReason, setOverIssueReason] = useState('');
   const [remark, setRemark] = useState('');
-  const [draftIssueId, setDraftIssueId] = useState<string | null>(null);
-  const [draftReturnId, setDraftReturnId] = useState<string | null>(null);
   const [lastSuccessMsg, setLastSuccessMsg] = useState<string | null>(null);
   const [submittedDocNo, setSubmittedDocNo] = useState<string | null>(null);
 
-  const submitState = usePdaSubmit<{ docNo: string }>({
+  const submitState = usePdaSubmit<{ docNo: string; docStatus?: number }>({
     actionLabel: mode === 'issue' ? '生产领料过账' : '生产退料过账',
   });
 
@@ -143,6 +166,31 @@ export default function MesMaterialWorkPage() {
     };
   }, [enableMes]);
 
+  const applyDefaultRawWarehouse = useCallback(
+    async (lineSideWarehouseId?: string | null, resetOnMissing = false) => {
+      try {
+        const warehouses = await pdaApi.lookupWarehouses();
+        const defaultWh = pickDefaultRawWarehouse(
+          Array.isArray(warehouses) ? warehouses : [],
+          lineSideWarehouseId,
+        );
+        if (defaultWh) {
+          setWarehouseId(String(defaultWh.id));
+          setLocationId(undefined);
+        } else if (resetOnMissing) {
+          setWarehouseId(undefined);
+          setLocationId(undefined);
+        }
+      } catch {
+        if (resetOnMissing) {
+          setWarehouseId(undefined);
+          setLocationId(undefined);
+        }
+      }
+    },
+    [],
+  );
+
   const selectWorkOrder = useCallback(
     async (woId: string) => {
       if (!enableMes) return;
@@ -150,14 +198,13 @@ export default function MesMaterialWorkPage() {
       setLoadError(null);
       try {
         const detail = await pdaClosureApi.getMesWorkOrderById(woId);
+        const isDifferentWo = !selectedWo || String(selectedWo.id) !== String(detail.id);
         setSelectedWo(detail);
         setPendingLines([]);
         setActiveBomId(null);
         setAvailableLots([]);
-        setDraftIssueId(null);
-        setDraftReturnId(null);
-        if (!warehouseId && detail.lineSideWarehouseId) {
-          setWarehouseId(String(detail.lineSideWarehouseId));
+        if (!warehouseId || isDifferentWo) {
+          await applyDefaultRawWarehouse(detail.lineSideWarehouseId, isDifferentWo);
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : '加载工单用料明细失败';
@@ -166,7 +213,7 @@ export default function MesMaterialWorkPage() {
         setDetailLoading(false);
       }
     },
-    [enableMes, warehouseId],
+    [applyDefaultRawWarehouse, enableMes, selectedWo, warehouseId],
   );
 
   const visibleWorkOrders = useMemo(() => {
@@ -177,41 +224,44 @@ export default function MesMaterialWorkPage() {
     return workOrders.filter((w) => allowed.has(w.status));
   }, [mode, workOrders]);
 
-  const handleOpenBomPicker = async (bom: MesWorkOrderMaterialDto) => {
-    setActiveBomId(String(bom.id));
-    if (mode === 'return') {
-      setReturnQtyInput(
-        bom.issuedQty > 0 ? formatQty(Math.max(1, bom.issuedQty - bom.returnedQty)) : '1',
-      );
-      setReturnLotInput('');
-      return;
-    }
-
-    setLotsLoading(true);
-    try {
-      const lots = await pdaApi.getAvailableLots(
-        String(bom.materialId),
-        warehouseId || undefined,
-      );
-      setAvailableLots(Array.isArray(lots) ? lots : []);
-      const nextInputs: Record<string, string> = {};
-      for (const lot of Array.isArray(lots) ? lots : []) {
-        const key = `${lot.warehouseId}:${lot.locationId}:${lot.lotNo}`;
-        const suggest =
-          bom.stillRequiredQty > 0
-            ? Math.min(lot.available, bom.stillRequiredQty)
-            : lot.available;
-        nextInputs[key] = formatQty(suggest > 0 ? suggest : 1);
+  const handleOpenBomPicker = useCallback(
+    async (bom: MesWorkOrderMaterialDto) => {
+      setActiveBomId(String(bom.id));
+      if (mode === 'return') {
+        setReturnQtyInput(
+          bom.issuedQty > 0 ? formatQty(Math.max(1, bom.issuedQty - bom.returnedQty)) : '1',
+        );
+        setReturnLotInput('');
+        return;
       }
-      setLotQtyInputs(nextInputs);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '查询可用库存批次失败';
-      setLoadError(msg);
-      setAvailableLots([]);
-    } finally {
-      setLotsLoading(false);
-    }
-  };
+
+      setLotsLoading(true);
+      try {
+        const lots = await pdaApi.getAvailableLots(
+          String(bom.materialId),
+          warehouseId || undefined,
+        );
+        setAvailableLots(Array.isArray(lots) ? lots : []);
+        const nextInputs: Record<string, string> = {};
+        for (const lot of Array.isArray(lots) ? lots : []) {
+          const key = `${lot.warehouseId}:${lot.locationId}:${lot.lotNo}`;
+          const suggest =
+            bom.stillRequiredQty > 0
+              ? Math.min(lot.available, bom.stillRequiredQty)
+              : lot.available;
+          nextInputs[key] = formatQty(suggest > 0 ? suggest : 1);
+        }
+        setLotQtyInputs(nextInputs);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '查询可用库存批次失败';
+        setLoadError(msg);
+        setAvailableLots([]);
+      } finally {
+        setLotsLoading(false);
+      }
+    },
+    [mode, warehouseId],
+  );
 
   const appendIssueLotLine = (
     bom: MesWorkOrderMaterialDto,
@@ -219,6 +269,10 @@ export default function MesMaterialWorkPage() {
     qty: number,
   ) => {
     if (!Number.isFinite(qty) || qty <= 0) {
+      scanner.setErrorFeedback('领料数量必须大于 0', {
+        guidance: FORM_VALIDATION_GUIDANCE,
+        showOverlay: true,
+      });
       return;
     }
     const localKey = `${bom.id}:${lot.warehouseId}:${lot.locationId}:${lot.lotNo}`;
@@ -246,12 +300,15 @@ export default function MesMaterialWorkPage() {
         },
       ];
     });
-    setDraftIssueId(null);
   };
 
   const appendReturnLine = (bom: MesWorkOrderMaterialDto) => {
     const qty = Number(returnQtyInput);
     if (!Number.isFinite(qty) || qty <= 0) {
+      scanner.setErrorFeedback('退料数量必须大于 0', {
+        guidance: FORM_VALIDATION_GUIDANCE,
+        showOverlay: true,
+      });
       return;
     }
     const lotNo = returnLotInput.trim();
@@ -272,7 +329,6 @@ export default function MesMaterialWorkPage() {
         qty,
       },
     ]);
-    setDraftReturnId(null);
   };
 
   const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
@@ -352,6 +408,23 @@ export default function MesMaterialWorkPage() {
             resolved.material?.id;
           const bom = selectedWo.materials.find((m) => String(m.materialId) === String(matId));
           if (bom) {
+            if (mode === 'issue' && resolved.kind === 'material') {
+              const controlType = (resolved.material?.controlType ?? bom.controlType ?? '')
+                .trim()
+                .toLowerCase();
+              if (controlType !== 'item') {
+                await handleOpenBomPicker(bom);
+                const controlLabel = controlType === 'unit' ? '单品' : '批次';
+                scanner.setFeedback({
+                  type: 'info',
+                  message: `物料「${bom.materialName}」为${controlLabel}管控，请在下方选择在库批次或扫描批次条码`,
+                  detail: `已展开 ${bom.materialCode} 可用批次列表`,
+                  timestamp: Date.now(),
+                });
+                return;
+              }
+            }
+
             const qty =
               resolved.barcode?.qty && resolved.barcode.qty > 0
                 ? resolved.barcode.qty
@@ -372,7 +445,11 @@ export default function MesMaterialWorkPage() {
                 uomId: String(bom.uomId),
                 uomName: bom.uomName,
                 warehouseId: whId ? String(whId) : undefined,
+                warehouseName:
+                  resolved.barcode?.warehouseName ?? resolved.lot?.warehouseName ?? undefined,
                 locationId: locId ? String(locId) : undefined,
+                locationName:
+                  resolved.barcode?.locationName ?? resolved.lot?.locationName ?? undefined,
                 lotNo,
                 qty,
               },
@@ -395,7 +472,17 @@ export default function MesMaterialWorkPage() {
         scanner.setErrorFeedback(msg, { rawValue: code, showOverlay: true });
       }
     };
-  }, [enableMes, loadWorkOrders, locationId, scanner, selectWorkOrder, selectedWo, warehouseId]);
+  }, [
+    enableMes,
+    handleOpenBomPicker,
+    loadWorkOrders,
+    locationId,
+    mode,
+    scanner,
+    selectWorkOrder,
+    selectedWo,
+    warehouseId,
+  ]);
 
   const isOverIssue = useMemo(() => {
     if (mode !== 'issue' || !selectedWo) return false;
@@ -415,7 +502,10 @@ export default function MesMaterialWorkPage() {
   const handleSubmit = async () => {
     if (!enableMes || !selectedWo) return;
     if (pendingLines.length === 0) {
-      scanner.setErrorFeedback('请先添加领料或退料明细', { showOverlay: true });
+      scanner.setErrorFeedback('请先添加领料或退料明细', {
+        guidance: FORM_VALIDATION_GUIDANCE,
+        showOverlay: true,
+      });
       return;
     }
 
@@ -423,6 +513,7 @@ export default function MesMaterialWorkPage() {
       warehouseId || pendingLines.find((l) => l.warehouseId)?.warehouseId || '';
     if (!effectiveWarehouseId) {
       scanner.setErrorFeedback('请选择作业仓库（或选择带仓库信息的库存批次）', {
+        guidance: FORM_VALIDATION_GUIDANCE,
         showOverlay: true,
       });
       return;
@@ -430,37 +521,26 @@ export default function MesMaterialWorkPage() {
 
     if (mode === 'issue') {
       const outcome = await submitState.submit(async () => {
-        let issueId = draftIssueId;
-        if (!issueId) {
-          const created = await pdaClosureApi.createMesMaterialIssue({
-            issueType: 'issue',
-            workOrderId: String(selectedWo.id),
-            warehouseId: effectiveWarehouseId,
-            lineSideWarehouseId: selectedWo.lineSideWarehouseId
-              ? String(selectedWo.lineSideWarehouseId)
-              : undefined,
-            isOverIssue,
-            overIssueReason: overIssueReason.trim() || undefined,
-            remark: remark.trim() || undefined,
-            lines: pendingLines.map((l) => ({
-              woMaterialId: l.woMaterialId,
-              materialId: l.materialId,
-              uomId: l.uomId,
-              warehouseId: l.warehouseId || effectiveWarehouseId,
-              locationId: l.locationId,
-              lotNo: l.lotNo || undefined,
-              qty: l.qty,
-            })),
-          });
-          issueId = String(created.id);
-          setDraftIssueId(issueId);
-        }
-
-        const audited = await pdaClosureApi.auditMesMaterialIssue(issueId, {
+        const audited = await pdaClosureApi.createAndAuditMesIssue({
+          issueType: 'issue',
+          workOrderId: String(selectedWo.id),
+          warehouseId: effectiveWarehouseId,
+          lineSideWarehouseId: selectedWo.lineSideWarehouseId
+            ? String(selectedWo.lineSideWarehouseId)
+            : undefined,
+          isOverIssue,
           overIssueReason: overIssueReason.trim() || undefined,
           remark: remark.trim() || undefined,
+          lines: pendingLines.map((l) => ({
+            woMaterialId: l.woMaterialId,
+            materialId: l.materialId,
+            uomId: l.uomId,
+            warehouseId: l.warehouseId || effectiveWarehouseId,
+            locationId: l.locationId,
+            lotNo: l.lotNo || undefined,
+            qty: l.qty,
+          })),
         });
-        setDraftIssueId(null);
         return { docNo: audited.issueNo };
       }, `生产领料-${selectedWo.woNo}`);
 
@@ -474,60 +554,42 @@ export default function MesMaterialWorkPage() {
         await selectWorkOrder(String(selectedWo.id));
         scanner.focusInput();
       } else if (outcome.error) {
-        scanner.setErrorFeedback(outcome.error, { showOverlay: true });
+        scanner.setErrorFeedback(outcome.error, {
+          guidance: SUBMIT_ERROR_GUIDANCE,
+          showOverlay: true,
+        });
       }
       return;
     }
 
-    // 退料流程：创建退料单后按需质检再审核过账
+    // 退料流程：单事务原子创建并按需质检审核过账
     const outcome = await submitState.submit(async () => {
-      let returnId = draftReturnId;
-      let createdDocNo = '';
-      if (!returnId) {
-        const created = await pdaClosureApi.createMesMaterialReturn({
-          workOrderId: String(selectedWo.id),
-          warehouseId: effectiveWarehouseId,
-          lineSideWarehouseId: selectedWo.lineSideWarehouseId
-            ? String(selectedWo.lineSideWarehouseId)
-            : undefined,
-          needInspect,
-          remark: remark.trim() || undefined,
-          lines: pendingLines.map((l) => ({
-            woMaterialId: l.woMaterialId,
-            materialId: l.materialId,
-            uomId: l.uomId,
-            warehouseId: l.warehouseId || effectiveWarehouseId,
-            locationId: l.locationId,
-            lotNo: l.lotNo || undefined,
-            qty: l.qty,
-          })),
-        });
-        returnId = String(created.id);
-        createdDocNo = created.returnNo;
-        setDraftReturnId(returnId);
-      }
-
-      if (needInspect && !autoPassInspect) {
-        setDraftReturnId(null);
-        return { docNo: createdDocNo || returnId };
-      }
-
-      if (needInspect && autoPassInspect) {
-        await pdaClosureApi.inspectMesMaterialReturn(returnId, {
-          passed: true,
-          remark: remark.trim() || 'PDA 现场检验合格',
-        });
-      }
-
-      const audited = await pdaClosureApi.auditMesMaterialReturn(returnId);
-      setDraftReturnId(null);
-      return { docNo: audited.returnNo };
+      const result = await pdaClosureApi.createAndAuditMesReturn({
+        workOrderId: String(selectedWo.id),
+        warehouseId: effectiveWarehouseId,
+        lineSideWarehouseId: selectedWo.lineSideWarehouseId
+          ? String(selectedWo.lineSideWarehouseId)
+          : undefined,
+        needInspect,
+        autoPassInspect: needInspect ? autoPassInspect : undefined,
+        remark: remark.trim() || undefined,
+        lines: pendingLines.map((l) => ({
+          woMaterialId: l.woMaterialId,
+          materialId: l.materialId,
+          uomId: l.uomId,
+          warehouseId: l.warehouseId || effectiveWarehouseId,
+          locationId: l.locationId,
+          lotNo: l.lotNo || undefined,
+          qty: l.qty,
+        })),
+      });
+      return { docNo: result.returnNo, docStatus: result.docStatus };
     }, `生产退料-${selectedWo.woNo}`);
 
     if (outcome.ok && outcome.data) {
       setSubmittedDocNo(outcome.data.docNo);
       const pendingQcText =
-        needInspect && !autoPassInspect ? '（草稿已创建，待退料质检）' : '并已审核入库';
+        needInspect && !autoPassInspect ? '（已创建，待退料质检）' : '并已审核入库';
       setLastSuccessMsg(`生产退料提交成功${pendingQcText}，退料单号：${outcome.data.docNo}`);
       scanner.setSuccessFeedback(`退料单 ${outcome.data.docNo} 提交成功`);
       setPendingLines([]);
@@ -535,7 +597,10 @@ export default function MesMaterialWorkPage() {
       await selectWorkOrder(String(selectedWo.id));
       scanner.focusInput();
     } else if (outcome.error) {
-      scanner.setErrorFeedback(outcome.error, { showOverlay: true });
+      scanner.setErrorFeedback(outcome.error, {
+        guidance: SUBMIT_ERROR_GUIDANCE,
+        showOverlay: true,
+      });
     }
   };
 
@@ -578,8 +643,9 @@ export default function MesMaterialWorkPage() {
             setMode('issue');
             setPendingLines([]);
             setActiveBomId(null);
-            setDraftIssueId(null);
-            setDraftReturnId(null);
+            if (selectedWo && !warehouseId) {
+              void applyDefaultRawWarehouse(selectedWo.lineSideWarehouseId);
+            }
           }}
           className={`inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg text-sm font-bold transition ${
             mode === 'issue'
@@ -597,8 +663,9 @@ export default function MesMaterialWorkPage() {
             setMode('return');
             setPendingLines([]);
             setActiveBomId(null);
-            setDraftIssueId(null);
-            setDraftReturnId(null);
+            if (selectedWo && !warehouseId) {
+              void applyDefaultRawWarehouse(selectedWo.lineSideWarehouseId);
+            }
           }}
           className={`inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg text-sm font-bold transition ${
             mode === 'return'
