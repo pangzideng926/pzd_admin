@@ -1418,12 +1418,23 @@ public sealed class PdaFlowTests
             .GetProperty("data").GetProperty("data").GetProperty("document");
         planAfterCount.GetProperty("extraFields").GetProperty("diff_doc_id").ValueKind.Should().NotBe(JsonValueKind.Null);
 
-        // 盘点实盘提交并生成差异单后，即使 progress=Partial(1) 也不应再出现在 stk_plan 待盘点列表中 (#67)
+        // 盘点实盘提交并生成未审核差异单后，stk_plan 应继续保留在待办列表中并携带差异单信息，供离开重进后继续审核差异单 (#138)
         var stkTodosAfterRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/pda/documents/stk_plan/todos", token));
         stkTodosAfterRes.StatusCode.Should().Be(HttpStatusCode.OK);
         var stkTodoAfterItems = JsonSerializer.Deserialize<JsonElement>(await stkTodosAfterRes.Content.ReadAsStringAsync(), JsonOptions)
             .GetProperty("data").GetProperty("items");
-        stkTodoAfterItems.EnumerateArray().Should().NotContain(x => ReadLong(x.GetProperty("id")) == planId);
+        var retainedPlan = stkTodoAfterItems.EnumerateArray().FirstOrDefault(x => ReadLong(x.GetProperty("id")) == planId);
+        retainedPlan.ValueKind.Should().Be(JsonValueKind.Object);
+        var expectedDiffDocId = ReadLong(planAfterCount.GetProperty("extraFields").GetProperty("diff_doc_id"));
+        ReadLong(retainedPlan.GetProperty("diffDocId")).Should().Be(expectedDiffDocId);
+        retainedPlan.GetProperty("diffDocNo").GetString().Should().NotBeNullOrWhiteSpace();
+        retainedPlan.GetProperty("diffDocStatus").GetInt32().Should().Be(DocStatuses.Draft);
+
+        var diffTodosRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/pda/documents/stk_diff/todos", token));
+        diffTodosRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var diffTodoItems = JsonSerializer.Deserialize<JsonElement>(await diffTodosRes.Content.ReadAsStringAsync(), JsonOptions)
+            .GetProperty("data").GetProperty("items");
+        diffTodoItems.EnumerateArray().Should().ContainSingle(x => ReadLong(x.GetProperty("id")) == expectedDiffDocId);
 
         // 7. 现存量 & 基础资料 Lookup 查询
         var balRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/v1/pda/inventory/balances?materialId={fx.ItemMaterialId}", token));

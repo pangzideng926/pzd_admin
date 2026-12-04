@@ -258,7 +258,7 @@ public sealed class MesMaterialAndWipTests
                 wcId = wc.Id;
 
                 var fg = new MdMaterial { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"FG-{Guid.NewGuid():N}"[..12], Name = "智能终端", Source = MaterialSources.SelfMade, StockUomId = uomId, DefaultWarehouseId = whMainId, DefaultLocationId = locMainId, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
-                var rmPick = new MdMaterial { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"RMP-{Guid.NewGuid():N}"[..12], Name = "主板模块", Source = MaterialSources.Purchase, StockUomId = uomId, DefaultWarehouseId = whMainId, DefaultLocationId = locMainId, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
+                var rmPick = new MdMaterial { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"RMP-{Guid.NewGuid():N}"[..12], Name = "主板模块", Source = MaterialSources.Purchase, ControlType = MaterialControlTypes.Item, StockUomId = uomId, DefaultWarehouseId = whMainId, DefaultLocationId = locMainId, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
                 var rmBf = new MdMaterial { Id = SnowFlakeSingle.Instance.NextId(), TenantId = tenantId, OrgId = orgId, Code = $"RMB-{Guid.NewGuid():N}"[..12], Name = "紧固螺丝包", Source = MaterialSources.Purchase, StockUomId = uomId, DefaultWarehouseId = whLineSideId, DefaultLocationId = locLineSideId, IsBackflush = true, Status = MasterDataStatus.Enabled, CreatedAt = now, UpdatedAt = now };
                 await db.Insertable(new[] { fg, rmPick, rmBf }).ExecuteCommandAsync();
                 fgId = fg.Id;
