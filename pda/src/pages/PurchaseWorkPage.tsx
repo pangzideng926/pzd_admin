@@ -10,6 +10,7 @@ import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
 import { pdaApi } from '@/core/pdaHttp';
 import { formatControlTypeLabel, formatDocTypeLabel } from '@/core/pdaLabels';
+import { formatServerRemaining, serverRemainingQty } from '@/core/remainingQty';
 import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import {
   buildOfflineLineMetaFromEntries,
@@ -144,7 +145,22 @@ const MODE_OPTIONS: Array<{
   { mode: 'pur_iqc', label: '来料检验', todoDocTypes: ['pur_iqc'] },
 ];
 
-export default function PurchaseWorkPage() {
+export interface PurchaseWorkPageProps {
+  lockedModes?: PurchaseMode[];
+  title?: string;
+  pageKey?: string;
+}
+
+const LOCKED_PURCHASE_LABELS: Partial<Record<PurchaseMode, string>> = {
+  pur_receipt: '收货入库',
+  pur_receive: '仅暂收',
+};
+
+export default function PurchaseWorkPage({
+  lockedModes,
+  title = '采购收货与入库',
+  pageKey = 'work-purchase',
+}: PurchaseWorkPageProps = {}) {
   const draft = usePdaDraft<PurchaseDraftState>({
     pagePath: '/work/purchase',
     isEmpty: (d) =>
@@ -156,7 +172,16 @@ export default function PurchaseWorkPage() {
       d.sourceDocType === 'pur_receive',
   });
 
-  const [mode, setMode] = useState<PurchaseMode>(() => draft.initialDraft?.mode ?? 'pur_receipt');
+  const [mode, setMode] = useState<PurchaseMode>(() => {
+    const draftMode = draft.initialDraft?.mode;
+    if (lockedModes && lockedModes.length > 0) {
+      if (draftMode && lockedModes.includes(draftMode)) {
+        return draftMode;
+      }
+      return lockedModes[0];
+    }
+    return draftMode ?? 'pur_receipt';
+  });
   const [sourceDocType, setSourceDocType] = useState<string>(
     () => draft.initialDraft?.sourceDocType ?? 'pur_receive',
   );
@@ -509,7 +534,7 @@ export default function PurchaseWorkPage() {
   });
 
   const openManualQtyEditor = (line: PdaDocLineDto) => {
-    const remaining = line.remainingQty ?? Math.max(0, line.qty - line.executedQty);
+    const remaining = serverRemainingQty(line) ?? Math.max(0, line.qty - line.executedQty);
     setManualLine(line);
     const defaultQty = remaining > 0 ? remaining : 1;
     setManualQty(
@@ -581,7 +606,7 @@ export default function PurchaseWorkPage() {
     }
 
     const isItemCtrl = line.controlType?.toLowerCase() === 'item';
-    const rem = line.remainingQty ?? Math.max(1, line.qty - line.executedQty);
+    const rem = serverRemainingQty(line) ?? Math.max(1, line.qty - line.executedQty);
     setPrintSheetConfig({
       tab: isItemCtrl ? 'item' : 'generate',
       materialId: line.materialId,
@@ -824,7 +849,7 @@ export default function PurchaseWorkPage() {
 
     setSelectedDoc(null);
     draft.clearDraft();
-    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.setSuccessFeedback('已加入待确认，恢复网络后逐笔确认');
     scanner.focusInput();
   };
 
@@ -922,16 +947,25 @@ export default function PurchaseWorkPage() {
     });
   };
 
+  const visibleModes = (lockedModes
+    ? MODE_OPTIONS.filter((item) => lockedModes.includes(item.mode))
+    : MODE_OPTIONS
+  ).map((item) => ({
+    ...item,
+    label: lockedModes ? (LOCKED_PURCHASE_LABELS[item.mode] ?? item.label) : item.label,
+  }));
+
   return (
-    <PdaShell title="采购收货与入库">
+    <PdaShell title={title} pageKey={pageKey}>
       <PdaDraftBanner
         visible={draft.restoredNotice}
         onClear={handleClearDraft}
         onDismiss={draft.dismissNotice}
       />
 
-      <div className="grid grid-cols-4 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
-        {MODE_OPTIONS.map((item) => (
+      {visibleModes.length > 1 ? (
+      <div className={`grid gap-1.5 rounded-xl bg-white p-1.5 shadow-xs ${visibleModes.length === 2 ? 'grid-cols-2' : 'grid-cols-4'}`}>
+        {visibleModes.map((item) => (
           <button
             key={item.mode}
             type="button"
@@ -946,6 +980,7 @@ export default function PurchaseWorkPage() {
           </button>
         ))}
       </div>
+      ) : null}
 
       <PdaScanBar
         value={scanner.inputValue}
@@ -1076,8 +1111,10 @@ export default function PurchaseWorkPage() {
                         {line.lotNo ? <span>批号 {line.lotNo}</span> : null}
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono font-bold tabular-nums text-blue-700">
-                      待办 {line.remainingQty ?? line.qty - line.executedQty}
+                    <span className="shrink-0 text-right font-mono text-[11px] leading-4 font-bold tabular-nums text-pda-primary">
+                      <span className="block text-pda-muted">订单 {line.qty}</span>
+                      <span className="block text-pda-body">已收 {line.receivedQty ?? line.executedQty}</span>
+                      <span className="block">未收 {formatServerRemaining(line)}</span>
                     </span>
                   </div>
 

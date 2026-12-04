@@ -81,7 +81,7 @@ describe('PDA pages integration flows', () => {
     fireEvent.click(screen.getByRole('button', { name: '登录 PDA 终端' }));
 
     await waitFor(() => {
-      expect(screen.getByText('WMS 作业工作台')).toBeInTheDocument();
+      expect(screen.getByText('作业首页')).toBeInTheDocument();
     });
 
     expect(loginSpy).toHaveBeenCalledWith({
@@ -95,7 +95,7 @@ describe('PDA pages integration flows', () => {
     // Todo badge rendered
     expect(screen.getByTestId('todo-badge-purchase')).toHaveTextContent('3');
     // Permission-filtered tile without permission is hidden
-    expect(screen.queryByText('销售发货/退货')).not.toBeInTheDocument();
+    expect(screen.queryByText('销售发货')).not.toBeInTheDocument();
   });
 
   it('PurchaseWorkPage rejects mismatched material scan with red error banner and locks on timeout', async () => {
@@ -585,18 +585,18 @@ describe('PDA pages integration flows', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('条码现场作业')).toBeInTheDocument();
+      expect(screen.getByText('条码生成')).toBeInTheDocument();
     });
     for (const label of [
-      '采购暂收/入库',
-      '销售发货/退货',
-      '移库与调拨',
-      '其他出入/报废',
-      '盘点扫码录入',
-      '条码现场作业',
-      '容器装拆转箱',
-      '万能扫码解析',
-      '现存量与履历',
+      '采购收货',
+      '销售发货',
+      '同仓移库',
+      '其他入库',
+      '盘点',
+      '条码生成',
+      '装箱',
+      '万能扫码',
+      '现存量',
     ]) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
@@ -638,6 +638,7 @@ describe('PDA pages integration flows', () => {
     await waitFor(() => {
       expect(bootSpy).toHaveBeenCalledTimes(1);
     });
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
     await waitFor(() => {
       expect(screen.getByText('作业员：平台超级管理员')).toBeInTheDocument();
     });

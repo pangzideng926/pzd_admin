@@ -178,13 +178,13 @@ describe('Retest 20261203-7 Core & WMS PDA fixes (#123, #133, #134, #138, #141, 
     fireEvent.click(screen.getByRole('button', { name: '加入无码收货明细' }));
 
     const enqueueBtn = screen.getByRole('button', {
-      name: '离线暂存队列（联网自动同步）',
+      name: '离线暂存',
     });
     expect(enqueueBtn).not.toBeDisabled();
     fireEvent.click(enqueueBtn);
 
     expect(screen.getByTestId('pda-scan-feedback')).toHaveTextContent(
-      '已加入离线队列，联网后自动同步',
+      '已加入待确认，恢复网络后逐笔确认',
     );
     expect(screen.getByTestId('pda-offline-queue-btn')).toHaveTextContent('离线队列 1');
 
@@ -196,7 +196,7 @@ describe('Retest 20261203-7 Core & WMS PDA fixes (#123, #133, #134, #138, #141, 
     fireEvent.click(screen.getByRole('button', { name: '无码手填数量' }));
     fireEvent.change(await screen.findByLabelText('无码手填数量'), { target: { value: '8' } });
     fireEvent.click(screen.getByRole('button', { name: '加入无码收货明细' }));
-    fireEvent.click(screen.getByRole('button', { name: '离线暂存队列（联网自动同步）' }));
+    fireEvent.click(screen.getByRole('button', { name: '离线暂存' }));
 
     expect(screen.getByTestId('pda-offline-queue-btn')).toHaveTextContent('离线队列 2');
 
@@ -243,6 +243,8 @@ describe('Retest 20261203-7 Core & WMS PDA fixes (#123, #133, #134, #138, #141, 
       });
       window.dispatchEvent(new Event('online'));
     });
+    expect(postSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '全部确认提交' }));
 
     await waitFor(() => {
       expect(postSpy).toHaveBeenCalledTimes(2);
@@ -755,7 +757,7 @@ describe('Retest 20261203-7 Core & WMS PDA fixes (#123, #133, #134, #138, #141, 
     await waitFor(() => {
       expect(screen.getByText('已扫明细（1 条）')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole('button', { name: '离线暂存队列（联网自动同步）' }));
+    fireEvent.click(screen.getByRole('button', { name: '离线暂存' }));
     expect(usePdaOfflineQueueStore.getState().items).toHaveLength(1);
     expect(usePdaOfflineQueueStore.getState().items[0].endpoint).toBe(
       '/pda/documents/sal_return/submit',
@@ -779,7 +781,7 @@ describe('Retest 20261203-7 Core & WMS PDA fixes (#123, #133, #134, #138, #141, 
     await waitFor(() => {
       expect(screen.getByText('已扫明细（1 条）')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole('button', { name: '离线暂存队列（联网自动同步）' }));
+    fireEvent.click(screen.getByRole('button', { name: '离线暂存' }));
     expect(usePdaOfflineQueueStore.getState().items).toHaveLength(2);
     expect(usePdaOfflineQueueStore.getState().items[1].endpoint).toBe(
       '/pda/documents/inv_move/submit',
@@ -798,7 +800,7 @@ describe('Retest 20261203-7 Core & WMS PDA fixes (#123, #133, #134, #138, #141, 
     await waitFor(() => {
       expect(screen.getByText('已扫明细（1 条）')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole('button', { name: '离线暂存队列（联网自动同步）' }));
+    fireEvent.click(screen.getByRole('button', { name: '离线暂存' }));
     expect(usePdaOfflineQueueStore.getState().items).toHaveLength(3);
     expect(usePdaOfflineQueueStore.getState().items[2].endpoint).toBe(
       '/pda/documents/oth_in/submit',
@@ -818,7 +820,7 @@ describe('Retest 20261203-7 Core & WMS PDA fixes (#123, #133, #134, #138, #141, 
     fireEvent.change(await screen.findByLabelText('行 1 初盘数'), {
       target: { value: '9' },
     });
-    fireEvent.click(screen.getByRole('button', { name: '离线暂存队列（联网自动同步）' }));
+    fireEvent.click(screen.getByRole('button', { name: '离线暂存' }));
     expect(usePdaOfflineQueueStore.getState().items).toHaveLength(4);
     expect(usePdaOfflineQueueStore.getState().items[3].endpoint).toBe(
       '/pda/stocktake/790/count',

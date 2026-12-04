@@ -80,7 +80,15 @@ function formatQty(val?: number | null): string {
   return Number.isInteger(val) ? String(val) : val.toFixed(4).replace(/\.?0+$/, '');
 }
 
-export default function MesMaterialWorkPage() {
+export default function MesMaterialWorkPage({
+  lockedMode,
+  title = '生产领料与退料',
+  pageKey = 'work-mes-materials',
+}: {
+  lockedMode?: MaterialMode;
+  title?: string;
+  pageKey?: string;
+} = {}) {
   const navigate = useNavigate();
   const isOnline = useOnlineStatus();
   const enableMes = usePdaAuthStore((s) => s.enableMes);
@@ -91,7 +99,7 @@ export default function MesMaterialWorkPage() {
     (s) => s.can('mes:return:create') || s.can('mes:return:audit'),
   );
 
-  const [mode, setMode] = useState<MaterialMode>('issue');
+  const [mode, setMode] = useState<MaterialMode>(lockedMode ?? 'issue');
   const [workOrders, setWorkOrders] = useState<MesWorkOrderListItemDto[]>([]);
   const [woLoading, setWoLoading] = useState(false);
   const [selectedWo, setSelectedWo] = useState<MesWorkOrderDetailDto | null>(null);
@@ -622,7 +630,7 @@ export default function MesMaterialWorkPage() {
 
   if (!enableMes) {
     return (
-      <PdaShell title="生产领料与退料">
+      <PdaShell title={title} pageKey={pageKey}>
         <div
           role="alert"
           data-testid="mes-disabled-notice"
@@ -649,8 +657,8 @@ export default function MesMaterialWorkPage() {
   }
 
   return (
-    <PdaShell title="生产领料与退料">
-      {/* 模式切换 */}
+    <PdaShell title={title} pageKey={pageKey}>
+      {lockedMode ? null : (
       <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xs">
         <button
           type="button"
@@ -693,6 +701,7 @@ export default function MesMaterialWorkPage() {
           生产退料
         </button>
       </div>
+      )}
 
       <PdaScanBar
         value={scanner.inputValue}

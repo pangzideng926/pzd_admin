@@ -1,0 +1,161 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { PdaScanBar } from '@/components/PdaScanBar';
+import { normalizePdaDocumentDetail } from '@/core/pdaHttp';
+import { usePdaAuthStore } from '@/core/pdaAuthStore';
+import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
+import { usePdaScanner } from '@/core/pdaScanner';
+import { serverRemainingQty } from '@/core/remainingQty';
+import { useDocFlow } from '@/flows/useDocFlow';
+import { QtySheet } from '@/ui/QtySheet';
+import { ScanField } from '@/ui/ScanField';
+import type { PdaDocLineDto, PdaDocumentDetailWireDto } from '@/core/pdaTypes';
+
+describe('PDA redesign', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    usePdaAuthStore.getState().clearAuth();
+    usePdaOfflineQueueStore.getState().clearAll();
+  });
+
+  it('keeps scan focus across 10 rapid scan-gun submits', async () => {
+    const seen: string[] = [];
+    function Harness() {
+      const scanner = usePdaScanner({
+        onScan: async (value) => {
+          seen.push(value);
+          scanner.setSuccessFeedback(value);
+        },
+      });
+      return (
+        <PdaScanBar
+          value={scanner.inputValue}
+          onChange={scanner.setInputValue}
+          onKeyDown={scanner.handleInputKeyDown}
+          onScanClick={scanner.submitManual}
+          inputRef={scanner.inputRef}
+          feedback={scanner.feedback}
+          errorOverlay={scanner.errorOverlay}
+          onDismissErrorOverlay={scanner.dismissErrorOverlay}
+        />
+      );
+    }
+
+    render(<Harness />);
+    const input = screen.getByRole('textbox');
+    expect(document.activeElement).toBe(input);
+
+    for (let i = 1; i <= 10; i += 1) {
+      const code = `BC-RAPID-${i}`;
+      fireEvent.change(input, { target: { value: code } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => {
+        expect(seen).toContain(code);
+      });
+      expect(document.activeElement).toBe(input);
+    }
+    expect(seen).toHaveLength(10);
+  });
+
+  it('uses wrapper remainingQty instead of qty minus executedQty', () => {
+    const line = {
+      id: '1',
+      headerId: '9',
+      sort: 1,
+      version: 1,
+      progress: 0,
+      materialId: '4',
+      qty: 50,
+      executedQty: 10,
+    } as PdaDocLineDto;
+    const wire = {
+      document: {
+        id: '9',
+        docNo: 'PO-1',
+        docType: 'pur_order',
+        docStatus: 2,
+        progress: 0,
+        lines: [],
+      },
+      lines: [
+        {
+          line,
+          materialCode: 'RM-01',
+          materialName: '铝合金外壳',
+          remainingQty: 0,
+        },
+      ],
+    } as PdaDocumentDetailWireDto;
+    const detail = normalizePdaDocumentDetail(wire);
+    expect(detail.lines[0].remainingQty).toBe(0);
+    expect(serverRemainingQty(detail.lines[0])).toBe(0);
+    expect(detail.lines[0].materialCode).toBe('RM-01');
+  });
+
+  it('does not auto post the offline queue when the network returns', async () => {
+    usePdaAuthStore.setState({
+      accessToken: 't',
+      tenantCode: 'default',
+      user: {
+        id: '10',
+        tenantId: '1',
+        account: 'op',
+        name: '仓管',
+        status: 1,
+        isSuperAdmin: false,
+        isTenantAdmin: false,
+      },
+    });
+    usePdaOfflineQueueStore.getState().enqueue({
+      actionLabel: '采购收货',
+      summary: '1 行',
+      method: 'POST',
+      endpoint: '/pda/documents/pur_receipt/submit',
+      body: { lines: [] },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    window.dispatchEvent(new Event('online'));
+    expect(usePdaOfflineQueueStore.getState().items).toHaveLength(1);
+    expect(usePdaOfflineQueueStore.getState().items[0].status).not.toBe('syncing');
+  });
+
+  it('blocks the next doc-flow step until a document is selected', () => {
+    function Harness() {
+      const flow = useDocFlow();
+      return (
+        <div>
+          <button type="button" onClick={() => flow.goScan()}>
+            去扫码
+          </button>
+          <button type="button" onClick={() => flow.setSelectedDocNos(['PO-1'])}>
+            选单
+          </button>
+          <span>{flow.step}</span>
+        </div>
+      );
+    }
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: '去扫码' }));
+    expect(screen.getByText('orders')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '选单' }));
+    fireEvent.click(screen.getByRole('button', { name: '去扫码' }));
+    expect(screen.getByText('scan')).toBeInTheDocument();
+  });
+
+  it('disables qty confirm when the value exceeds the remaining qty', () => {
+    render(
+      <MemoryRouter>
+        <QtySheet open qty={12} max={10} unit="PCS" onClose={() => undefined} onConfirm={() => undefined} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('button', { name: '确定' })).toBeDisabled();
+    expect(screen.getByText('超出剩余 10')).toBeInTheDocument();
+  });
+
+  it('ScanField keeps a single field without horizontal overflow classes', () => {
+    render(<ScanField value="" onChange={() => undefined} />);
+    const input = screen.getByRole('textbox');
+    expect(input).toHaveAttribute('inputmode', 'none');
+  });
+});

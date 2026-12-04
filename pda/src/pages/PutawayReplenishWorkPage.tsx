@@ -61,7 +61,15 @@ const MATCH_TYPE_LABELS: Record<string, string> = {
   warehouse_fallback: '仓内可用库位回退',
 };
 
-export default function PutawayReplenishWorkPage() {
+export default function PutawayReplenishWorkPage({
+  lockedMode,
+  title = '上架与补货作业',
+  pageKey = 'work-putaway-replenish',
+}: {
+  lockedMode?: WorkTabMode;
+  title?: string;
+  pageKey?: string;
+} = {}) {
   const draft = usePdaDraft<PutawayReplenishDraftState>({
     pagePath: '/work/putaway-replenish',
     isEmpty: (d) =>
@@ -75,7 +83,9 @@ export default function PutawayReplenishWorkPage() {
       d.mode === 'putaway',
   });
 
-  const [mode, setMode] = useState<WorkTabMode>(() => draft.initialDraft?.mode ?? 'putaway');
+  const [mode, setMode] = useState<WorkTabMode>(
+    () => lockedMode ?? draft.initialDraft?.mode ?? 'putaway',
+  );
 
   // ==================== 上架推荐与确认状态 ====================
   const [materials, setMaterials] = useState<LookupMaterialDto[]>([]);
@@ -566,13 +576,14 @@ export default function PutawayReplenishWorkPage() {
   };
 
   return (
-    <PdaShell title="上架与补货作业">
+    <PdaShell title={title} pageKey={pageKey}>
       <PdaDraftBanner
         visible={draft.restoredNotice}
         onClear={handleClearDraft}
         onDismiss={draft.dismissNotice}
       />
 
+      {lockedMode ? null : (
       <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -596,6 +607,7 @@ export default function PutawayReplenishWorkPage() {
           </button>
         ))}
       </div>
+      )}
 
       <PdaScanBar
         value={scanner.inputValue}

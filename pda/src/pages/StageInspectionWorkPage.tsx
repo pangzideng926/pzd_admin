@@ -74,7 +74,15 @@ function buildTargetText(item: StageInspectionDto['items'][number]): string {
   return item.unit ? `${base} (${item.unit})` : base;
 }
 
-export default function StageInspectionWorkPage() {
+export default function StageInspectionWorkPage({
+  lockedStage,
+  title,
+  pageKey = 'work-stage-inspections',
+}: {
+  lockedStage?: StageInspectStage;
+  title?: string;
+  pageKey?: string;
+} = {}) {
   const isOnline = useOnlineStatus();
   const enableMes = usePdaAuthStore((s) => s.enableMes);
   const canJudge = usePdaAuthStore((s) => s.can('qm:stage_inspect:judge'));
@@ -103,15 +111,22 @@ export default function StageInspectionWorkPage() {
 
   const [lastBanner, setLastBanner] = useState<string | null>(null);
 
-  const effectiveStageFilter: StageTab = enableMes ? stageTab : 'OQC';
-  const stageTabs: Array<{ key: StageTab; label: string }> = enableMes
-    ? [
-        { key: 'ALL', label: '全部' },
-        { key: 'IPQC', label: 'IPQC' },
-        { key: 'FQC', label: 'FQC' },
-        { key: 'OQC', label: 'OQC' },
-      ]
-    : [{ key: 'OQC', label: 'OQC 出货检验' }];
+  const effectiveStageFilter: StageTab = !enableMes ? 'OQC' : (lockedStage ?? stageTab);
+  const stageTabs: Array<{ key: StageTab; label: string }> = !enableMes
+    ? [{ key: 'OQC', label: 'OQC 出货检验' }]
+    : lockedStage
+      ? [
+          {
+            key: lockedStage,
+            label: lockedStage === 'IPQC' ? '过程检验' : lockedStage === 'FQC' ? '完工检验' : '出货检验',
+          },
+        ]
+      : [
+          { key: 'ALL', label: '全部' },
+          { key: 'IPQC', label: 'IPQC' },
+          { key: 'FQC', label: 'FQC' },
+          { key: 'OQC', label: 'OQC' },
+        ];
 
   const submitState = usePdaSubmit<StageInspectionDto>({
     actionLabel: '阶段检验判定',
@@ -387,7 +402,7 @@ export default function StageInspectionWorkPage() {
     !selectedDetail.wipFreezeReleased;
 
   return (
-    <PdaShell title={enableMes ? '阶段检验判定' : 'OQC 出货检验判定'}>
+    <PdaShell title={title ?? (enableMes ? '阶段检验判定' : 'OQC 出货检验判定')} pageKey={pageKey}>
       <PdaScanBar
         value={scanner.inputValue}
         onChange={scanner.setInputValue}

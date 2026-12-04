@@ -541,7 +541,7 @@ export default function StocktakeWorkPage() {
     setHeaderDiffReason('');
     setLineDiffReasons({});
     draft.clearDraft();
-    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.setSuccessFeedback('已加入待确认，恢复网络后逐笔确认');
     scanner.focusInput();
   };
 
@@ -572,7 +572,7 @@ export default function StocktakeWorkPage() {
   };
 
   return (
-    <PdaShell title="盘点扫码录入">
+    <PdaShell title="盘点" pageKey="inv-count">
       <PdaDraftBanner
         visible={draft.restoredNotice}
         onClear={handleClearDraft}

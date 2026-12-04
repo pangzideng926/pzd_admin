@@ -62,7 +62,15 @@ function formatQty(qty: number): string {
   return Number.isInteger(qty) ? String(qty) : qty.toFixed(4).replace(/\.?0+$/, '');
 }
 
-export default function PickingWorkPage() {
+export default function PickingWorkPage({
+  lockedMode,
+  title = '拣货与复核打包',
+  pageKey = 'work-picking',
+}: {
+  lockedMode?: PickingTabMode;
+  title?: string;
+  pageKey?: string;
+} = {}) {
   const draft = usePdaDraft<PickingDraftState>({
     pagePath: '/work/picking',
     isEmpty: (d) =>
@@ -75,7 +83,9 @@ export default function PickingWorkPage() {
       !d.trackingNo,
   });
 
-  const [mode, setMode] = useState<PickingTabMode>(() => draft.initialDraft?.mode ?? 'pick');
+  const [mode, setMode] = useState<PickingTabMode>(
+    () => lockedMode ?? draft.initialDraft?.mode ?? 'pick',
+  );
   const [todos, setTodos] = useState<PickListSummaryDto[]>([]);
   const [selectedPick, setSelectedPick] = useState<PickListDetailDto | null>(
     () => draft.initialDraft?.selectedPick ?? null,
@@ -596,13 +606,14 @@ export default function PickingWorkPage() {
   };
 
   return (
-    <PdaShell title="拣货与复核打包">
+    <PdaShell title={title} pageKey={pageKey}>
       <PdaDraftBanner
         visible={draft.restoredNotice}
         onClear={handleClearDraft}
         onDismiss={draft.dismissNotice}
       />
 
+      {lockedMode ? null : (
       <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -622,6 +633,7 @@ export default function PickingWorkPage() {
           </button>
         ))}
       </div>
+      )}
 
       <PdaScanBar
         value={scanner.inputValue}

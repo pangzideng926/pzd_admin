@@ -84,7 +84,7 @@ describe('PDA PutawayReplenishWorkPage', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('上架与补货')).toBeInTheDocument();
+      expect(screen.getByText('上架')).toBeInTheDocument();
     });
     expect(screen.getByTestId('todo-badge-putaway-replenish')).toHaveTextContent('3');
   });

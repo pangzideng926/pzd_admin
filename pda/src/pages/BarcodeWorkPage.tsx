@@ -12,8 +12,16 @@ import type { BcBarcodeDto, InvBalanceDto, LookupMaterialDto } from '@/core/pdaT
 
 type BarcodeTab = 'generate' | 'reprint' | 'split' | 'merge' | 'bindInStock';
 
-export default function BarcodeWorkPage() {
-  const [tab, setTab] = useState<BarcodeTab>('generate');
+export default function BarcodeWorkPage({
+  lockedTab,
+  title = '条码现场作业',
+  pageKey = 'work-barcode',
+}: {
+  lockedTab?: BarcodeTab;
+  title?: string;
+  pageKey?: string;
+} = {}) {
+  const [tab, setTab] = useState<BarcodeTab>(lockedTab ?? 'generate');
   const [materials, setMaterials] = useState<LookupMaterialDto[]>([]);
 
   // Generate state
@@ -369,7 +377,8 @@ export default function BarcodeWorkPage() {
   );
 
   return (
-    <PdaShell title="条码现场作业">
+    <PdaShell title={title} pageKey={pageKey}>
+      {lockedTab ? null : (
       <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -395,6 +404,7 @@ export default function BarcodeWorkPage() {
           </button>
         ))}
       </div>
+      )}
 
       {tab === 'generate' ? (
         <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">

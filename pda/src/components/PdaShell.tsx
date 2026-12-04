@@ -1,9 +1,10 @@
-import { useEffect, type ReactNode } from 'react';
-import { CheckCircle2, Home, LogOut, WifiOff, X } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { CheckCircle2, ChevronLeft, Menu, Settings, WifiOff, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useOnlineStatus, usePdaAuthStore } from '@/core/pdaAuthStore';
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
+import { usePdaPendingSubmitStore } from '@/core/pdaSubmitGuard';
 import { PdaOfflineQueueDrawer } from './PdaOfflineQueueDrawer';
 import { PdaSubmitStatusBanner } from './PdaSubmitStatusBanner';
 
@@ -11,9 +12,19 @@ interface PdaShellProps {
   title: string;
   children: ReactNode;
   hideBackHome?: boolean;
+  pageKey?: string;
+  variant?: 'home' | 'work';
+  hideOfflineButton?: boolean;
 }
 
-export function PdaShell({ title, children, hideBackHome = false }: PdaShellProps) {
+export function PdaShell({
+  title,
+  children,
+  hideBackHome = false,
+  pageKey,
+  variant = 'work',
+  hideOfflineButton = false,
+}: PdaShellProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const isOnline = useOnlineStatus();
@@ -26,6 +37,10 @@ export function PdaShell({ title, children, hideBackHome = false }: PdaShellProp
   const clearAuth = usePdaAuthStore((s) => s.clearAuth);
   const lastSyncSummary = usePdaOfflineQueueStore((s) => s.lastSyncSummary);
   const dismissSyncSummary = usePdaOfflineQueueStore((s) => s.dismissSyncSummary);
+  const offlineCount = usePdaOfflineQueueStore((s) => s.items.length);
+  const pendingSubmit = usePdaPendingSubmitStore((s) => s.pending);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [logoutBlock, setLogoutBlock] = useState<string | null>(null);
 
   useEffect(() => {
     if (!accessToken || meLoaded) {
@@ -47,9 +62,13 @@ export function PdaShell({ title, children, hideBackHome = false }: PdaShellProp
     };
   }, [accessToken, meLoaded, setBootstrap]);
 
-  const isHome = location.pathname === '/' || hideBackHome;
+  const isHome = variant === 'home' || location.pathname === '/' || hideBackHome;
 
   const handleLogout = async () => {
+    if (offlineCount > 0 || pendingSubmit) {
+      setLogoutBlock('有待确认记录，不能退出');
+      return;
+    }
     try {
       await pdaApi.logout(refreshToken);
     } catch {
@@ -61,69 +80,70 @@ export function PdaShell({ title, children, hideBackHome = false }: PdaShellProp
   };
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-[430px] flex-col bg-slate-100 shadow-sm">
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 bg-slate-900 px-3 text-white shadow">
-        <div className="flex min-w-0 items-center gap-2">
-          {!isHome ? (
+    <div
+      data-page-key={pageKey}
+      className="mx-auto flex min-h-dvh w-full max-w-[440px] flex-col overflow-x-hidden bg-pda-bg text-pda-title shadow-sm"
+    >
+      <header className="sticky top-0 z-30 flex h-12 items-center justify-center border-b border-[#f0f0f0] bg-white">
+        <div className="absolute left-2.5 flex items-center">
+          {isHome ? (
+            <button
+              type="button"
+              aria-label="打开菜单"
+              onClick={() => setDrawerOpen(true)}
+              className="flex h-8 w-8 items-center justify-center text-pda-title"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+          ) : (
             <button
               type="button"
               aria-label="返回主页"
               onClick={() => navigate('/')}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-100 active:bg-slate-700"
+              className="flex h-8 w-8 items-center justify-center text-pda-title"
             >
-              <Home className="h-4 w-4" />
+              <ChevronLeft className="h-5 w-5" />
             </button>
-          ) : null}
-          <h1 className="truncate text-base font-bold tracking-tight">{title}</h1>
+          )}
         </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          <PdaOfflineQueueDrawer />
-
+        <h1 className="flex max-w-[220px] items-center gap-2 truncate text-lg font-bold">
+          {isHome ? (
+            <span className="flex h-6 w-6 items-center justify-center rounded-md bg-pda-primary text-xs font-extrabold text-white">
+              P
+            </span>
+          ) : null}
+          {title}
+        </h1>
+        <div className="absolute right-2.5 flex items-center gap-1.5">
           <span
             data-testid="pda-online-indicator"
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-              isOnline
-                ? 'bg-emerald-500/20 text-emerald-300'
-                : 'bg-red-500/25 text-red-200'
+            className={`inline-flex items-center gap-1 rounded-full px-1.5 text-[11px] font-semibold ${
+              isOnline ? 'text-pda-ok' : 'text-pda-danger'
             }`}
           >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                isOnline ? 'bg-emerald-400' : 'animate-pulse bg-red-400'
-              }`}
-            />
+            <span className={`h-1.5 w-1.5 rounded-full ${isOnline ? 'bg-pda-ok' : 'bg-pda-danger'}`} />
             {isOnline ? '在线' : '离线'}
           </span>
-
-          <span className="hidden max-w-[110px] truncate rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 sm:inline-block">
-            {tenantCode}·{user?.name || user?.account || '操作员'}
-          </span>
-
+          {hideOfflineButton ? null : <PdaOfflineQueueDrawer />}
           <button
             type="button"
-            aria-label="退出登录"
-            onClick={() => void handleLogout()}
-            className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-800 text-slate-200 active:bg-slate-700"
+            aria-label="设置"
+            onClick={() => setDrawerOpen(true)}
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-[#d6e4f8] bg-[#eef4fd] text-pda-primary"
           >
-            <LogOut className="h-4 w-4" />
+            <Settings className="h-4 w-4" />
           </button>
         </div>
       </header>
-
-      <div className="flex items-center justify-between bg-slate-800 px-3 py-1 text-[11px] text-slate-300">
-        <span>租户：{tenantCode}</span>
-        <span>作业员：{user?.name || user?.account || '未加载'}</span>
-      </div>
 
       {!isOnline ? (
         <div
           role="alert"
           data-testid="pda-offline-banner"
-          className="flex items-center gap-2 border-b border-red-300 bg-red-600 px-3 py-2 text-xs font-semibold text-white"
+          className="flex items-center gap-2 bg-[#fff4e5] px-3.5 py-2 text-xs font-semibold text-[#9a5b00]"
         >
           <WifiOff className="h-4 w-4 shrink-0" />
-          <span>当前处于离线状态，支持暂存离线队列（联网自动同步）</span>
+          <span>当前离线 · 恢复网络后逐笔确认，不会自动过账</span>
         </div>
       ) : null}
 
@@ -154,7 +174,34 @@ export function PdaShell({ title, children, hideBackHome = false }: PdaShellProp
         </div>
       ) : null}
 
-      <main className="flex-1 space-y-3 p-3 pb-8">{children}</main>
+      <main className="flex-1 space-y-3 overflow-x-hidden pb-4">{children}</main>
+
+      {drawerOpen ? (
+        <div className="fixed inset-0 z-50 flex justify-start bg-black/45" role="presentation">
+          <div role="dialog" aria-label="作业菜单" className="flex h-full w-[78%] max-w-[320px] flex-col bg-white">
+            <div className="flex items-center justify-between border-b border-[#f0f0f0] px-4 py-4">
+              <div>
+                <div className="text-base font-bold">作业员：{user?.name || user?.account || '未加载'}</div>
+                <div className="text-xs text-pda-muted">租户：{tenantCode}</div>
+              </div>
+              <button type="button" aria-label="关闭菜单" onClick={() => setDrawerOpen(false)} className="text-pda-muted">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            {logoutBlock ? <div className="px-4 py-3 text-sm text-pda-danger">{logoutBlock}</div> : null}
+            <div className="mt-auto p-4">
+              <button
+                type="button"
+                aria-label="退出登录"
+                onClick={() => void handleLogout()}
+                className="flex h-11 w-full items-center justify-center rounded-pda border border-pda-border text-base"
+              >
+                退出登录
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
