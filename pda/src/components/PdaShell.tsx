@@ -3,6 +3,7 @@ import { Home, LogOut, WifiOff } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useOnlineStatus, usePdaAuthStore } from '@/core/pdaAuthStore';
 import { pdaApi } from '@/core/pdaHttp';
+import { PdaOfflineQueueDrawer } from './PdaOfflineQueueDrawer';
 import { PdaSubmitStatusBanner } from './PdaSubmitStatusBanner';
 
 interface PdaShellProps {
@@ -73,7 +74,9 @@ export function PdaShell({ title, children, hideBackHome = false }: PdaShellProp
           <h1 className="truncate text-base font-bold tracking-tight">{title}</h1>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
+          <PdaOfflineQueueDrawer />
+
           <span
             data-testid="pda-online-indicator"
             className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
@@ -117,7 +120,7 @@ export function PdaShell({ title, children, hideBackHome = false }: PdaShellProp
           className="flex items-center gap-2 border-b border-red-300 bg-red-600 px-3 py-2 text-xs font-semibold text-white"
         >
           <WifiOff className="h-4 w-4 shrink-0" />
-          <span>当前处于离线状态，不能提交作业</span>
+          <span>当前处于离线状态，支持暂存离线队列（联网自动同步）</span>
         </div>
       ) : null}
 

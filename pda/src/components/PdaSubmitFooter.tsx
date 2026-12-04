@@ -12,6 +12,7 @@ interface PdaSubmitFooterProps {
   confirmedFromQuery: boolean;
   disabled?: boolean;
   onSubmit: () => void;
+  onOfflineEnqueue?: () => void;
   onQueryResult: () => void;
   onConfirmReset: () => void;
   successText?: string;
@@ -29,6 +30,7 @@ export function PdaSubmitFooter({
   confirmedFromQuery,
   disabled = false,
   onSubmit,
+  onOfflineEnqueue,
   onQueryResult,
   onConfirmReset,
   successText = '作业提交成功',
@@ -37,6 +39,7 @@ export function PdaSubmitFooter({
 }: PdaSubmitFooterProps) {
   const isOnline = usePdaAuthStore((s) => s.isOnline);
   const resolvedDocNo = docNo ?? extractSubmitDocNo(result);
+  const canOfflineEnqueue = !isOnline && Boolean(onOfflineEnqueue);
 
   return (
     <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
@@ -95,15 +98,21 @@ export function PdaSubmitFooter({
 
       <button
         type="button"
-        disabled={isLocked || !isOnline || disabled}
-        onClick={onSubmit}
-        className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-base font-bold text-white active:bg-slate-800 disabled:bg-slate-300 disabled:text-slate-500"
+        disabled={isLocked || (!canOfflineEnqueue && !isOnline) || disabled}
+        onClick={canOfflineEnqueue ? onOfflineEnqueue : onSubmit}
+        className={`flex h-12 w-full items-center justify-center gap-2 rounded-xl px-4 text-base font-bold text-white disabled:bg-slate-300 disabled:text-slate-500 ${
+          canOfflineEnqueue
+            ? 'bg-amber-600 active:bg-amber-700'
+            : 'bg-slate-900 active:bg-slate-800'
+        }`}
       >
         {status === 'submitting' ? <Loader2 className="h-5 w-5 animate-spin" /> : null}
         {status === 'pending_confirm'
           ? '待确认（已锁定）'
           : !isOnline
-            ? '离线状态禁止提交'
+            ? canOfflineEnqueue
+              ? '离线暂存队列（联网自动同步）'
+              : '离线状态禁止提交'
             : label}
       </button>
     </div>
