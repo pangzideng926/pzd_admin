@@ -236,6 +236,7 @@ export interface PdaAvailableLotDto {
   lotNo: string;
   onHand: number;
   available: number;
+  reservedForSourceQty?: number;
   expireDate?: string | null;
 }
 
@@ -357,6 +358,9 @@ export interface PdaTodoDocDto {
   totalQty?: number;
   executedQty?: number;
   remainingQty?: number;
+  diffDocId?: string | null;
+  diffDocNo?: string | null;
+  diffDocStatus?: number | null;
   extraFields?: Record<string, unknown>;
   lines?: PdaDocLineDto[];
 }

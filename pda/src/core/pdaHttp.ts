@@ -522,12 +522,16 @@ export const pdaApi = {
     materialId: string,
     warehouseId?: string,
     keyword?: string,
+    sourceDocType?: string,
+    sourceDocId?: string,
   ): Promise<PdaAvailableLotDto[]> {
     return pdaHttpClient.get<PdaAvailableLotDto[]>('/pda/inventory/available-lots', {
       params: {
         materialId,
         ...(warehouseId ? { warehouseId } : {}),
         ...(keyword ? { keyword } : {}),
+        ...(sourceDocType ? { sourceDocType } : {}),
+        ...(sourceDocId ? { sourceDocId } : {}),
       },
     });
   },

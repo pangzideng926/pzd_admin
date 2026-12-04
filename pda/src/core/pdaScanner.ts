@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { playScanFeedback, resolveScanErrorGuidance } from './pdaFeedback';
+import {
+  playScanFeedback,
+  resolveScanErrorGuidance,
+  type ErrorFeedbackCategory,
+} from './pdaFeedback';
 
 export type ScanSource = 'hid' | 'broadcast' | 'manual' | 'camera';
 
@@ -19,6 +23,7 @@ export interface ErrorFeedbackOptions {
   errorCode?: string;
   rawValue?: string;
   showOverlay?: boolean;
+  category?: ErrorFeedbackCategory;
 }
 
 export interface UsePdaScannerOptions {
@@ -454,7 +459,13 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
           ? { detail: detailOrOpts }
           : (detailOrOpts ?? {});
       const guidance =
-        opts.guidance?.trim() || resolveScanErrorGuidance(opts.errorCode, message);
+        opts.guidance?.trim() ||
+        resolveScanErrorGuidance(
+          opts.errorCode,
+          message,
+          opts.category,
+          Boolean(opts.rawValue?.trim()),
+        );
       const payload: ScanFeedback = {
         type: 'error',
         message,

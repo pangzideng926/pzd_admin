@@ -1,8 +1,33 @@
 export type ScanFeedbackKind = 'success' | 'error';
+export type ErrorFeedbackCategory = 'scan' | 'validation' | 'submit';
+
+const NON_SCAN_VALIDATION_GUIDANCE = '请核对页面必填项与单据状态后重新提交。';
+const NON_SCAN_SUBMIT_GUIDANCE = '请根据错误提示核对单据状态、库存余量或网络后重试提交。';
+
+const NON_SCAN_MESSAGE_PATTERNS = [
+  '请选择',
+  '请先',
+  '请至少',
+  '必须填写',
+  '请填写',
+  '必须大于',
+  '正整数',
+  '不能为负数',
+  '不能超过',
+  '超出',
+  '提交失败',
+  '审核失败',
+  '加载',
+  '没有明细',
+  '不良原因',
+  '报废原因',
+];
 
 const ERROR_GUIDANCE_BY_CODE: Record<string, string> = {
   unknown:
     '请确认扫码枪输入模式及条码是否已在档案/条码中心维护；无条码物料可通过「无码手填」录入数量。',
+  lot_required:
+    '该物料为批次管控，请扫描具体批次条码（L-...）或在「选批出库」中选择在库批次。',
   duplicate_container:
     '该容器已在本单扫描列表中，请勿重复扫入同一整箱；如需重扫请先从明细移除。',
   duplicate_barcode:
@@ -40,18 +65,36 @@ const ERROR_GUIDANCE_BY_CODE: Record<string, string> = {
 };
 
 /**
- * 根据服务端 errorCode 或失败提示自动生成现场可执行的中文处理建议。
+ * 根据服务端 errorCode、失败提示与错误分类自动生成现场可执行的中文处理建议。
  */
 export function resolveScanErrorGuidance(
   errorCode?: string | null,
   reason?: string | null,
+  category?: ErrorFeedbackCategory,
+  hasRawValue = false,
 ): string {
+  if (category === 'validation') {
+    return NON_SCAN_VALIDATION_GUIDANCE;
+  }
+  if (category === 'submit') {
+    return NON_SCAN_SUBMIT_GUIDANCE;
+  }
+
   const normalizedCode = errorCode?.trim().toLowerCase();
   if (normalizedCode && ERROR_GUIDANCE_BY_CODE[normalizedCode]) {
     return ERROR_GUIDANCE_BY_CODE[normalizedCode];
   }
 
   const msg = reason ?? '';
+  if (
+    !category &&
+    !hasRawValue &&
+    !normalizedCode &&
+    NON_SCAN_MESSAGE_PATTERNS.some((pattern) => msg.includes(pattern))
+  ) {
+    return NON_SCAN_VALIDATION_GUIDANCE;
+  }
+
   if (msg.includes('冻结')) {
     return ERROR_GUIDANCE_BY_CODE.location_frozen;
   }
