@@ -4,6 +4,7 @@ using Admin.Framework.Auth;
 using Admin.Framework.Persistence;
 using Admin.Framework.Web;
 using Admin.Server.Features.Documents.Abstractions;
+using Admin.Server.Features.Inventory.Entities;
 using Admin.Server.Features.MasterData.Entities;
 using Admin.Server.Features.Quality.Engine;
 using Admin.Server.Features.Quality.Engine.Entities;
@@ -354,61 +355,142 @@ public sealed class DeliveryShippableLimitGate(
         var hasStageTable = context.Db.DbMaintenance.IsAnyTable("qm_stage_inspection", false);
 
         Dictionary<long, long> sourceOrderIdsByLine = new();
-        var orderLineIds = doc.Lines
-            .Where(l => l.SourceLineId is > 0
-                        && string.Equals(l.SourcePage?.Trim(), SalesDocTypes.Order, StringComparison.OrdinalIgnoreCase))
-            .Select(l => l.SourceLineId!.Value)
-            .Distinct()
-            .ToList();
+        long? docSourceOrderId = null;
 
-        if (hasStageTable && orderLineIds.Count > 0)
+        if (hasStageTable)
         {
-            var orderLines = await context.Db.Queryable<WmsSalOrderLine>()
-                .Where(l => orderLineIds.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
-                .Select(l => new { l.Id, l.HeaderId })
-                .ToListAsync(ct);
+            var orderLineIds = doc.Lines
+                .Where(l => l.SourceLineId is > 0
+                            && string.Equals(l.SourcePage?.Trim(), SalesDocTypes.Order, StringComparison.OrdinalIgnoreCase))
+                .Select(l => l.SourceLineId!.Value)
+                .Distinct()
+                .ToList();
 
-            sourceOrderIdsByLine = orderLines.ToDictionary(x => x.Id, x => x.HeaderId);
+            if (orderLineIds.Count > 0)
+            {
+                var orderLines = await context.Db.Queryable<WmsSalOrderLine>()
+                    .Where(l => orderLineIds.Contains(l.Id) && l.TenantId == context.TenantId && !l.IsDeleted)
+                    .Select(l => new { l.Id, l.HeaderId })
+                    .ToListAsync(ct);
+
+                sourceOrderIdsByLine = orderLines.ToDictionary(x => x.Id, x => x.HeaderId);
+            }
+
+            if (!string.IsNullOrWhiteSpace(doc.SourceDocNo))
+            {
+                var sourceDocNo = doc.SourceDocNo.Trim();
+                var headerId = await context.Db.Queryable<WmsSalOrderHeader>()
+                    .Where(h => h.TenantId == context.TenantId && !h.IsDeleted && h.DocNo == sourceDocNo)
+                    .Select(h => (long?)h.Id)
+                    .FirstAsync(ct);
+                if (headerId is > 0)
+                {
+                    docSourceOrderId = headerId;
+                }
+            }
         }
 
-        foreach (var group in doc.Lines.Where(l => l.MaterialId > 0).GroupBy(l => l.MaterialId))
+        static bool IsLotCompatible(string? inspLotNo, string lineLotNo)
         {
-            var materialId = group.Key;
+            if (string.IsNullOrWhiteSpace(inspLotNo))
+            {
+                return true;
+            }
+
+            return !string.IsNullOrEmpty(lineLotNo)
+                && string.Equals(inspLotNo.Trim(), lineLotNo, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool IsExactLotMatch(string? inspLotNo, string lineLotNo)
+            => !string.IsNullOrEmpty(lineLotNo)
+               && !string.IsNullOrWhiteSpace(inspLotNo)
+               && string.Equals(inspLotNo.Trim(), lineLotNo, StringComparison.OrdinalIgnoreCase);
+
+        foreach (var group in doc.Lines
+                     .Where(l => l.MaterialId > 0)
+                     .GroupBy(l => (l.MaterialId, LotNo: InventoryLotHelper.NormalizeLotNo(l.LotNo))))
+        {
+            var (materialId, lotNo) = group.Key;
             long? matchedInspectionId = null;
 
             if (hasStageTable)
             {
-                var hasDeliveryOqc = doc.Id > 0 && await context.Db.Queryable<QmStageInspection>()
-                    .AnyAsync(x => x.TenantId == context.TenantId
-                                   && !x.IsDeleted
-                                   && x.Stage == QmsStages.Oqc
-                                   && x.MaterialId == materialId
-                                   && x.SourceId == doc.Id, ct);
+                var deliveryOqcCandidates = doc.Id > 0
+                    ? await context.Db.Queryable<QmStageInspection>()
+                        .Where(x => x.TenantId == context.TenantId
+                                    && !x.IsDeleted
+                                    && x.Stage == QmsStages.Oqc
+                                    && x.MaterialId == materialId
+                                    && x.SourceId == doc.Id
+                                    && (x.SourcePage == null || x.SourcePage == SalesDocTypes.Delivery))
+                        .OrderByDescending(x => x.Id)
+                        .ToListAsync(ct)
+                    : [];
 
-                if (!hasDeliveryOqc)
+                var compatibleDeliveryOqcs = deliveryOqcCandidates
+                    .Where(x => IsLotCompatible(x.LotNo, lotNo))
+                    .ToList();
+
+                var passedDeliveryOqc = compatibleDeliveryOqcs
+                    .Where(x => string.Equals(x.Result, QmsStageInspectResults.Pass, StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(x => IsExactLotMatch(x.LotNo, lotNo))
+                    .ThenByDescending(x => x.Id)
+                    .FirstOrDefault();
+
+                if (passedDeliveryOqc is not null)
                 {
-                    var orderIds = group
-                        .Where(l => l.SourceLineId is > 0 && sourceOrderIdsByLine.ContainsKey(l.SourceLineId.Value))
-                        .Select(l => sourceOrderIdsByLine[l.SourceLineId!.Value])
-                        .Distinct()
-                        .ToList();
+                    matchedInspectionId = passedDeliveryOqc.Id;
+                }
+                else if (compatibleDeliveryOqcs.Count == 0)
+                {
+                    var orderIds = new HashSet<long>();
+                    foreach (var line in group)
+                    {
+                        var isOrderPage = string.IsNullOrWhiteSpace(line.SourcePage)
+                            || string.Equals(line.SourcePage.Trim(), SalesDocTypes.Order, StringComparison.OrdinalIgnoreCase);
+                        if (!isOrderPage)
+                        {
+                            continue;
+                        }
+
+                        if (line.SourceLineId is > 0 && sourceOrderIdsByLine.TryGetValue(line.SourceLineId.Value, out var headerId))
+                        {
+                            orderIds.Add(headerId);
+                        }
+
+                        if (line.SourceId is > 0)
+                        {
+                            orderIds.Add(line.SourceId.Value);
+                        }
+                    }
+
+                    if (docSourceOrderId is > 0)
+                    {
+                        orderIds.Add(docSourceOrderId.Value);
+                    }
 
                     if (orderIds.Count > 0)
                     {
-                        var passedOrderOqc = await context.Db.Queryable<QmStageInspection>()
+                        var orderIdList = orderIds.ToList();
+                        var orderOqcCandidates = await context.Db.Queryable<QmStageInspection>()
                             .Where(x => x.TenantId == context.TenantId
                                         && !x.IsDeleted
                                         && x.Stage == QmsStages.Oqc
                                         && x.MaterialId == materialId
                                         && x.Result == QmsStageInspectResults.Pass
                                         && x.SourceId != null
-                                        && orderIds.Contains(x.SourceId.Value)
+                                        && orderIdList.Contains(x.SourceId.Value)
                                         && (x.SourcePage == null || x.SourcePage == SalesDocTypes.Order))
                             .OrderByDescending(x => x.Id)
-                            .Select(x => (long?)x.Id)
-                            .FirstAsync(ct);
+                            .ToListAsync(ct);
 
-                        matchedInspectionId = passedOrderOqc;
+                        var passedOrderOqc = orderOqcCandidates
+                            .Where(x => IsLotCompatible(x.LotNo, lotNo))
+                            .OrderByDescending(x => IsExactLotMatch(x.LotNo, lotNo))
+                            .ThenByDescending(x => x.Id)
+                            .FirstOrDefault();
+
+                        matchedInspectionId = passedOrderOqc?.Id;
                     }
                 }
             }
@@ -417,6 +499,7 @@ public sealed class DeliveryShippableLimitGate(
             {
                 Stage = QmsStages.Oqc,
                 MaterialId = materialId,
+                LotNo = string.IsNullOrWhiteSpace(lotNo) ? null : lotNo,
                 PartnerId = doc.PartnerId,
                 SourcePage = SalesDocTypes.Delivery,
                 SourceId = doc.Id > 0 ? doc.Id : null,
