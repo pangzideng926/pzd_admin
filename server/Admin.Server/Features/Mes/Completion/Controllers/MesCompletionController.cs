@@ -34,6 +34,15 @@ public sealed class MesCompletionController(IMesCompletionService completionServ
         CancellationToken ct)
         => ApiResult.Ok(await completionService.CreateReceiptAsync(request, ct));
 
+    [HttpPost("create-and-audit")]
+    [Permission(MesCompletionPermissions.CompletionCreate)]
+    [Permission(MesCompletionPermissions.CompletionAudit)]
+    [OpLog("创建并审核过账生产完工入库单", "生产制造")]
+    public async Task<ApiResult<CompletionReceiptDto>> CreateAndAuditReceipt(
+        [FromBody] CreateAndAuditCompletionReceiptRequest request,
+        CancellationToken ct)
+        => ApiResult.Ok(await completionService.CreateAndAuditReceiptAsync(request, ct));
+
     [HttpPut("{id:long}")]
     [Permission(MesCompletionPermissions.CompletionUpdate)]
     [OpLog("编辑生产完工入库单", "生产制造")]

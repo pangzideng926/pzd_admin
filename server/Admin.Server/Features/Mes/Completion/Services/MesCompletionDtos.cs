@@ -14,7 +14,7 @@ public sealed class CompletionReceiptQuery : PageQuery
     public string? Keyword { get; set; }
 }
 
-public sealed class CreateCompletionReceiptRequest
+public class CreateCompletionReceiptRequest
 {
     public string? ReceiptNo { get; set; }
     public long WorkOrderId { get; set; }
@@ -31,6 +31,11 @@ public sealed class CreateCompletionReceiptRequest
     public long? FqcInspectionId { get; set; }
     public string? FqcConclusion { get; set; }
     public string? Remark { get; set; }
+}
+
+public sealed class CreateAndAuditCompletionReceiptRequest : CreateCompletionReceiptRequest
+{
+    public bool? FqcPassed { get; set; }
 }
 
 public sealed class UpdateCompletionReceiptRequest

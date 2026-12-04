@@ -19,6 +19,10 @@ public interface IMesCompletionService
         CreateCompletionReceiptRequest request,
         CancellationToken ct = default);
 
+    Task<CompletionReceiptDto> CreateAndAuditReceiptAsync(
+        CreateAndAuditCompletionReceiptRequest request,
+        CancellationToken ct = default);
+
     Task<CompletionReceiptDto> UpdateReceiptAsync(
         long id,
         UpdateCompletionReceiptRequest request,

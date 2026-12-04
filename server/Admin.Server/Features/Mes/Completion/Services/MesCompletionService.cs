@@ -147,6 +147,52 @@ public sealed class MesCompletionService(
         var tenantId = MesCompletionHelper.ResolveTenantId(currentTenant, currentUser);
         await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
 
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var userId = currentUser.UserId ?? 0;
+        var entity = await PrepareReceiptEntityAsync(tenantId, request, userId, now, ct);
+
+        await db.Insertable(entity).ExecuteCommandAsync(ct);
+        return await GetReceiptByIdAsync(entity.Id, ct);
+    }
+
+    public async Task<CompletionReceiptDto> CreateAndAuditReceiptAsync(
+        CreateAndAuditCompletionReceiptRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var tenantId = MesCompletionHelper.ResolveTenantId(currentTenant, currentUser);
+        await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var userId = currentUser.UserId ?? 0;
+        var entity = await PrepareReceiptEntityAsync(tenantId, request, userId, now, ct);
+
+        var auditRequest = new AuditCompletionReceiptRequest
+        {
+            FqcInspectionId = request.FqcInspectionId,
+            FqcConclusion = request.FqcConclusion,
+            FqcPassed = request.FqcPassed,
+            OverProduceAuthorizedBy = request.OverProduceAuthorizedBy,
+            OverProduceReason = request.OverProduceReason,
+            Remark = request.Remark
+        };
+
+        await dbLockManager.ExecuteImmediateAsync(db, async () =>
+        {
+            await db.Insertable(entity).ExecuteCommandAsync(ct);
+            await AuditReceiptCoreAsync(tenantId, entity.Id, auditRequest, userId, now, ct);
+        }, ct);
+
+        return await GetReceiptByIdAsync(entity.Id, ct);
+    }
+
+    private async Task<MesCompletionReceipt> PrepareReceiptEntityAsync(
+        long tenantId,
+        CreateCompletionReceiptRequest request,
+        long userId,
+        DateTime now,
+        CancellationToken ct)
+    {
         if (request.WorkOrderId <= 0)
         {
             throw new BizException("生产工单不能为空", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
@@ -216,15 +262,13 @@ public sealed class MesCompletionService(
                 ct);
         }
 
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var userId = currentUser.UserId ?? 0;
         var id = SnowFlakeSingle.Instance.NextId();
         var autoGenBarcodes = request.AutoGenerateBarcodes
             || string.Equals(controlType, MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase);
         var alreadyReceiptedQty = await GetAuditedReceiptedQtyAsync(tenantId, wo.Id, excludeReceiptId: null, ct);
         var normalCapQty = await ResolveNormalCompletionCapQtyAsync(tenantId, wo, ct);
 
-        var entity = new MesCompletionReceipt
+        return new MesCompletionReceipt
         {
             Id = id,
             TenantId = tenantId,
@@ -255,9 +299,6 @@ public sealed class MesCompletionService(
             UpdatedBy = userId,
             UpdatedAt = now
         };
-
-        await db.Insertable(entity).ExecuteCommandAsync(ct);
-        return await GetReceiptByIdAsync(id, ct);
     }
 
     public async Task<CompletionReceiptDto> UpdateReceiptAsync(
@@ -422,7 +463,21 @@ public sealed class MesCompletionService(
 
         await dbLockManager.ExecuteImmediateAsync(db, async () =>
         {
-            var receipt = await RequireReceiptAsync(tenantId, id, ct);
+            await AuditReceiptCoreAsync(tenantId, id, request, userId, now, ct);
+        }, ct);
+
+        return await GetReceiptByIdAsync(id, ct);
+    }
+
+    private async Task AuditReceiptCoreAsync(
+        long tenantId,
+        long id,
+        AuditCompletionReceiptRequest? request,
+        long userId,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var receipt = await RequireReceiptAsync(tenantId, id, ct);
             MesCompletionHelper.EnsureWarehouseAccess(dataScopeContext, receipt.WarehouseId);
 
             if (receipt.DocStatus != MesCompletionDocStatuses.Draft)
@@ -739,9 +794,6 @@ public sealed class MesCompletionService(
 
             // 10. 若工单由销售订单下推且开启库存预留，自动为来源销售订单创建预留
             await AutoReserveForSourceSalesOrderAsync(tenantId, wo, receipt, effectiveLotNo, ct);
-        }, ct);
-
-        return await GetReceiptByIdAsync(id, ct);
     }
 
     public async Task<CompletionReceiptDto> UnauditReceiptAsync(long id, CancellationToken ct = default)

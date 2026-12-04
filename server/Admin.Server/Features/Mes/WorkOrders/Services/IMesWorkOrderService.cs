@@ -169,6 +169,8 @@ public sealed class WorkOrderListItemDto
     public long? LineSideWarehouseId { get; set; }
     public string? LineSideWarehouseCode { get; set; }
     public string? LineSideWarehouseName { get; set; }
+    public long? MaterialDefaultWarehouseId { get; set; }
+    public long? MaterialDefaultLocationId { get; set; }
     public string? SourcePage { get; set; }
     public long? SourceId { get; set; }
     public long? SourceLineId { get; set; }
@@ -217,6 +219,8 @@ public sealed class WorkOrderDetailDto
     public long? LineSideWarehouseId { get; set; }
     public string? LineSideWarehouseCode { get; set; }
     public string? LineSideWarehouseName { get; set; }
+    public long? MaterialDefaultWarehouseId { get; set; }
+    public long? MaterialDefaultLocationId { get; set; }
     public string? SourcePage { get; set; }
     public long? SourceId { get; set; }
     public long? SourceLineId { get; set; }
