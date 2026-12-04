@@ -320,7 +320,7 @@ describe('Field review PDA fixes (#104, #107, #114, #116, #117, #120)', () => {
     // Pick lot for line 1 via available-lots
     fireEvent.click(screen.getByTestId('sales-pick-lot-btn-8081'));
     await waitFor(() => {
-      expect(getLotsSpy).toHaveBeenCalledWith('301', '1', undefined);
+      expect(getLotsSpy).toHaveBeenCalledWith('301', '1', undefined, 'sal_order', '808');
       expect(screen.getByTestId('sales-lot-picker-panel')).toHaveTextContent('LOT-FEFO-01');
     });
 
