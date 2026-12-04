@@ -154,6 +154,7 @@ export interface MesWorkOrderListItemDto {
   materialId: string;
   materialCode: string;
   materialName: string;
+  controlType?: string | null;
   uomId: string;
   uomCode: string;
   uomName: string;
@@ -169,6 +170,8 @@ export interface MesWorkOrderListItemDto {
   lineSideWarehouseId?: string | null;
   lineSideWarehouseCode?: string | null;
   lineSideWarehouseName?: string | null;
+  materialDefaultWarehouseId?: string | null;
+  materialDefaultLocationId?: string | null;
   sourceNo?: string | null;
   priority?: number;
   status: string;
@@ -183,6 +186,7 @@ export interface MesWorkOrderMaterialDto {
   materialId: string;
   materialCode: string;
   materialName: string;
+  controlType?: string | null;
   uomId: string;
   uomCode: string;
   uomName: string;
@@ -241,6 +245,13 @@ export interface CreateProdIssueRequest {
   lines: SaveProdIssueLineRequest[];
 }
 
+export interface CreateAndAuditProdIssueRequest extends CreateProdIssueRequest {
+  overIssueAuthorizedBy?: string;
+  overIssueReason?: string;
+}
+
+export type CreateProdIssuePayload = CreateAndAuditProdIssueRequest;
+
 export interface AuditProdIssueRequest {
   overIssueAuthorizedBy?: string;
   overIssueReason?: string;
@@ -255,6 +266,7 @@ export interface ProdIssueLineDto {
   materialId: string;
   materialCode: string;
   materialName: string;
+  controlType?: string | null;
   uomId: string;
   uomCode: string;
   uomName: string;
@@ -310,6 +322,12 @@ export interface CreateProdReturnRequest {
   lines: SaveProdReturnLineRequest[];
 }
 
+export interface CreateAndAuditProdReturnRequest extends CreateProdReturnRequest {
+  autoPassInspect?: boolean;
+}
+
+export type CreateProdReturnPayload = CreateAndAuditProdReturnRequest;
+
 export interface InspectProdReturnRequest {
   passed: boolean;
   remark?: string;
@@ -323,6 +341,7 @@ export interface ProdReturnLineDto {
   materialId: string;
   materialCode: string;
   materialName: string;
+  controlType?: string | null;
   uomId: string;
   uomCode: string;
   uomName: string;
@@ -379,6 +398,12 @@ export interface CreateCompletionReceiptRequest {
   fqcConclusion?: string;
   remark?: string;
 }
+
+export interface CreateAndAuditCompletionReceiptRequest extends CreateCompletionReceiptRequest {
+  fqcPassed?: boolean;
+}
+
+export type CreateCompletionReceiptPayload = CreateAndAuditCompletionReceiptRequest;
 
 export interface AuditCompletionReceiptRequest {
   fqcInspectionId?: string;
@@ -591,6 +616,10 @@ export const pdaClosureApi = {
   },
 
   // ---- MES 领料与退料 ----
+  createAndAuditMesIssue(request: CreateAndAuditProdIssueRequest): Promise<ProdIssueDto> {
+    return pdaHttpClient.post<ProdIssueDto>('/mes/materials/issues/create-and-audit', request);
+  },
+
   createMesMaterialIssue(request: CreateProdIssueRequest): Promise<ProdIssueDto> {
     return pdaHttpClient.post<ProdIssueDto>('/mes/materials/issues', request);
   },
@@ -603,6 +632,10 @@ export const pdaClosureApi = {
       `/mes/materials/issues/${encodeURIComponent(String(id))}/audit`,
       request ?? {},
     );
+  },
+
+  createAndAuditMesReturn(request: CreateAndAuditProdReturnRequest): Promise<ProdReturnDto> {
+    return pdaHttpClient.post<ProdReturnDto>('/mes/materials/returns/create-and-audit', request);
   },
 
   createMesMaterialReturn(request: CreateProdReturnRequest): Promise<ProdReturnDto> {
@@ -627,6 +660,12 @@ export const pdaClosureApi = {
   },
 
   // ---- MES 完工入库 ----
+  createAndAuditMesCompletion(
+    request: CreateAndAuditCompletionReceiptRequest,
+  ): Promise<CompletionReceiptDto> {
+    return pdaHttpClient.post<CompletionReceiptDto>('/mes/completions/create-and-audit', request);
+  },
+
   createMesCompletion(
     request: CreateCompletionReceiptRequest,
   ): Promise<CompletionReceiptDto> {
