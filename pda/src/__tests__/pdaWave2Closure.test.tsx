@@ -281,7 +281,7 @@ describe('PDA Wave 2 closure pages', () => {
       goodQty: 0,
       ngQty: 0,
       scrapQty: 0,
-      lineSideWarehouseId: '301',
+      lineSideWarehouseId: '309',
       status: 'Released',
     };
 
@@ -345,23 +345,17 @@ describe('PDA Wave 2 closure pages', () => {
     });
 
     const postSpy = vi.spyOn(pdaHttpClient, 'post').mockImplementation(async (url: string) => {
-      if (url === '/mes/materials/issues') {
-        return { id: '9001', issueNo: 'MI-20261203-0001', docStatus: 0, lines: [] };
-      }
-      if (url === '/mes/materials/issues/9001/audit') {
+      if (url === '/mes/materials/issues/create-and-audit') {
         return { id: '9001', issueNo: 'MI-20261203-0001', docStatus: 2, lines: [] };
       }
-      if (url === '/mes/materials/returns') {
+      if (url === '/mes/materials/returns/create-and-audit') {
         return {
           id: '9002',
           returnNo: 'MR-20261203-0001',
           needInspect: false,
-          docStatus: 0,
+          docStatus: 2,
           lines: [],
         };
-      }
-      if (url === '/mes/materials/returns/9002/audit') {
-        return { id: '9002', returnNo: 'MR-20261203-0001', docStatus: 2, lines: [] };
       }
       return {};
     });
@@ -380,7 +374,7 @@ describe('PDA Wave 2 closure pages', () => {
 
     await waitFor(() => {
       expect(postSpy).toHaveBeenCalledWith(
-        '/mes/materials/issues',
+        '/mes/materials/issues/create-and-audit',
         expect.objectContaining({
           workOrderId: '1001',
           warehouseId: '301',
@@ -393,7 +387,6 @@ describe('PDA Wave 2 closure pages', () => {
           ],
         }),
       );
-      expect(postSpy).toHaveBeenCalledWith('/mes/materials/issues/9001/audit', {});
       expect(screen.getByTestId('mes-material-success-banner')).toHaveTextContent(
         'MI-20261203-0001',
       );
@@ -407,10 +400,9 @@ describe('PDA Wave 2 closure pages', () => {
 
     await waitFor(() => {
       expect(postSpy).toHaveBeenCalledWith(
-        '/mes/materials/returns',
+        '/mes/materials/returns/create-and-audit',
         expect.objectContaining({ workOrderId: '1001', needInspect: false }),
       );
-      expect(postSpy).toHaveBeenCalledWith('/mes/materials/returns/9002/audit', {});
       expect(screen.getByTestId('mes-material-success-banner')).toHaveTextContent(
         'MR-20261203-0001',
       );
@@ -439,7 +431,7 @@ describe('PDA Wave 2 closure pages', () => {
               goodQty: 10,
               ngQty: 0,
               scrapQty: 0,
-              lineSideWarehouseId: '302',
+              lineSideWarehouseId: '309',
               status: 'InProgress',
             },
           ],
@@ -487,19 +479,7 @@ describe('PDA Wave 2 closure pages', () => {
     });
 
     const postSpy = vi.spyOn(pdaHttpClient, 'post').mockImplementation(async (url: string) => {
-      if (url === '/mes/completions') {
-        return {
-          id: '6001',
-          receiptNo: 'CR-20261203-0001',
-          workOrderId: '1002',
-          woNo: 'WO-20261203-0002',
-          uomName: '台',
-          qty: 10,
-          generatedBarcodes: [],
-          docStatus: 0,
-        };
-      }
-      if (url === '/mes/completions/6001/audit') {
+      if (url === '/mes/completions/create-and-audit') {
         return {
           id: '6001',
           receiptNo: 'CR-20261203-0001',
@@ -524,6 +504,7 @@ describe('PDA Wave 2 closure pages', () => {
 
     await waitFor(() => {
       expect(screen.getByLabelText('关联 FQC 合格检验单')).toHaveValue('777');
+      expect(screen.getByLabelText('成品入库仓库')).toHaveValue('302');
     });
 
     const checkbox = screen.getByTestId('completion-auto-barcode-checkbox');
@@ -533,18 +514,16 @@ describe('PDA Wave 2 closure pages', () => {
 
     await waitFor(() => {
       expect(postSpy).toHaveBeenCalledWith(
-        '/mes/completions',
+        '/mes/completions/create-and-audit',
         expect.objectContaining({
           workOrderId: '1002',
           warehouseId: '302',
+          lotNo: 'CLOT-001',
           qty: 10,
           autoGenerateBarcodes: true,
           fqcInspectionId: '777',
+          fqcPassed: true,
         }),
-      );
-      expect(postSpy).toHaveBeenCalledWith(
-        '/mes/completions/6001/audit',
-        expect.objectContaining({ fqcInspectionId: '777', fqcPassed: true }),
       );
       expect(screen.getByTestId('completion-success-banner')).toHaveTextContent(
         'CR-20261203-0001',
