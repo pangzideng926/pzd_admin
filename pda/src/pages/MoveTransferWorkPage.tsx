@@ -6,6 +6,7 @@ import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
 import { pdaApi } from '@/core/pdaHttp';
+import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import {
   buildSubmitPayloadFromEntries,
   getScannedContainers,
@@ -72,6 +73,7 @@ export default function MoveTransferWorkPage() {
   );
 
   const submitState = usePdaSubmit({ actionLabel: '移库调拨作业提交' });
+  const enqueueOffline = usePdaOfflineQueueStore((s) => s.enqueue);
 
   const saveDraft = draft.saveDraft;
   useEffect(() => {
@@ -165,7 +167,10 @@ export default function MoveTransferWorkPage() {
       scanner.setSuccessFeedback(`已锁定调拨单 ${detail.docNo}`);
       scanner.focusInput();
     } catch (err) {
-      scanner.setErrorFeedback(err instanceof Error ? err.message : '加载调拨单失败');
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '加载调拨单失败', {
+        category: 'submit',
+        showOverlay: false,
+      });
     }
   };
 
@@ -185,6 +190,27 @@ export default function MoveTransferWorkPage() {
           .filter((e) => Boolean(e.barcodeCode))
           .map((e) => e.barcodeCode),
       });
+
+      const isLotMaterialOutbound =
+        (mode === 'inv_move' || mode === 'transfer_out') &&
+        ((res.kind === 'material' &&
+          res.material?.controlType?.toLowerCase() === 'lot') ||
+          res.errorCode === 'lot_required');
+
+      if (isLotMaterialOutbound) {
+        const matLabel = res.material?.code || res.material?.name || value;
+        scanner.setErrorFeedback(
+          `物料 ${matLabel} 为批次管控，请直接扫描批次条码或批号`,
+          {
+            errorCode: 'lot_required',
+            guidance:
+              '移库/调出作业不允许空批号提交批次管控物料，请扫描批次条码（L-...）或批号。',
+            rawValue: value,
+            showOverlay: false,
+          },
+        );
+        return;
+      }
 
       if (!res.valid) {
         scanner.setErrorFeedback(res.reason || '扫码校验失败', {
@@ -264,7 +290,10 @@ export default function MoveTransferWorkPage() {
   const handleSubmit = () => {
     if (mode === 'transfer_in') {
       if (!selectedTransfer) {
-        scanner.setErrorFeedback('请先选择或扫描在途调拨单');
+        scanner.setErrorFeedback('请先选择或扫描在途调拨单', {
+          category: 'validation',
+          showOverlay: false,
+        });
         return;
       }
       const activeTransfer = selectedTransfer;
@@ -309,13 +338,19 @@ export default function MoveTransferWorkPage() {
     }
 
     if (scannedEntries.length === 0) {
-      scanner.setErrorFeedback('请先扫描移库/调出条码');
+      scanner.setErrorFeedback('请先扫描移库/调出条码', {
+        category: 'validation',
+        showOverlay: false,
+      });
       return;
     }
 
     if (mode === 'inv_move') {
       if (!toLocationId) {
-        scanner.setErrorFeedback('请选择目标库位');
+        scanner.setErrorFeedback('请选择目标库位', {
+          category: 'validation',
+          showOverlay: false,
+        });
         return;
       }
       const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
@@ -347,7 +382,10 @@ export default function MoveTransferWorkPage() {
     }
 
     if (!toWarehouseId) {
-      scanner.setErrorFeedback('请选择调入仓库');
+      scanner.setErrorFeedback('请选择调入仓库', {
+        category: 'validation',
+        showOverlay: false,
+      });
       return;
     }
     const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
@@ -375,6 +413,107 @@ export default function MoveTransferWorkPage() {
       scanner.focusInput();
       return res;
     }, '仓间调拨调出');
+  };
+
+  const handleOfflineEnqueue = () => {
+    if (mode === 'transfer_in') {
+      if (!selectedTransfer) {
+        scanner.setErrorFeedback('请先选择或扫描在途调拨单', {
+          category: 'validation',
+          showOverlay: false,
+        });
+        return;
+      }
+      const activeTransfer = selectedTransfer;
+      enqueueOffline({
+        actionLabel: `调拨调入确认 (${activeTransfer.docNo})`,
+        summary: `${activeTransfer.docNo} · ${scannedEntries.length} 条明细`,
+        method: 'POST',
+        endpoint: `/pda/documents/inv_transfer/${encodeURIComponent(activeTransfer.id)}/actions/confirm_in`,
+        body: {
+          expectedVersion: activeTransfer.version,
+          reason: shortReason || undefined,
+          payload: {
+            toLocationId,
+            barcodes: scannedEntries.map((e) => ({
+              barcodeId: e.barcodeId,
+              barcodeCode: e.barcodeCode,
+              qty: e.qty,
+            })),
+          },
+        },
+      });
+    } else {
+      if (scannedEntries.length === 0) {
+        scanner.setErrorFeedback('请先扫描移库/调出条码', {
+          category: 'validation',
+          showOverlay: false,
+        });
+        return;
+      }
+      if (mode === 'inv_move') {
+        if (!toLocationId) {
+          scanner.setErrorFeedback('请选择目标库位', {
+            category: 'validation',
+            showOverlay: false,
+          });
+          return;
+        }
+        const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
+          warehouseId: fromWarehouseId,
+          locationId: fromLocationId,
+          toWarehouseId: fromWarehouseId,
+          toLocationId,
+        });
+        enqueueOffline({
+          actionLabel: '同仓移库提交',
+          summary: `${scannedEntries.length} 条明细`,
+          method: 'POST',
+          endpoint: '/pda/documents/inv_move/submit',
+          body: {
+            warehouseId: fromWarehouseId,
+            toWarehouseId: fromWarehouseId,
+            submitAndExecute: true,
+            lines,
+            barcodes,
+          },
+        });
+      } else {
+        if (!toWarehouseId) {
+          scanner.setErrorFeedback('请选择调入仓库', {
+            category: 'validation',
+            showOverlay: false,
+          });
+          return;
+        }
+        const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
+          warehouseId: fromWarehouseId,
+          locationId: fromLocationId,
+          toWarehouseId,
+          toLocationId,
+        });
+        enqueueOffline({
+          actionLabel: '仓间调拨调出',
+          summary: `${scannedEntries.length} 条明细`,
+          method: 'POST',
+          endpoint: '/pda/documents/inv_transfer/submit',
+          body: {
+            warehouseId: fromWarehouseId,
+            toWarehouseId,
+            submitAndExecute: true,
+            lines,
+            barcodes,
+          },
+        });
+      }
+    }
+
+    setScannedEntries([]);
+    setSelectedTransfer(null);
+    setShortReason('');
+    draft.clearDraft();
+    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.focusInput();
   };
 
   return (
@@ -574,6 +713,7 @@ export default function MoveTransferWorkPage() {
         notFoundConfirmed={submitState.notFoundConfirmed}
         confirmedFromQuery={submitState.confirmedFromQuery}
         onSubmit={handleSubmit}
+        onOfflineEnqueue={handleOfflineEnqueue}
         onQueryResult={() => void submitState.queryResult()}
         onConfirmReset={submitState.confirmReset}
         docNo={submitState.docNo}

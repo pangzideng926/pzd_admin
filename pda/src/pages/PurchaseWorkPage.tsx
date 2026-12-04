@@ -10,6 +10,7 @@ import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
 import { pdaApi } from '@/core/pdaHttp';
 import { formatControlTypeLabel, formatDocTypeLabel } from '@/core/pdaLabels';
+import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import {
   buildSubmitPayloadFromEntries,
   getScannedContainers,
@@ -216,6 +217,7 @@ export default function PurchaseWorkPage() {
   );
 
   const submitState = usePdaSubmit({ actionLabel: '采购作业提交' });
+  const enqueueOffline = usePdaOfflineQueueStore((s) => s.enqueue);
 
   const saveDraft = draft.saveDraft;
   useEffect(() => {
@@ -357,6 +359,7 @@ export default function PurchaseWorkPage() {
     } catch (err) {
       scanner.setErrorFeedback(
         err instanceof Error ? err.message : '加载单据详情失败',
+        { category: 'submit', showOverlay: false },
       );
     }
   };
@@ -522,13 +525,16 @@ export default function PurchaseWorkPage() {
     const isUnitCtrl = manualLine.controlType?.toLowerCase() === 'unit';
     const qtyNum = Number(manualQty);
     if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
-      scanner.setErrorFeedback('手工收货数量必须大于 0', { showOverlay: false });
+      scanner.setErrorFeedback('手工收货数量必须大于 0', {
+        category: 'validation',
+        showOverlay: false,
+      });
       return;
     }
     if (isUnitCtrl && (!Number.isInteger(qtyNum) || qtyNum > MAX_MANUAL_UNIT_QTY)) {
       scanner.setErrorFeedback(
         `单品管理物料手填数量必须为 1 至 ${MAX_MANUAL_UNIT_QTY} 的正整数`,
-        { showOverlay: false },
+        { category: 'validation', showOverlay: false },
       );
       return;
     }
@@ -589,73 +595,85 @@ export default function PurchaseWorkPage() {
     setPrintSheetOpen(true);
   };
 
+  const validateIqcLines = (activeDoc: PdaDocumentDetailDto) => {
+    if (activeDoc.lines.length === 0) {
+      scanner.setErrorFeedback('当前检验单没有明细行', {
+        category: 'validation',
+        showOverlay: false,
+      });
+      return null;
+    }
+
+    const payloadLines: Array<{
+      lineId: string;
+      qualifiedQty: number;
+      unqualifiedQty: number;
+      defectDesc?: string | null;
+    }> = [];
+
+    for (const line of activeDoc.lines) {
+      const draftLine = iqcLineInputs[line.id] ?? {
+        qualifiedQty: String(line.inspectQty ?? line.qty ?? 0),
+        unqualifiedQty: '0',
+        defectDesc: '',
+      };
+      const qualifiedQty = Number(draftLine.qualifiedQty);
+      const unqualifiedQty = Number(draftLine.unqualifiedQty);
+      const inspectLimit = line.inspectQty ?? line.qty ?? 0;
+
+      if (
+        !Number.isFinite(qualifiedQty) ||
+        !Number.isFinite(unqualifiedQty) ||
+        qualifiedQty < 0 ||
+        unqualifiedQty < 0
+      ) {
+        scanner.setErrorFeedback(`第 ${line.sort} 行合格/不合格数量不能为负数`, {
+          category: 'validation',
+          showOverlay: false,
+        });
+        return null;
+      }
+      if (qualifiedQty + unqualifiedQty <= 0) {
+        scanner.setErrorFeedback(`第 ${line.sort} 行合格与不合格数量之和必须大于 0`, {
+          category: 'validation',
+          showOverlay: false,
+        });
+        return null;
+      }
+      if (qualifiedQty + unqualifiedQty > inspectLimit) {
+        scanner.setErrorFeedback(
+          `第 ${line.sort} 行合格与不合格数量之和（${qualifiedQty + unqualifiedQty}）不能超过待检数（${inspectLimit}）`,
+          { category: 'validation', showOverlay: false },
+        );
+        return null;
+      }
+      const lineDefect = draftLine.defectDesc.trim();
+      if (unqualifiedQty > 0 && !lineDefect && !iqcDefectDesc.trim()) {
+        scanner.setErrorFeedback(
+          `第 ${line.sort} 行存在不合格数量，请填写该行不良原因或整单不良说明`,
+          { category: 'validation', showOverlay: false },
+        );
+        return null;
+      }
+
+      payloadLines.push({
+        lineId: line.id,
+        qualifiedQty,
+        unqualifiedQty,
+        defectDesc: lineDefect || undefined,
+      });
+    }
+
+    return payloadLines;
+  };
+
   const handleSubmit = () => {
     if (!selectedDoc) return;
 
     if (mode === 'pur_iqc') {
       const activeDoc = selectedDoc;
-      if (activeDoc.lines.length === 0) {
-        scanner.setErrorFeedback('当前检验单没有明细行');
-        return;
-      }
-
-      const payloadLines: Array<{
-        lineId: string;
-        qualifiedQty: number;
-        unqualifiedQty: number;
-        defectDesc?: string | null;
-      }> = [];
-
-      for (const line of activeDoc.lines) {
-        const draftLine = iqcLineInputs[line.id] ?? {
-          qualifiedQty: String(line.inspectQty ?? line.qty ?? 0),
-          unqualifiedQty: '0',
-          defectDesc: '',
-        };
-        const qualifiedQty = Number(draftLine.qualifiedQty);
-        const unqualifiedQty = Number(draftLine.unqualifiedQty);
-        const inspectLimit = line.inspectQty ?? line.qty ?? 0;
-
-        if (
-          !Number.isFinite(qualifiedQty) ||
-          !Number.isFinite(unqualifiedQty) ||
-          qualifiedQty < 0 ||
-          unqualifiedQty < 0
-        ) {
-          scanner.setErrorFeedback(`第 ${line.sort} 行合格/不合格数量不能为负数`, {
-            showOverlay: false,
-          });
-          return;
-        }
-        if (qualifiedQty + unqualifiedQty <= 0) {
-          scanner.setErrorFeedback(`第 ${line.sort} 行合格与不合格数量之和必须大于 0`, {
-            showOverlay: false,
-          });
-          return;
-        }
-        if (qualifiedQty + unqualifiedQty > inspectLimit) {
-          scanner.setErrorFeedback(
-            `第 ${line.sort} 行合格与不合格数量之和（${qualifiedQty + unqualifiedQty}）不能超过待检数（${inspectLimit}）`,
-            { showOverlay: false },
-          );
-          return;
-        }
-        const lineDefect = draftLine.defectDesc.trim();
-        if (unqualifiedQty > 0 && !lineDefect && !iqcDefectDesc.trim()) {
-          scanner.setErrorFeedback(
-            `第 ${line.sort} 行存在不合格数量，请填写该行不良原因或整单不良说明`,
-            { showOverlay: false },
-          );
-          return;
-        }
-
-        payloadLines.push({
-          lineId: line.id,
-          qualifiedQty,
-          unqualifiedQty,
-          defectDesc: lineDefect || undefined,
-        });
-      }
+      const payloadLines = validateIqcLines(activeDoc);
+      if (!payloadLines) return;
 
       void submitState.submit(async (key) => {
         const res = await pdaApi.submitIqcInspection(
@@ -683,7 +701,10 @@ export default function PurchaseWorkPage() {
     }
 
     if (scannedEntries.length === 0) {
-      scanner.setErrorFeedback('请先扫描条码/容器，或点击明细行「无码手填」录入收货数量');
+      scanner.setErrorFeedback('请先扫描条码/容器，或点击明细行「无码手填」录入收货数量', {
+        category: 'validation',
+        showOverlay: false,
+      });
       return;
     }
 
@@ -726,6 +747,73 @@ export default function PurchaseWorkPage() {
       scanner.focusInput();
       return res;
     }, `${modeLabel} (${activeDoc.docNo})`);
+  };
+
+  const handleOfflineEnqueue = () => {
+    if (!selectedDoc) return;
+
+    if (mode === 'pur_iqc') {
+      const activeDoc = selectedDoc;
+      const payloadLines = validateIqcLines(activeDoc);
+      if (!payloadLines) return;
+
+      enqueueOffline({
+        actionLabel: `来料检验提交 (${activeDoc.docNo})`,
+        summary: `${activeDoc.docNo} · ${payloadLines.length} 行 (${iqcConclusion})`,
+        method: 'POST',
+        endpoint: `/pda/documents/pur_iqc/${encodeURIComponent(activeDoc.id)}/inspect`,
+        body: {
+          expectedVersion: activeDoc.version,
+          conclusion: iqcConclusion,
+          defectDesc: iqcDefectDesc.trim() || undefined,
+          remark: iqcRemark.trim() || undefined,
+          lines: payloadLines,
+        },
+      });
+      setIqcLineInputs({});
+      setIqcDefectDesc('');
+      setIqcRemark('');
+    } else {
+      if (scannedEntries.length === 0) {
+        scanner.setErrorFeedback(
+          '请先扫描条码/容器，或点击明细行「无码手填」录入收货数量',
+          { category: 'validation', showOverlay: false },
+        );
+        return;
+      }
+
+      const activeDoc = selectedDoc;
+      const modeLabel = MODE_OPTIONS.find((m) => m.mode === mode)?.label ?? '采购作业';
+      const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
+        warehouseId,
+        locationId,
+        sourcePage: activeDoc.docType || sourceDocType,
+        sourceId: activeDoc.id,
+        allowAutoGenerateUnit: true,
+      });
+
+      enqueueOffline({
+        actionLabel: `${modeLabel} (${activeDoc.docNo})`,
+        summary: `${activeDoc.docNo} · ${scannedEntries.length} 条明细`,
+        method: 'POST',
+        endpoint: `/pda/documents/${encodeURIComponent(mode)}/submit`,
+        body: {
+          sourceDocNo: activeDoc.docNo,
+          partnerId: activeDoc.partnerId,
+          warehouseId: warehouseId ?? activeDoc.warehouseId,
+          submitAndExecute: true,
+          lines,
+          barcodes,
+        },
+      });
+      setScannedEntries([]);
+      setManualLine(null);
+    }
+
+    setSelectedDoc(null);
+    draft.clearDraft();
+    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.focusInput();
   };
 
   const handleReprintAllGenerated = async () => {
@@ -782,7 +870,10 @@ export default function PurchaseWorkPage() {
         }
       }
     } catch (err) {
-      scanner.setErrorFeedback(err instanceof Error ? err.message : '批量补打请求失败');
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '批量补打请求失败', {
+        category: 'submit',
+        showOverlay: false,
+      });
     } finally {
       setBatchPrinting(false);
     }
@@ -1407,6 +1498,7 @@ export default function PurchaseWorkPage() {
         confirmedFromQuery={submitState.confirmedFromQuery}
         disabled={!selectedDoc}
         onSubmit={handleSubmit}
+        onOfflineEnqueue={handleOfflineEnqueue}
         onQueryResult={() => void submitState.queryResult()}
         onConfirmReset={submitState.confirmReset}
         docNo={submitState.docNo}

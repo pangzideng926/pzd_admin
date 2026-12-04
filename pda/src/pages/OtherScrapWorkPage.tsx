@@ -7,6 +7,7 @@ import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
 import { pdaApi } from '@/core/pdaHttp';
+import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import {
   buildSubmitPayloadFromEntries,
   getScannedContainers,
@@ -97,6 +98,7 @@ export default function OtherScrapWorkPage() {
   const [reason, setReason] = useState(() => draft.initialDraft?.reason ?? '');
 
   const submitState = usePdaSubmit({ actionLabel: '其他出入与报废提交' });
+  const enqueueOffline = usePdaOfflineQueueStore((s) => s.enqueue);
 
   const saveDraft = draft.saveDraft;
   useEffect(() => {
@@ -225,7 +227,10 @@ export default function OtherScrapWorkPage() {
       }
       scanner.focusInput();
     } catch (err) {
-      scanner.setErrorFeedback(err instanceof Error ? err.message : '加载单据失败');
+      scanner.setErrorFeedback(err instanceof Error ? err.message : '加载单据失败', {
+        category: 'submit',
+        showOverlay: false,
+      });
     }
   };
 
@@ -256,6 +261,27 @@ export default function OtherScrapWorkPage() {
           .filter((e) => Boolean(e.barcodeCode))
           .map((e) => e.barcodeCode),
       });
+
+      const isLotMaterialOutbound =
+        (mode === 'oth_out' || mode === 'inv_scrap') &&
+        ((res.kind === 'material' &&
+          res.material?.controlType?.toLowerCase() === 'lot') ||
+          res.errorCode === 'lot_required');
+
+      if (isLotMaterialOutbound) {
+        const matLabel = res.material?.code || res.material?.name || value;
+        scanner.setErrorFeedback(
+          `物料 ${matLabel} 为批次管控，请直接扫描批次条码或批号`,
+          {
+            errorCode: 'lot_required',
+            guidance:
+              '出库/报废作业不允许空批号提交批次管控物料，请扫描批次条码（L-...）或批号。',
+            rawValue: value,
+            showOverlay: false,
+          },
+        );
+        return;
+      }
 
       if (!res.valid) {
         scanner.setErrorFeedback(res.reason || '扫码校验失败', {
@@ -314,9 +340,27 @@ export default function OtherScrapWorkPage() {
     reason.trim() ||
     (selectedReasonPreset && selectedReasonPreset !== '其他' ? selectedReasonPreset : '');
 
+  const validateScrapReason = (): boolean => {
+    if (mode !== 'inv_scrap') return true;
+    if (selectedReasonPreset === '其他' && !reason.trim()) {
+      scanner.setErrorFeedback('已选择「其他」，请填写具体报废原因说明', {
+        category: 'validation',
+        showOverlay: false,
+      });
+      return false;
+    }
+    if (!effectiveScrapReason) {
+      scanner.setErrorFeedback('请选择报废原因预设或填写具体报废原因说明', {
+        category: 'validation',
+        showOverlay: false,
+      });
+      return false;
+    }
+    return true;
+  };
+
   const handleSubmit = () => {
-    if (mode === 'inv_scrap' && !effectiveScrapReason) {
-      scanner.setErrorFeedback('请选择报废类型或填写具体报废原因说明');
+    if (!validateScrapReason()) {
       return;
     }
 
@@ -351,7 +395,10 @@ export default function OtherScrapWorkPage() {
     }
 
     if (scannedEntries.length === 0) {
-      scanner.setErrorFeedback('请先扫描条码或容器');
+      scanner.setErrorFeedback('请先扫描条码或容器', {
+        category: 'validation',
+        showOverlay: false,
+      });
       return;
     }
 
@@ -415,6 +462,105 @@ export default function OtherScrapWorkPage() {
       scanner.focusInput();
       return res;
     }, modeLabel);
+  };
+
+  const handleOfflineEnqueue = () => {
+    if (!validateScrapReason()) {
+      return;
+    }
+
+    if (mode === 'inv_scrap' && selectedApply && selectedApply.docType === 'inv_scrap') {
+      const activeDoc = selectedApply;
+      enqueueOffline({
+        actionLabel: `审核报废 (${activeDoc.docNo})`,
+        summary: `${activeDoc.docNo} · ${effectiveScrapReason}`,
+        method: 'POST',
+        endpoint: `/pda/documents/inv_scrap/${encodeURIComponent(activeDoc.id)}/actions/Audit`,
+        body: {
+          expectedVersion: activeDoc.version,
+          reason: effectiveScrapReason,
+          payload: {
+            disposalMode,
+            toWarehouseId,
+            toLocationId,
+            scrapType,
+            scrapReason: effectiveScrapReason,
+          },
+        },
+      });
+    } else {
+      if (scannedEntries.length === 0) {
+        scanner.setErrorFeedback('请先扫描条码或容器', {
+          category: 'validation',
+          showOverlay: false,
+        });
+        return;
+      }
+
+      const activeDoc = selectedApply;
+      const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
+        warehouseId,
+        locationId,
+        toWarehouseId:
+          mode === 'inv_scrap' && disposalMode === 'scrap_transfer_in'
+            ? toWarehouseId
+            : undefined,
+        toLocationId:
+          mode === 'inv_scrap' && disposalMode === 'scrap_transfer_in'
+            ? toLocationId
+            : undefined,
+        sourcePage: activeDoc?.docType,
+        sourceId: activeDoc?.id,
+        allowAutoGenerateUnit: mode === 'oth_in',
+      });
+
+      const isScrapPendingApproval = mode === 'inv_scrap' && scrapRequireApproval;
+      const modeLabel =
+        mode === 'oth_in'
+          ? '其他入库'
+          : mode === 'oth_out'
+            ? '其他出库'
+            : isScrapPendingApproval
+              ? '报废草稿提交'
+              : '报废执行';
+
+      enqueueOffline({
+        actionLabel: activeDoc ? `${modeLabel} (${activeDoc.docNo})` : modeLabel,
+        summary: `${activeDoc?.docNo ?? '无源作业'} · ${scannedEntries.length} 条明细`,
+        method: 'POST',
+        endpoint: `/pda/documents/${encodeURIComponent(mode)}/submit`,
+        body: {
+          sourceDocType: activeDoc?.docType,
+          sourceDocId: activeDoc?.id,
+          warehouseId: warehouseId ?? activeDoc?.warehouseId,
+          toWarehouseId:
+            mode === 'inv_scrap' && disposalMode === 'scrap_transfer_in'
+              ? toWarehouseId
+              : undefined,
+          noSource: !activeDoc,
+          submitAndExecute: mode === 'inv_scrap' ? !scrapRequireApproval : true,
+          remark: mode === 'inv_scrap' ? effectiveScrapReason : reason.trim() || undefined,
+          extraFields:
+            mode === 'inv_scrap'
+              ? {
+                  disposal_mode: disposalMode,
+                  scrap_type: scrapType,
+                  scrap_reason: effectiveScrapReason,
+                }
+              : { biz_reason: reason.trim() || 'PDA 现场作业' },
+          lines,
+          barcodes,
+        },
+      });
+    }
+
+    setScannedEntries([]);
+    setSelectedApply(null);
+    setSelectedReasonPreset('');
+    setReason('');
+    draft.clearDraft();
+    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.focusInput();
   };
 
   return (
@@ -569,7 +715,9 @@ export default function OtherScrapWorkPage() {
               data-testid="scrap-reason-section"
               className="space-y-2 rounded-lg border border-red-200 bg-red-50/40 p-2.5"
             >
-              <div className="text-xs font-bold text-red-900">报废类型与原因（必选/必填）</div>
+              <div className="text-xs font-bold text-red-900">
+                报废类型与原因（请选择预设原因，选「其他」须补充说明）
+              </div>
 
               <div className="grid grid-cols-3 gap-1.5">
                 {SCRAP_REASON_PRESETS.map((preset) => (
@@ -607,9 +755,16 @@ export default function OtherScrapWorkPage() {
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 onBlur={scanner.focusInputIfNotEditing}
-                placeholder="请补充具体报废原因说明（必填）"
+                placeholder={
+                  selectedReasonPreset === '其他'
+                    ? '已选「其他」，请填写具体报废原因说明（必填）'
+                    : '请选择预设原因（选「其他」须补充说明）'
+                }
                 className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
               />
+              <div className="text-[11px] text-slate-600">
+                请选择预设原因（选「其他」须补充说明）
+              </div>
             </div>
           </>
         ) : (
@@ -656,6 +811,7 @@ export default function OtherScrapWorkPage() {
         notFoundConfirmed={submitState.notFoundConfirmed}
         confirmedFromQuery={submitState.confirmedFromQuery}
         onSubmit={handleSubmit}
+        onOfflineEnqueue={handleOfflineEnqueue}
         onQueryResult={() => void submitState.queryResult()}
         onConfirmReset={submitState.confirmReset}
         docNo={submitState.docNo}

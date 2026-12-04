@@ -8,6 +8,7 @@ import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
 import { pdaApi } from '@/core/pdaHttp';
 import { formatControlTypeLabel } from '@/core/pdaLabels';
+import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import {
   buildSubmitPayloadFromEntries,
   getScannedContainers,
@@ -80,6 +81,7 @@ export default function SalesWorkPage() {
   const [lotPickQty, setLotPickQty] = useState('');
 
   const submitState = usePdaSubmit({ actionLabel: '销售仓储作业提交' });
+  const enqueueOffline = usePdaOfflineQueueStore((s) => s.enqueue);
 
   const saveDraft = draft.saveDraft;
   useEffect(() => {
@@ -195,7 +197,10 @@ export default function SalesWorkPage() {
         if (detail.warehouseId) setWarehouseId(detail.warehouseId);
         scanner.focusInput();
       } catch (err) {
-        scanner.setErrorFeedback(err instanceof Error ? err.message : '加载单据失败');
+        scanner.setErrorFeedback(err instanceof Error ? err.message : '加载单据失败', {
+          category: 'submit',
+          showOverlay: false,
+        });
       }
     },
     [scanner, todoDocType],
@@ -208,6 +213,8 @@ export default function SalesWorkPage() {
         line.materialId,
         warehouseId ?? selectedDoc?.warehouseId ?? undefined,
         keyword?.trim() || undefined,
+        selectedDoc?.docType || todoDocType,
+        selectedDoc?.id,
       );
       const items = Array.isArray(list) ? list : [];
       setAvailableLots(items);
@@ -225,6 +232,7 @@ export default function SalesWorkPage() {
       setAvailableLots([]);
       setSelectedLot(null);
       scanner.setErrorFeedback(err instanceof Error ? err.message : '加载可用批次失败', {
+        category: 'submit',
         showOverlay: false,
       });
     } finally {
@@ -242,18 +250,24 @@ export default function SalesWorkPage() {
 
   const confirmLotPick = () => {
     if (!lotPickerLine || !selectedLot) {
-      scanner.setErrorFeedback('请先选择可用批次', { showOverlay: false });
+      scanner.setErrorFeedback('请先选择可用批次', {
+        category: 'validation',
+        showOverlay: false,
+      });
       return;
     }
     const qtyNum = Number(lotPickQty);
     if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
-      scanner.setErrorFeedback('出库数量必须大于 0', { showOverlay: false });
+      scanner.setErrorFeedback('出库数量必须大于 0', {
+        category: 'validation',
+        showOverlay: false,
+      });
       return;
     }
     if (qtyNum > selectedLot.available) {
       scanner.setErrorFeedback(
         `出库数量 ${qtyNum} 不能超过批次「${selectedLot.lotNo}」可用量 ${selectedLot.available}`,
-        { showOverlay: false },
+        { category: 'validation', showOverlay: false },
       );
       return;
     }
@@ -361,6 +375,40 @@ export default function SalesWorkPage() {
           .map((e) => e.barcodeCode),
       });
 
+      const isLotMaterialScan =
+        mode !== 'sal_return' &&
+        ((res.kind === 'material' &&
+          res.material?.controlType?.toLowerCase() === 'lot') ||
+          res.errorCode === 'lot_required');
+
+      if (isLotMaterialScan) {
+        const matchedLine = selectedDoc?.lines.find(
+          (l) =>
+            (res.material?.id && l.materialId === res.material.id) ||
+            (l.materialCode &&
+              l.materialCode.toLowerCase() === value.trim().toLowerCase()),
+        );
+        if (matchedLine) {
+          openLotPicker(matchedLine);
+        }
+        const matLabel =
+          res.material?.code ||
+          res.material?.name ||
+          matchedLine?.materialCode ||
+          value;
+        scanner.setErrorFeedback(
+          `物料 ${matLabel} 为批次管控，请在下方选择在库批次或扫描批次标签`,
+          {
+            errorCode: 'lot_required',
+            guidance:
+              '请在下方「选批出库」选择在库批次，或直接扫描批次条码/批号。',
+            rawValue: value,
+            showOverlay: false,
+          },
+        );
+        return;
+      }
+
       if (!res.valid) {
         scanner.setErrorFeedback(res.reason || '扫码校验失败', {
           errorCode: res.errorCode ?? undefined,
@@ -432,7 +480,10 @@ export default function SalesWorkPage() {
 
   const handleSubmit = () => {
     if (scannedEntries.length === 0 && mode !== 'delivery_exec') {
-      scanner.setErrorFeedback('请先扫描出库/退货条码或批号');
+      scanner.setErrorFeedback('请先扫描出库/退货条码或批号', {
+        category: 'validation',
+        showOverlay: false,
+      });
       return;
     }
 
@@ -513,6 +564,85 @@ export default function SalesWorkPage() {
       scanner.focusInput();
       return res;
     }, mode === 'sal_return' ? '销售退货入库' : '按单直接发货');
+  };
+
+  const handleOfflineEnqueue = () => {
+    if (scannedEntries.length === 0 && mode !== 'delivery_exec') {
+      scanner.setErrorFeedback('请先扫描出库/退货条码或批号', {
+        category: 'validation',
+        showOverlay: false,
+      });
+      return;
+    }
+
+    if (mode === 'delivery_exec' && selectedDoc) {
+      const activeDoc = selectedDoc;
+      const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
+        warehouseId,
+        locationId,
+        sourcePage: activeDoc.docType,
+        sourceId: activeDoc.id,
+        preferItemLocation: true,
+      });
+      enqueueOffline({
+        actionLabel: `发货单审核出库 (${activeDoc.docNo})`,
+        summary: `${activeDoc.docNo} · ${scannedEntries.length} 条已扫明细`,
+        method: 'POST',
+        endpoint: `/pda/documents/sal_delivery/${encodeURIComponent(activeDoc.id)}/actions/Audit`,
+        body: {
+          expectedVersion: activeDoc.version,
+          allowFifoOverride,
+          overrideReason: allowFifoOverride ? overrideReason : undefined,
+          payload:
+            scannedEntries.length > 0
+              ? {
+                  barcodes: barcodes.length > 0 ? barcodes : undefined,
+                  lines: lines.length > 0 ? lines : undefined,
+                }
+              : undefined,
+        },
+      });
+    } else {
+      const activeDoc = selectedDoc;
+      const targetDocType = mode === 'sal_return' ? 'sal_return' : 'sal_delivery';
+      const { lines, barcodes } = buildSubmitPayloadFromEntries(scannedEntries, {
+        warehouseId,
+        locationId,
+        sourcePage: activeDoc?.docType ?? undefined,
+        sourceId: activeDoc?.id,
+        allowAutoGenerateUnit: mode === 'sal_return',
+        preferItemLocation: mode !== 'sal_return',
+      });
+      const label = mode === 'sal_return' ? '销售退货入库' : '按单直接发货';
+      enqueueOffline({
+        actionLabel: activeDoc ? `${label} (${activeDoc.docNo})` : label,
+        summary: `${activeDoc?.docNo ?? '无源退货'} · ${scannedEntries.length} 条明细`,
+        method: 'POST',
+        endpoint: `/pda/documents/${encodeURIComponent(targetDocType)}/submit`,
+        body: {
+          sourceDocNo: activeDoc?.docNo,
+          partnerId: activeDoc?.partnerId,
+          warehouseId: warehouseId ?? activeDoc?.warehouseId,
+          noSource: mode === 'sal_return' && !activeDoc,
+          submitAndExecute: true,
+          extraFields: allowFifoOverride
+            ? { allowFifoOverride: true, overrideReason }
+            : undefined,
+          lines,
+          barcodes,
+        },
+      });
+    }
+
+    setScannedEntries([]);
+    setSelectedDoc(null);
+    setLotPickerLine(null);
+    setSelectedLot(null);
+    setAllowFifoOverride(false);
+    setOverrideReason('');
+    draft.clearDraft();
+    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.focusInput();
   };
 
   return (
@@ -731,8 +861,18 @@ export default function SalesWorkPage() {
                         }`}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="font-mono font-bold text-slate-900">
-                            {lot.lotNo}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono font-bold text-slate-900">
+                              {lot.lotNo}
+                            </span>
+                            {(lot.reservedForSourceQty ?? 0) > 0 ? (
+                              <span
+                                data-testid={`sales-lot-reserved-${lot.lotNo}`}
+                                className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800"
+                              >
+                                本单预留 {lot.reservedForSourceQty}
+                              </span>
+                            ) : null}
                           </div>
                           <div className="text-[11px] text-slate-600">
                             {lot.warehouseName || lot.warehouseCode || '-'} /{' '}
@@ -868,6 +1008,7 @@ export default function SalesWorkPage() {
         confirmedFromQuery={submitState.confirmedFromQuery}
         disabled={mode === 'delivery_exec' && !selectedDoc}
         onSubmit={handleSubmit}
+        onOfflineEnqueue={handleOfflineEnqueue}
         onQueryResult={() => void submitState.queryResult()}
         onConfirmReset={submitState.confirmReset}
         docNo={submitState.docNo}

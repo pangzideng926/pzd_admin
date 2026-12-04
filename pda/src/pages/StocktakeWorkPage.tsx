@@ -5,6 +5,7 @@ import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
 import { pdaApi } from '@/core/pdaHttp';
+import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import { usePdaScanner } from '@/core/pdaScanner';
 import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
 import { usePdaDraft } from '@/core/usePdaDraft';
@@ -23,6 +24,8 @@ const DIFF_REASON_PRESETS = ['账实不符', '损耗/破损', '漏记单据', '�
 interface PendingDiffDocState {
   id: string;
   docNo: string;
+  sourceDocNo?: string | null;
+  version?: number;
   diffReason: string;
   auditedDocNo?: string | null;
 }
@@ -127,6 +130,7 @@ export default function StocktakeWorkPage() {
   });
 
   const [plans, setPlans] = useState<PdaTodoDocDto[]>([]);
+  const [diffDocs, setDiffDocs] = useState<PdaTodoDocDto[]>([]);
   const [selectedPlan, setSelectedPlan] = useState<PdaDocumentDetailDto | null>(
     () => draft.initialDraft?.selectedPlan ?? null,
   );
@@ -158,6 +162,7 @@ export default function StocktakeWorkPage() {
 
   const submitState = usePdaSubmit({ actionLabel: '盘点录入提交' });
   const auditSubmitState = usePdaSubmit({ actionLabel: '盘点差异单审核' });
+  const enqueueOffline = usePdaOfflineQueueStore((s) => s.enqueue);
 
   const saveDraft = draft.saveDraft;
   useEffect(() => {
@@ -181,28 +186,44 @@ export default function StocktakeWorkPage() {
     selectedPlan,
   ]);
 
-  const loadPlans = useCallback(async (): Promise<PdaTodoDocDto[]> => {
-    try {
-      const list = await pdaApi.getTodos('stk_plan');
-      const items = Array.isArray(list) ? list : [];
-      setPlans(items);
-      return items;
-    } catch {
-      setPlans([]);
-      return [];
-    }
+  const loadPlansAndDiffs = useCallback(async (): Promise<{
+    plans: PdaTodoDocDto[];
+    diffs: PdaTodoDocDto[];
+  }> => {
+    const [planList, diffList] = await Promise.all([
+      pdaApi.getTodos('stk_plan').catch(() => []),
+      pdaApi.getTodos('stk_diff').catch(() => []),
+    ]);
+    const nextPlans = (Array.isArray(planList) ? planList : []).filter(
+      (p) => !p.docType || p.docType === 'stk_plan',
+    );
+    const nextDiffs = (Array.isArray(diffList) ? diffList : []).filter(
+      (d) => !d.docType || d.docType === 'stk_diff',
+    );
+    setPlans(nextPlans);
+    setDiffDocs(nextDiffs);
+    return { plans: nextPlans, diffs: nextDiffs };
   }, []);
 
   useEffect(() => {
     let cancelled = false;
-    pdaApi
-      .getTodos('stk_plan')
-      .then((list) => {
-        if (!cancelled) setPlans(Array.isArray(list) ? list : []);
-      })
-      .catch(() => {
-        if (!cancelled) setPlans([]);
-      });
+    Promise.all([
+      pdaApi.getTodos('stk_plan').catch(() => []),
+      pdaApi.getTodos('stk_diff').catch(() => []),
+    ]).then(([planList, diffList]) => {
+      if (!cancelled) {
+        setPlans(
+          (Array.isArray(planList) ? planList : []).filter(
+            (p) => !p.docType || p.docType === 'stk_plan',
+          ),
+        );
+        setDiffDocs(
+          (Array.isArray(diffList) ? diffList : []).filter(
+            (d) => !d.docType || d.docType === 'stk_diff',
+          ),
+        );
+      }
+    });
     return () => {
       cancelled = true;
     };
@@ -254,10 +275,39 @@ export default function StocktakeWorkPage() {
       } catch (err) {
         scanner.setErrorFeedback(
           err instanceof Error ? err.message : '加载盘点计划失败',
+          { category: 'submit', showOverlay: false },
         );
       }
     },
     [auditSubmitState, isRecount, scanner],
+  );
+
+  const handleSelectDiffDoc = useCallback(
+    async (diff: PdaTodoDocDto) => {
+      let detail: PdaDocumentDetailDto | null = null;
+      try {
+        detail = await pdaApi.getDocument('stk_diff', diff.id);
+      } catch {
+        detail = null;
+      }
+      const existingReason =
+        readExtraFieldString(detail?.extraFields, ['diff_reason', 'diffReason']) ??
+        readExtraFieldString(diff.extraFields, ['diff_reason', 'diffReason']) ??
+        detail?.remark ??
+        diff.remark ??
+        '';
+      setPendingDiffDoc({
+        id: diff.id,
+        docNo: detail?.docNo || diff.docNo,
+        sourceDocNo: detail?.sourceDocNo ?? diff.sourceDocNo ?? null,
+        version: detail?.version ?? diff.version,
+        diffReason: existingReason,
+      });
+      setAuditDiffReason(existingReason);
+      auditSubmitState.clearFeedback();
+      scanner.focusInput();
+    },
+    [auditSubmitState, scanner],
   );
 
   const handleScanValue = async (value: string) => {
@@ -390,8 +440,8 @@ export default function StocktakeWorkPage() {
     scanHandlerRef.current = handleScanValue;
   });
 
-  const handleSubmit = () => {
-    if (!selectedPlan) return;
+  const buildStocktakeCountRequest = (): PdaStocktakeCountRequest | null => {
+    if (!selectedPlan) return null;
 
     const items: PdaStocktakeCountItem[] = selectedPlan.lines
       .filter((line) => counts[line.id] !== undefined && counts[line.id] !== '')
@@ -407,18 +457,28 @@ export default function StocktakeWorkPage() {
       });
 
     if (items.length === 0) {
-      scanner.setErrorFeedback('请至少录入一行的盘点实盘数量');
-      return;
+      scanner.setErrorFeedback('请至少录入一行的盘点实盘数量', {
+        category: 'validation',
+        showOverlay: false,
+      });
+      return null;
     }
 
     const trimmedHeaderReason = headerDiffReason.trim();
-    const requestPayload: PdaStocktakeCountRequest = {
+    return {
       ...(selectedPlan.version !== undefined ? { expectedVersion: selectedPlan.version } : {}),
       ...(trimmedHeaderReason ? { diffReason: trimmedHeaderReason } : {}),
       lines: items,
       submit: true,
     };
+  };
 
+  const handleSubmit = () => {
+    if (!selectedPlan) return;
+    const requestPayload = buildStocktakeCountRequest();
+    if (!requestPayload) return;
+
+    const trimmedHeaderReason = headerDiffReason.trim();
     const submittedPlanDocNo = selectedPlan.docNo;
     void submitState.submit(async (key) => {
       const submittedPlanId = selectedPlan.id;
@@ -428,6 +488,7 @@ export default function StocktakeWorkPage() {
         setPendingDiffDoc({
           id: diffInfo.diffDocId,
           docNo: diffInfo.diffDocNo,
+          sourceDocNo: submittedPlanDocNo,
           diffReason: trimmedHeaderReason,
         });
         setAuditDiffReason(trimmedHeaderReason);
@@ -437,7 +498,7 @@ export default function StocktakeWorkPage() {
       }
 
       draft.clearDraft();
-      const nextPlans = await loadPlans();
+      const { plans: nextPlans } = await loadPlansAndDiffs();
       if (!nextPlans.some((p) => p.id === submittedPlanId)) {
         setSelectedPlan(null);
         setCounts({});
@@ -451,6 +512,29 @@ export default function StocktakeWorkPage() {
     }, `盘点提交 (${submittedPlanDocNo})`);
   };
 
+  const handleOfflineEnqueue = () => {
+    if (!selectedPlan) return;
+    const requestPayload = buildStocktakeCountRequest();
+    if (!requestPayload) return;
+
+    enqueueOffline({
+      actionLabel: `盘点提交 (${selectedPlan.docNo})`,
+      summary: `${selectedPlan.docNo} · ${requestPayload.lines.length} 行实盘`,
+      method: 'POST',
+      endpoint: `/pda/stocktake/${encodeURIComponent(selectedPlan.id)}/count`,
+      body: requestPayload,
+    });
+    setSelectedPlan(null);
+    setCounts({});
+    countsRef.current = {};
+    setActiveLineId(null);
+    setHeaderDiffReason('');
+    setLineDiffReasons({});
+    draft.clearDraft();
+    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.focusInput();
+  };
+
   const handleAuditDiff = () => {
     if (!pendingDiffDoc) return;
     const trimmedReason = auditDiffReason.trim();
@@ -459,6 +543,9 @@ export default function StocktakeWorkPage() {
       const res = await pdaApi.auditStocktakeDiff(
         pendingDiffDoc.id,
         {
+          ...(pendingDiffDoc.version !== undefined
+            ? { expectedVersion: pendingDiffDoc.version }
+            : {}),
           ...(trimmedReason ? { diffReason: trimmedReason } : {}),
         },
         key,
@@ -468,6 +555,7 @@ export default function StocktakeWorkPage() {
         prev ? { ...prev, diffReason: trimmedReason, auditedDocNo } : prev,
       );
       scanner.setSuccessFeedback(`差异单审核成功：${auditedDocNo}`);
+      await loadPlansAndDiffs();
       scanner.focusInput();
       return res;
     }, `审核差异单 (${pendingDiffDoc.docNo})`);
@@ -544,7 +632,7 @@ export default function StocktakeWorkPage() {
           <span>已审核盘点计划单（{plans.length}）</span>
           <button
             type="button"
-            onClick={() => void loadPlans()}
+            onClick={() => void loadPlansAndDiffs()}
             className="inline-flex min-h-10 items-center rounded-lg px-3 py-2 text-amber-700 hover:bg-amber-50"
           >
             刷新
@@ -555,28 +643,88 @@ export default function StocktakeWorkPage() {
           <div className="py-2 text-center text-xs text-slate-400">暂无待盘点计划单</div>
         ) : (
           <div className="max-h-36 space-y-1.5 overflow-y-auto">
-            {plans.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => void handleSelectPlan(p)}
-                className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
-                  selectedPlan?.id === p.id
-                    ? 'border-amber-600 bg-amber-50'
-                    : 'border-slate-200 bg-slate-50'
-                }`}
-              >
-                <div>
-                  <div className="font-mono font-bold">{p.docNo}</div>
-                  <div className="text-[11px] text-slate-500">
-                    仓库 {p.warehouseName || p.warehouseId || '-'} · {p.linesCount ?? '-'} 行
+            {plans.map((p) => {
+              const planDiffNo =
+                p.diffDocNo ?? readExtraFieldString(p.extraFields, ['diff_doc_no', 'diffDocNo']);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => void handleSelectPlan(p)}
+                  className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
+                    selectedPlan?.id === p.id
+                      ? 'border-amber-600 bg-amber-50'
+                      : 'border-slate-200 bg-slate-50'
+                  }`}
+                >
+                  <div>
+                    <div className="font-mono font-bold">{p.docNo}</div>
+                    <div className="text-[11px] text-slate-500">
+                      仓库 {p.warehouseName || p.warehouseId || '-'} · {p.linesCount ?? '-'} 行
+                    </div>
+                    {planDiffNo ? (
+                      <div className="mt-0.5 text-[11px] font-semibold text-amber-700">
+                        已生成差异单 {planDiffNo}（
+                        {p.diffDocStatus === 2 ? '已审核' : '待审核'}）
+                      </div>
+                    ) : null}
                   </div>
-                </div>
-                <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold">
-                  {selectedPlan?.id === p.id ? '已选' : '选择'}
-                </span>
-              </button>
-            ))}
+                  <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold">
+                    {selectedPlan?.id === p.id ? '已选' : '选择'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div
+        data-testid="stocktake-pending-diff-list"
+        className="space-y-1.5 rounded-xl border border-amber-300 bg-white p-3 shadow-xs"
+      >
+        <div className="flex items-center justify-between text-xs font-bold text-amber-950">
+          <span>待审核盘点差异单（{diffDocs.length} 条）</span>
+          <button
+            type="button"
+            onClick={() => void loadPlansAndDiffs()}
+            className="inline-flex min-h-10 items-center rounded-lg px-3 py-2 text-amber-700 hover:bg-amber-50"
+          >
+            刷新差异单
+          </button>
+        </div>
+
+        {diffDocs.length === 0 ? (
+          <div className="py-2 text-center text-xs text-slate-400">暂无待审核盘点差异单</div>
+        ) : (
+          <div className="max-h-36 space-y-1.5 overflow-y-auto">
+            {diffDocs.map((diff) => {
+              const active = pendingDiffDoc?.id === diff.id;
+              const statusLabel = diff.docStatus === 2 ? '已审核' : '待审核';
+              return (
+                <button
+                  key={diff.id}
+                  type="button"
+                  data-testid={`stocktake-diff-todo-${diff.id}`}
+                  onClick={() => void handleSelectDiffDoc(diff)}
+                  className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
+                    active
+                      ? 'border-amber-600 bg-amber-50'
+                      : 'border-amber-200 bg-amber-50/40'
+                  }`}
+                >
+                  <div>
+                    <div className="font-mono font-bold text-amber-950">{diff.docNo}</div>
+                    <div className="text-[11px] text-slate-600">
+                      来源盘点计划：{diff.sourceDocNo || '-'} · 状态：{statusLabel}
+                    </div>
+                  </div>
+                  <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                    {active ? '已展开' : '去审核'}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
@@ -716,10 +864,17 @@ export default function StocktakeWorkPage() {
           data-testid="stocktake-diff-audit-card"
           className="space-y-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-xs shadow-xs"
         >
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-amber-950">
-              已生成盘点差异单：{pendingDiffDoc.docNo}
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <span className="font-bold text-amber-950">
+                已生成盘点差异单：{pendingDiffDoc.docNo}
+              </span>
+              {pendingDiffDoc.sourceDocNo ? (
+                <div className="mt-0.5 text-[11px] text-amber-800">
+                  来源盘点计划：{pendingDiffDoc.sourceDocNo}
+                </div>
+              ) : null}
+            </div>
             <span
               className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
                 pendingDiffDoc.auditedDocNo
@@ -793,6 +948,7 @@ export default function StocktakeWorkPage() {
         confirmedFromQuery={submitState.confirmedFromQuery}
         disabled={!selectedPlan}
         onSubmit={handleSubmit}
+        onOfflineEnqueue={handleOfflineEnqueue}
         onQueryResult={() => void submitState.queryResult()}
         onConfirmReset={submitState.confirmReset}
         docNo={submitState.docNo}
