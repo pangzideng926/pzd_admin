@@ -26,7 +26,7 @@ public sealed class SaveProdIssueLineRequest
     public string? Remark { get; set; }
 }
 
-public sealed class CreateProdIssueRequest
+public class CreateProdIssueRequest
 {
     public string? IssueNo { get; set; }
     public string IssueType { get; set; } = "issue";
@@ -39,6 +39,10 @@ public sealed class CreateProdIssueRequest
     public bool ReserveOnCreate { get; set; }
     public string? Remark { get; set; }
     public List<SaveProdIssueLineRequest> Lines { get; set; } = [];
+}
+
+public sealed class CreateAndAuditProdIssueRequest : CreateProdIssueRequest
+{
 }
 
 public sealed class UpdateProdIssueRequest
@@ -157,7 +161,7 @@ public sealed class SaveProdReturnLineRequest
     public string? Remark { get; set; }
 }
 
-public sealed class CreateProdReturnRequest
+public class CreateProdReturnRequest
 {
     public string? ReturnNo { get; set; }
     public long WorkOrderId { get; set; }
@@ -166,6 +170,11 @@ public sealed class CreateProdReturnRequest
     public bool NeedInspect { get; set; }
     public string? Remark { get; set; }
     public List<SaveProdReturnLineRequest> Lines { get; set; } = [];
+}
+
+public sealed class CreateAndAuditProdReturnRequest : CreateProdReturnRequest
+{
+    public bool AutoPassInspect { get; set; } = true;
 }
 
 public sealed class UpdateProdReturnRequest
@@ -245,6 +254,7 @@ public interface IMesMaterialService
     Task<ProdIssueDto> GetIssueByIdAsync(long id, CancellationToken ct = default);
     Task<IReadOnlyList<IssuePullCandidateLineDto>> GetIssuePullCandidatesAsync(long workOrderId, CancellationToken ct = default);
     Task<ProdIssueDto> CreateIssueAsync(CreateProdIssueRequest request, CancellationToken ct = default);
+    Task<ProdIssueDto> CreateAndAuditIssueAsync(CreateAndAuditProdIssueRequest request, CancellationToken ct = default);
     Task<ProdIssueDto> UpdateIssueAsync(long id, UpdateProdIssueRequest request, CancellationToken ct = default);
     Task DeleteIssueAsync(long id, CancellationToken ct = default);
     Task<ProdIssueDto> ReserveIssueAsync(long id, CancellationToken ct = default);
@@ -255,6 +265,7 @@ public interface IMesMaterialService
     Task<PagedResult<ProdReturnDto>> GetReturnsAsync(ProdReturnQuery query, CancellationToken ct = default);
     Task<ProdReturnDto> GetReturnByIdAsync(long id, CancellationToken ct = default);
     Task<ProdReturnDto> CreateReturnAsync(CreateProdReturnRequest request, CancellationToken ct = default);
+    Task<ProdReturnDto> CreateAndAuditReturnAsync(CreateAndAuditProdReturnRequest request, CancellationToken ct = default);
     Task<ProdReturnDto> UpdateReturnAsync(long id, UpdateProdReturnRequest request, CancellationToken ct = default);
     Task DeleteReturnAsync(long id, CancellationToken ct = default);
     Task<ProdReturnDto> InspectReturnAsync(long id, InspectProdReturnRequest request, CancellationToken ct = default);

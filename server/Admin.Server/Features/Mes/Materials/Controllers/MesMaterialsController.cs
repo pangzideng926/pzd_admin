@@ -46,6 +46,15 @@ public sealed class MesMaterialsController(
         CancellationToken ct)
         => ApiResult.Ok(await materialService.CreateIssueAsync(request, ct));
 
+    [HttpPost("materials/issues/create-and-audit")]
+    [Permission(MesMaterialPermissions.IssueCreate)]
+    [Permission(MesMaterialPermissions.IssueAudit)]
+    [OpLog("创建并审核过账生产领/补料单", "生产制造")]
+    public async Task<ApiResult<ProdIssueDto>> CreateAndAuditIssue(
+        [FromBody] CreateAndAuditProdIssueRequest request,
+        CancellationToken ct)
+        => ApiResult.Ok(await materialService.CreateAndAuditIssueAsync(request, ct));
+
     [HttpPut("materials/issues/{id:long}")]
     [Permission(MesMaterialPermissions.IssueUpdate)]
     [OpLog("编辑生产领/补料单", "生产制造")]
@@ -112,6 +121,15 @@ public sealed class MesMaterialsController(
         [FromBody] CreateProdReturnRequest request,
         CancellationToken ct)
         => ApiResult.Ok(await materialService.CreateReturnAsync(request, ct));
+
+    [HttpPost("materials/returns/create-and-audit")]
+    [Permission(MesMaterialPermissions.ReturnCreate)]
+    [Permission(MesMaterialPermissions.ReturnAudit)]
+    [OpLog("创建并审核入库生产退料单", "生产制造")]
+    public async Task<ApiResult<ProdReturnDto>> CreateAndAuditReturn(
+        [FromBody] CreateAndAuditProdReturnRequest request,
+        CancellationToken ct)
+        => ApiResult.Ok(await materialService.CreateAndAuditReturnAsync(request, ct));
 
     [HttpPut("materials/returns/{id:long}")]
     [Permission(MesMaterialPermissions.ReturnUpdate)]

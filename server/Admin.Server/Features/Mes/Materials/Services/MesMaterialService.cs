@@ -1,3 +1,4 @@
+using System.Globalization;
 using Admin.Framework.Auth;
 using Admin.Framework.DataScope;
 using Admin.Framework.Persistence;
@@ -198,6 +199,57 @@ public sealed class MesMaterialService(
         var tenantId = MesMaterialHelper.ResolveTenantId(currentTenant, currentUser);
         await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
 
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var userId = currentUser.UserId ?? 0;
+        var (issue, builtLines) = await PrepareIssueEntitiesAsync(tenantId, request, userId, now, ct);
+
+        await dbLockManager.ExecuteImmediateAsync(db, async () =>
+        {
+            await InsertIssueCoreAsync(tenantId, issue, builtLines, request.ReserveOnCreate, userId, now, ct);
+        }, ct);
+
+        return await GetIssueByIdAsync(issue.Id, ct);
+    }
+
+    public async Task<ProdIssueDto> CreateAndAuditIssueAsync(
+        CreateAndAuditProdIssueRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var tenantId = MesMaterialHelper.ResolveTenantId(currentTenant, currentUser);
+        await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var userId = currentUser.UserId ?? 0;
+        var (issue, builtLines) = await PrepareIssueEntitiesAsync(tenantId, request, userId, now, ct);
+
+        var auditRequest = new AuditProdIssueRequest
+        {
+            OverIssueAuthorizedBy = request.OverIssueAuthorizedBy,
+            OverIssueReason = request.OverIssueReason,
+            Remark = request.Remark
+        };
+
+        await dbLockManager.ExecuteImmediateAsync(db, async () =>
+        {
+            await InsertIssueCoreAsync(tenantId, issue, builtLines, request.ReserveOnCreate, userId, now, ct);
+            var pendingWoUpdates = await AuditIssueCoreAsync(tenantId, issue.Id, auditRequest, userId, now, ct);
+            foreach (var woUpdate in pendingWoUpdates)
+            {
+                await workOrderService.ApplyMaterialIssueAsync(woUpdate, ct);
+            }
+        }, ct);
+
+        return await GetIssueByIdAsync(issue.Id, ct);
+    }
+
+    private async Task<(MesProdIssue Issue, List<MesProdIssueLine> Lines)> PrepareIssueEntitiesAsync(
+        long tenantId,
+        CreateProdIssueRequest request,
+        long userId,
+        DateTime now,
+        CancellationToken ct)
+    {
         if (!MesProdIssueTypes.IsValid(request.IssueType))
         {
             throw new BizException($"无效的领料单类型 '{request.IssueType}'", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
@@ -281,10 +333,7 @@ public sealed class MesMaterialService(
                 ct);
         }
 
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var userId = currentUser.UserId ?? 0;
         var issueId = SnowFlakeSingle.Instance.NextId();
-
         var issue = new MesProdIssue
         {
             Id = issueId,
@@ -317,18 +366,25 @@ public sealed class MesMaterialService(
             line.UpdatedAt = now;
         }
 
-        await dbLockManager.ExecuteImmediateAsync(db, async () =>
+        return (issue, builtLines);
+    }
+
+    private async Task InsertIssueCoreAsync(
+        long tenantId,
+        MesProdIssue issue,
+        List<MesProdIssueLine> builtLines,
+        bool reserveOnCreate,
+        long userId,
+        DateTime now,
+        CancellationToken ct)
+    {
+        await db.Insertable(issue).ExecuteCommandAsync(ct);
+        await db.Insertable(builtLines).ExecuteCommandAsync(ct);
+
+        if (reserveOnCreate && await reservationService.IsReservationEnabledAsync(tenantId, issue.WarehouseId, ct))
         {
-            await db.Insertable(issue).ExecuteCommandAsync(ct);
-            await db.Insertable(builtLines).ExecuteCommandAsync(ct);
-
-            if (request.ReserveOnCreate && await reservationService.IsReservationEnabledAsync(tenantId, request.WarehouseId, ct))
-            {
-                await ReserveLinesInternalAsync(issue, builtLines, userId, now, ct);
-            }
-        }, ct);
-
-        return await GetIssueByIdAsync(issueId, ct);
+            await ReserveLinesInternalAsync(issue, builtLines, userId, now, ct);
+        }
     }
 
     public async Task<ProdIssueDto> UpdateIssueAsync(
@@ -506,199 +562,346 @@ public sealed class MesMaterialService(
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var userId = currentUser.UserId ?? 0;
 
-        var pendingWoUpdates = new List<ApplyMaterialIssueRequest>();
+        List<ApplyMaterialIssueRequest> pendingWoUpdates = [];
 
         await dbLockManager.ExecuteImmediateAsync(db, async () =>
         {
-            var issue = await RequireIssueAsync(tenantId, id, ct);
-            MesMaterialHelper.EnsureWarehouseAccess(dataScopeContext, issue.WarehouseId);
-
-            if (issue.DocStatus != MesMaterialDocStatuses.Draft)
+            pendingWoUpdates = await AuditIssueCoreAsync(tenantId, id, request, userId, now, ct);
+            foreach (var woUpdate in pendingWoUpdates)
             {
-                throw new BizException("仅草稿状态的领/补料单允许审核过账", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                await workOrderService.ApplyMaterialIssueAsync(woUpdate, ct);
+            }
+        }, ct);
+
+        return await GetIssueByIdAsync(id, ct);
+    }
+
+    private async Task<List<ApplyMaterialIssueRequest>> AuditIssueCoreAsync(
+        long tenantId,
+        long id,
+        AuditProdIssueRequest? request,
+        long userId,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var pendingWoUpdates = new List<ApplyMaterialIssueRequest>();
+        var issue = await RequireIssueAsync(tenantId, id, ct);
+        MesMaterialHelper.EnsureWarehouseAccess(dataScopeContext, issue.WarehouseId);
+
+        if (issue.DocStatus != MesMaterialDocStatuses.Draft)
+        {
+            throw new BizException("仅草稿状态的领/补料单允许审核过账", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        await MesMaterialHelper.EnsureSelfAuditAllowedAsync(paramResolver, issue.CreatedBy, userId, issue.WarehouseId, ct);
+
+        var wo = await RequireWorkOrderAsync(tenantId, issue.WorkOrderId, ct);
+        if (wo.Status is not (MesWorkOrderStatuses.Released or MesWorkOrderStatuses.InProgress))
+        {
+            throw new BizException(
+                $"工单 '{wo.WoNo}' 当前状态为 {wo.Status}，不允许领/补料过账",
+                StatusCodes.Status422UnprocessableEntity,
+                StatusCodes.Status422UnprocessableEntity);
+        }
+
+        var lines = await db.Queryable<MesProdIssueLine>()
+            .Where(l => l.TenantId == tenantId && l.IssueId == issue.Id && !l.IsDeleted)
+            .OrderBy(l => l.LineNo)
+            .ToListAsync(ct);
+
+        if (lines.Count == 0)
+        {
+            throw new BizException("领料单明细不能为空", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        foreach (var l in lines)
+        {
+            MesMaterialHelper.EnsureWarehouseAccess(dataScopeContext, l.WarehouseId);
+        }
+
+        var woMats = await db.Queryable<MesWorkOrderMaterial>()
+            .Where(m => m.TenantId == tenantId && m.WorkOrderId == wo.Id && !m.IsDeleted)
+            .ToListAsync(ct);
+
+        var woMatMap = woMats.ToDictionary(m => m.Id);
+
+        var qtyByWoMat = new Dictionary<long, decimal>();
+        foreach (var line in lines)
+        {
+            var woMat = line.WoMaterialId is > 0 && woMatMap.TryGetValue(line.WoMaterialId.Value, out var found)
+                ? found
+                : MesMaterialHelper.ResolveWorkOrderMaterial(woMats, line.WoMaterialId, line.MaterialId);
+
+            line.WoMaterialId = woMat.Id;
+            qtyByWoMat[woMat.Id] = qtyByWoMat.GetValueOrDefault(woMat.Id, 0m) + line.Qty;
+        }
+
+        var detectedOverIssue = false;
+        foreach (var (woMatId, docQty) in qtyByWoMat)
+        {
+            var woMat = woMatMap[woMatId];
+            var netIssued = Math.Max(0m, woMat.IssuedQty - woMat.ReturnedQty);
+            if (netIssued + docQty > woMat.RequiredQty)
+            {
+                detectedOverIssue = true;
+                break;
+            }
+        }
+
+        var isOverIssue = issue.IsOverIssue || detectedOverIssue;
+        var effectiveOverReason = NormalizeOptional(request?.OverIssueReason) ?? issue.OverIssueReason;
+        var effectiveAuthBy = request?.OverIssueAuthorizedBy ?? issue.OverIssueAuthorizedBy;
+
+        if (isOverIssue)
+        {
+            if (string.IsNullOrWhiteSpace(effectiveOverReason))
+            {
+                throw new BizException("累计领料超出工单需求量，必须填写超领原因", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
             }
 
-            await MesMaterialHelper.EnsureSelfAuditAllowedAsync(paramResolver, issue.CreatedBy, userId, issue.WarehouseId, ct);
+            var currentCanAuthorize = await MesMaterialHelper.IsAdminOrHasPermissionAsync(
+                db, permissionProvider, tenantId, userId, MesMaterialPermissions.IssueOverAuthorize, ct);
 
-            var wo = await RequireWorkOrderAsync(tenantId, issue.WorkOrderId, ct);
-            if (wo.Status is not (MesWorkOrderStatuses.Released or MesWorkOrderStatuses.InProgress))
+            var explicitAuthorized = effectiveAuthBy is > 0
+                && await MesMaterialHelper.IsAdminOrHasPermissionAsync(
+                    db, permissionProvider, tenantId, effectiveAuthBy.Value, MesMaterialPermissions.IssueOverAuthorize, ct);
+
+            if (!currentCanAuthorize && !explicitAuthorized)
             {
                 throw new BizException(
-                    $"工单 '{wo.WoNo}' 当前状态为 {wo.Status}，不允许领/补料过账",
+                    $"超领未经授权：当前用户或指定授权人不具备权限 {MesMaterialPermissions.IssueOverAuthorize}",
                     StatusCodes.Status422UnprocessableEntity,
                     StatusCodes.Status422UnprocessableEntity);
             }
 
-            var lines = await db.Queryable<MesProdIssueLine>()
-                .Where(l => l.TenantId == tenantId && l.IssueId == issue.Id && !l.IsDeleted)
-                .OrderBy(l => l.LineNo)
-                .ToListAsync(ct);
-
-            if (lines.Count == 0)
+            if (currentCanAuthorize && effectiveAuthBy is not > 0)
             {
-                throw new BizException("领料单明细不能为空", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                effectiveAuthBy = userId;
             }
+        }
 
-            foreach (var l in lines)
+        await ValidateIssueLinesLotAndStockAsync(tenantId, issue, lines, ct);
+
+        var commands = lines.Select(line => PostingCommand.Out(
+            key: new InventoryDimensionKey(line.MaterialId, line.WarehouseId, line.LocationId, line.LotNo),
+            qty: line.Qty,
+            changeType: InventoryChangeTypes.ProductionIssueOutbound,
+            sourceLineId: line.Id,
+            remark: line.Remark ?? issue.Remark,
+            consumeReservationId: line.ReservationId,
+            consumeReservationSourcePage: line.ReservationId is null ? "mes_prod_issue" : null,
+            consumeReservationSourceId: line.ReservationId is null ? issue.Id : null,
+            consumeReservationSourceLineId: line.ReservationId is null ? line.Id : null)).ToList();
+
+        var postResult = await postingKernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = $"mes_prod_issue:{issue.Id}:audit:v{issue.Version}",
+            SourcePage = "mes_prod_issue",
+            SourceId = issue.Id,
+            SourceNo = issue.IssueNo,
+            Action = "audit",
+            SeqNo = issue.Version,
+            OccurredAt = now,
+            Remark = NormalizeOptional(request?.Remark) ?? issue.Remark,
+            Commands = commands
+        }, ct);
+
+        var lineSideWhId = issue.LineSideWarehouseId ?? wo.LineSideWarehouseId;
+        var moveType = issue.IssueType == MesProdIssueTypes.Supplement
+            ? MesWipMoveTypes.Supplement
+            : MesWipMoveTypes.Issue;
+
+        foreach (var line in lines)
+        {
+            pendingWoUpdates.Add(new ApplyMaterialIssueRequest
             {
-                MesMaterialHelper.EnsureWarehouseAccess(dataScopeContext, l.WarehouseId);
-            }
+                WorkOrderId = wo.Id,
+                WorkOrderMaterialId = line.WoMaterialId,
+                MaterialId = line.MaterialId,
+                IssuedQtyDelta = line.Qty
+            });
 
-            var woMats = await db.Queryable<MesWorkOrderMaterial>()
-                .Where(m => m.TenantId == tenantId && m.WorkOrderId == wo.Id && !m.IsDeleted)
-                .ToListAsync(ct);
-
-            var woMatMap = woMats.ToDictionary(m => m.Id);
-
-            var qtyByWoMat = new Dictionary<long, decimal>();
-            foreach (var line in lines)
+            await wipService.RecordWipMoveAsync(new RecordWipMoveRequest
             {
-                var woMat = line.WoMaterialId is > 0 && woMatMap.TryGetValue(line.WoMaterialId.Value, out var found)
-                    ? found
-                    : MesMaterialHelper.ResolveWorkOrderMaterial(woMats, line.WoMaterialId, line.MaterialId);
-
-                line.WoMaterialId = woMat.Id;
-                qtyByWoMat[woMat.Id] = qtyByWoMat.GetValueOrDefault(woMat.Id, 0m) + line.Qty;
-            }
-
-            var detectedOverIssue = false;
-            foreach (var (woMatId, docQty) in qtyByWoMat)
-            {
-                var woMat = woMatMap[woMatId];
-                var netIssued = Math.Max(0m, woMat.IssuedQty - woMat.ReturnedQty);
-                if (netIssued + docQty > woMat.RequiredQty)
-                {
-                    detectedOverIssue = true;
-                    break;
-                }
-            }
-
-            var isOverIssue = issue.IsOverIssue || detectedOverIssue;
-            var effectiveOverReason = NormalizeOptional(request?.OverIssueReason) ?? issue.OverIssueReason;
-            var effectiveAuthBy = request?.OverIssueAuthorizedBy ?? issue.OverIssueAuthorizedBy;
-
-            if (isOverIssue)
-            {
-                if (string.IsNullOrWhiteSpace(effectiveOverReason))
-                {
-                    throw new BizException("累计领料超出工单需求量，必须填写超领原因", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
-                }
-
-                var currentCanAuthorize = await MesMaterialHelper.IsAdminOrHasPermissionAsync(
-                    db, permissionProvider, tenantId, userId, MesMaterialPermissions.IssueOverAuthorize, ct);
-
-                var explicitAuthorized = effectiveAuthBy is > 0
-                    && await MesMaterialHelper.IsAdminOrHasPermissionAsync(
-                        db, permissionProvider, tenantId, effectiveAuthBy.Value, MesMaterialPermissions.IssueOverAuthorize, ct);
-
-                if (!currentCanAuthorize && !explicitAuthorized)
-                {
-                    throw new BizException(
-                        $"超领未经授权：当前用户或指定授权人不具备权限 {MesMaterialPermissions.IssueOverAuthorize}",
-                        StatusCodes.Status422UnprocessableEntity,
-                        StatusCodes.Status422UnprocessableEntity);
-                }
-
-                if (currentCanAuthorize && effectiveAuthBy is not > 0)
-                {
-                    effectiveAuthBy = userId;
-                }
-            }
-
-            var commands = lines.Select(line => PostingCommand.Out(
-                key: new InventoryDimensionKey(line.MaterialId, line.WarehouseId, line.LocationId, line.LotNo),
-                qty: line.Qty,
-                changeType: InventoryChangeTypes.ProductionIssueOutbound,
-                sourceLineId: line.Id,
-                remark: line.Remark ?? issue.Remark,
-                consumeReservationId: line.ReservationId,
-                consumeReservationSourcePage: line.ReservationId is null ? "mes_prod_issue" : null,
-                consumeReservationSourceId: line.ReservationId is null ? issue.Id : null,
-                consumeReservationSourceLineId: line.ReservationId is null ? line.Id : null)).ToList();
-
-            var postResult = await postingKernel.PostAsync(new PostingBatchRequest
-            {
-                IdempotencyKey = $"mes_prod_issue:{issue.Id}:audit:v{issue.Version}",
+                WorkOrderId = wo.Id,
+                MaterialId = line.MaterialId,
+                UomId = line.UomId,
+                LineSideWarehouseId = lineSideWhId,
+                MoveType = moveType,
+                Qty = line.Qty,
                 SourcePage = "mes_prod_issue",
                 SourceId = issue.Id,
                 SourceNo = issue.IssueNo,
-                Action = "audit",
-                SeqNo = issue.Version,
-                OccurredAt = now,
-                Remark = NormalizeOptional(request?.Remark) ?? issue.Remark,
-                Commands = commands
+                PostingId = postResult.PostingId,
+                Remark = line.Remark ?? issue.Remark
             }, ct);
-
-            var lineSideWhId = issue.LineSideWarehouseId ?? wo.LineSideWarehouseId;
-            var moveType = issue.IssueType == MesProdIssueTypes.Supplement
-                ? MesWipMoveTypes.Supplement
-                : MesWipMoveTypes.Issue;
-
-            foreach (var line in lines)
-            {
-                pendingWoUpdates.Add(new ApplyMaterialIssueRequest
-                {
-                    WorkOrderId = wo.Id,
-                    WorkOrderMaterialId = line.WoMaterialId,
-                    MaterialId = line.MaterialId,
-                    IssuedQtyDelta = line.Qty
-                });
-
-                await wipService.RecordWipMoveAsync(new RecordWipMoveRequest
-                {
-                    WorkOrderId = wo.Id,
-                    MaterialId = line.MaterialId,
-                    UomId = line.UomId,
-                    LineSideWarehouseId = lineSideWhId,
-                    MoveType = moveType,
-                    Qty = line.Qty,
-                    SourcePage = "mes_prod_issue",
-                    SourceId = issue.Id,
-                    SourceNo = issue.IssueNo,
-                    PostingId = postResult.PostingId,
-                    Remark = line.Remark ?? issue.Remark
-                }, ct);
-            }
-
-            issue.DocStatus = MesMaterialDocStatuses.Audited;
-            issue.IsOverIssue = isOverIssue;
-            issue.OverIssueReason = effectiveOverReason;
-            issue.OverIssueAuthorizedBy = effectiveAuthBy;
-            issue.PostingId = postResult.PostingId;
-            issue.AuditedBy = userId;
-            issue.AuditedAt = now;
-            if (!string.IsNullOrWhiteSpace(request?.Remark))
-            {
-                issue.Remark = request.Remark.Trim();
-            }
-            issue.Version += 1;
-            issue.UpdatedBy = userId;
-            issue.UpdatedAt = now;
-
-            await db.Updateable(issue)
-                .UpdateColumns(x => new
-                {
-                    x.DocStatus,
-                    x.IsOverIssue,
-                    x.OverIssueReason,
-                    x.OverIssueAuthorizedBy,
-                    x.PostingId,
-                    x.AuditedBy,
-                    x.AuditedAt,
-                    x.Remark,
-                    x.Version,
-                    x.UpdatedBy,
-                    x.UpdatedAt
-                })
-                .ExecuteCommandAsync(ct);
-        }, ct);
-
-        foreach (var woUpdate in pendingWoUpdates)
-        {
-            await workOrderService.ApplyMaterialIssueAsync(woUpdate, ct);
         }
 
-        return await GetIssueByIdAsync(id, ct);
+        issue.DocStatus = MesMaterialDocStatuses.Audited;
+        issue.IsOverIssue = isOverIssue;
+        issue.OverIssueReason = effectiveOverReason;
+        issue.OverIssueAuthorizedBy = effectiveAuthBy;
+        issue.PostingId = postResult.PostingId;
+        issue.AuditedBy = userId;
+        issue.AuditedAt = now;
+        if (!string.IsNullOrWhiteSpace(request?.Remark))
+        {
+            issue.Remark = request.Remark.Trim();
+        }
+        issue.Version += 1;
+        issue.UpdatedBy = userId;
+        issue.UpdatedAt = now;
+
+        await db.Updateable(issue)
+            .UpdateColumns(x => new
+            {
+                x.DocStatus,
+                x.IsOverIssue,
+                x.OverIssueReason,
+                x.OverIssueAuthorizedBy,
+                x.PostingId,
+                x.AuditedBy,
+                x.AuditedAt,
+                x.Remark,
+                x.Version,
+                x.UpdatedBy,
+                x.UpdatedAt
+            })
+            .ExecuteCommandAsync(ct);
+
+        return pendingWoUpdates;
+    }
+
+    private async Task ValidateIssueLinesLotAndStockAsync(
+        long tenantId,
+        MesProdIssue issue,
+        List<MesProdIssueLine> lines,
+        CancellationToken ct)
+    {
+        var matIds = lines.Select(l => l.MaterialId).Where(id => id > 0).Distinct().ToList();
+        var whIds = lines.Select(l => l.WarehouseId).Where(id => id > 0).Distinct().ToList();
+        var locIds = lines.Select(l => l.LocationId).Where(id => id > 0).Distinct().ToList();
+
+        var matMap = matIds.Count == 0
+            ? new Dictionary<long, MdMaterial>()
+            : (await db.Queryable<MdMaterial>()
+                    .Where(m => m.TenantId == tenantId && !m.IsDeleted && matIds.Contains(m.Id))
+                    .ToListAsync(ct))
+                .ToDictionary(m => m.Id);
+
+        var whMap = whIds.Count == 0
+            ? new Dictionary<long, MdWarehouse>()
+            : (await db.Queryable<MdWarehouse>()
+                    .Where(w => w.TenantId == tenantId && !w.IsDeleted && whIds.Contains(w.Id))
+                    .ToListAsync(ct))
+                .ToDictionary(w => w.Id);
+
+        var locMap = locIds.Count == 0
+            ? new Dictionary<long, MdLocation>()
+            : (await db.Queryable<MdLocation>()
+                    .Where(l => l.TenantId == tenantId && !l.IsDeleted && locIds.Contains(l.Id))
+                    .ToListAsync(ct))
+                .ToDictionary(l => l.Id);
+
+        var orderedDims = new List<(long MaterialId, long WarehouseId, long LocationId, string LotNo)>();
+        var needByDim = new Dictionary<(long MaterialId, long WarehouseId, long LocationId, string LotNo), decimal>();
+
+        foreach (var line in lines)
+        {
+            if (!matMap.TryGetValue(line.MaterialId, out var mat))
+            {
+                throw new BizException($"物料 ID {line.MaterialId} 不存在", StatusCodes.Status404NotFound, StatusCodes.Status404NotFound);
+            }
+
+            var normalizedLot = InventoryLotHelper.NormalizeLotNo(line.LotNo);
+            var controlType = MaterialControlTypes.Normalize(mat.ControlType);
+            if (string.Equals(controlType, MaterialControlTypes.Lot, StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrWhiteSpace(normalizedLot))
+            {
+                throw new BizException(
+                    $"物料「{mat.Code} {mat.Name}」为批次管控物料，领料必须指定批号",
+                    StatusCodes.Status422UnprocessableEntity,
+                    StatusCodes.Status422UnprocessableEntity);
+            }
+
+            var dimKey = (line.MaterialId, line.WarehouseId, line.LocationId, normalizedLot);
+            if (!needByDim.TryGetValue(dimKey, out var existing))
+            {
+                orderedDims.Add(dimKey);
+                needByDim[dimKey] = line.Qty;
+            }
+            else
+            {
+                needByDim[dimKey] = existing + line.Qty;
+            }
+        }
+
+        if (!db.DbMaintenance.IsAnyTable("inv_balance", false))
+        {
+            return;
+        }
+
+        var balances = await db.Queryable<InvBalance>()
+            .Where(b => b.TenantId == tenantId
+                        && !b.IsDeleted
+                        && matIds.Contains(b.MaterialId)
+                        && whIds.Contains(b.WarehouseId))
+            .ToListAsync(ct);
+
+        var balMap = balances
+            .GroupBy(b => (b.MaterialId, b.WarehouseId, b.LocationId, InventoryLotHelper.NormalizeLotNo(b.LotNo)))
+            .ToDictionary(g => g.Key, g => g.First());
+
+        var selfReservedByDim = new Dictionary<(long MaterialId, long WarehouseId, long LocationId, string LotNo), decimal>();
+        if (db.DbMaintenance.IsAnyTable("inv_reservation", false))
+        {
+            var resIds = lines.Where(l => l.ReservationId is > 0).Select(l => l.ReservationId!.Value).Distinct().ToList();
+            var reservations = await db.Queryable<InvReservation>()
+                .Where(r => r.TenantId == tenantId
+                            && !r.IsDeleted
+                            && r.Status == InventoryReservationStatuses.Active
+                            && ((r.SourcePage == "mes_prod_issue" && r.SourceId == issue.Id) || resIds.Contains(r.Id)))
+                .ToListAsync(ct);
+
+            foreach (var r in reservations)
+            {
+                var rem = r.RemainingQty;
+                if (rem <= 0m)
+                {
+                    continue;
+                }
+                var dim = (r.MaterialId, r.WarehouseId, r.LocationId, InventoryLotHelper.NormalizeLotNo(r.LotNo));
+                selfReservedByDim[dim] = selfReservedByDim.GetValueOrDefault(dim, 0m) + rem;
+            }
+        }
+
+        foreach (var dim in orderedDims)
+        {
+            var needQty = Math.Round(needByDim[dim], 6, MidpointRounding.AwayFromZero);
+            balMap.TryGetValue(dim, out var bal);
+            var selfRes = selfReservedByDim.GetValueOrDefault(dim, 0m);
+            var avail = bal is null || bal.NeedsCheck
+                ? 0m
+                : Math.Max(0m, Math.Min(bal.OnHand - bal.Locked, bal.Available + selfRes));
+            avail = Math.Round(avail, 6, MidpointRounding.AwayFromZero);
+
+            if (avail < needQty)
+            {
+                var mat = matMap[dim.MaterialId];
+                var lotDisplay = string.IsNullOrWhiteSpace(dim.LotNo) ? "无" : dim.LotNo;
+                var whName = whMap.TryGetValue(dim.WarehouseId, out var wh)
+                    ? wh.Name
+                    : dim.WarehouseId.ToString(CultureInfo.InvariantCulture);
+                var locName = locMap.TryGetValue(dim.LocationId, out var loc)
+                    ? loc.Name
+                    : dim.LocationId.ToString(CultureInfo.InvariantCulture);
+
+                throw new BizException(
+                    $"物料「{mat.Code} {mat.Name}」（批号：{lotDisplay}，仓库：{whName}，库位：{locName}）可用库存不足：当前可用 {avail:0.####}，本次领料 {needQty:0.####}",
+                    StatusCodes.Status422UnprocessableEntity,
+                    StatusCodes.Status422UnprocessableEntity);
+            }
+        }
     }
 
     public async Task<ProdIssueDto> UnauditIssueAsync(long id, CancellationToken ct = default)
@@ -926,6 +1129,54 @@ public sealed class MesMaterialService(
         var tenantId = MesMaterialHelper.ResolveTenantId(currentTenant, currentUser);
         await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
 
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var userId = currentUser.UserId ?? 0;
+        var (entity, builtLines) = await PrepareReturnEntitiesAsync(tenantId, request, autoPassInspect: false, userId, now, ct);
+
+        await dbLockManager.ExecuteImmediateAsync(db, async () =>
+        {
+            await db.Insertable(entity).ExecuteCommandAsync(ct);
+            await db.Insertable(builtLines).ExecuteCommandAsync(ct);
+        }, ct);
+
+        return await GetReturnByIdAsync(entity.Id, ct);
+    }
+
+    public async Task<ProdReturnDto> CreateAndAuditReturnAsync(
+        CreateAndAuditProdReturnRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var tenantId = MesMaterialHelper.ResolveTenantId(currentTenant, currentUser);
+        await MesFeatureGuard.EnsureMesEnabledAsync(db, tenantId, ct);
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var userId = currentUser.UserId ?? 0;
+        var (entity, builtLines) = await PrepareReturnEntitiesAsync(tenantId, request, autoPassInspect: request.AutoPassInspect, userId, now, ct);
+
+        await dbLockManager.ExecuteImmediateAsync(db, async () =>
+        {
+            await db.Insertable(entity).ExecuteCommandAsync(ct);
+            await db.Insertable(builtLines).ExecuteCommandAsync(ct);
+
+            var pendingWoUpdates = await AuditReturnCoreAsync(tenantId, entity.Id, userId, now, ct);
+            foreach (var woUpdate in pendingWoUpdates)
+            {
+                await workOrderService.ApplyMaterialIssueAsync(woUpdate, ct);
+            }
+        }, ct);
+
+        return await GetReturnByIdAsync(entity.Id, ct);
+    }
+
+    private async Task<(MesProdReturn Header, List<MesProdReturnLine> Lines)> PrepareReturnEntitiesAsync(
+        long tenantId,
+        CreateProdReturnRequest request,
+        bool autoPassInspect,
+        long userId,
+        DateTime now,
+        CancellationToken ct)
+    {
         if (request.Lines is not { Count: > 0 })
         {
             throw new BizException("退料单至少需要一条明细行", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
@@ -990,9 +1241,8 @@ public sealed class MesMaterialService(
                 ct);
         }
 
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var userId = currentUser.UserId ?? 0;
         var returnId = SnowFlakeSingle.Instance.NextId();
+        var shouldAutoInspect = request.NeedInspect && autoPassInspect;
 
         var entity = new MesProdReturn
         {
@@ -1005,7 +1255,10 @@ public sealed class MesMaterialService(
             WarehouseId = request.WarehouseId,
             LineSideWarehouseId = lineSideWhId,
             NeedInspect = request.NeedInspect,
-            InspectPassed = null,
+            InspectPassed = shouldAutoInspect ? true : null,
+            InspectedBy = shouldAutoInspect ? userId : null,
+            InspectedAt = shouldAutoInspect ? now : null,
+            InspectRemark = shouldAutoInspect ? (NormalizeOptional(request.Remark) ?? "自动质检合格") : null,
             DocStatus = MesMaterialDocStatuses.Draft,
             Remark = NormalizeOptional(request.Remark),
             Version = 1,
@@ -1024,13 +1277,7 @@ public sealed class MesMaterialService(
             line.UpdatedAt = now;
         }
 
-        await dbLockManager.ExecuteImmediateAsync(db, async () =>
-        {
-            await db.Insertable(entity).ExecuteCommandAsync(ct);
-            await db.Insertable(builtLines).ExecuteCommandAsync(ct);
-        }, ct);
-
-        return await GetReturnByIdAsync(returnId, ct);
+        return (entity, builtLines);
     }
 
     public async Task<ProdReturnDto> UpdateReturnAsync(
@@ -1206,154 +1453,164 @@ public sealed class MesMaterialService(
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var userId = currentUser.UserId ?? 0;
 
-        var pendingWoUpdates = new List<ApplyMaterialIssueRequest>();
-
         await dbLockManager.ExecuteImmediateAsync(db, async () =>
         {
-            var ret = await RequireReturnAsync(tenantId, id, ct);
-            MesMaterialHelper.EnsureWarehouseAccess(dataScopeContext, ret.WarehouseId);
-
-            if (ret.DocStatus != MesMaterialDocStatuses.Draft)
+            var pendingWoUpdates = await AuditReturnCoreAsync(tenantId, id, userId, now, ct);
+            foreach (var woUpdate in pendingWoUpdates)
             {
-                throw new BizException("仅草稿状态的退料单允许审核入库", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+                await workOrderService.ApplyMaterialIssueAsync(woUpdate, ct);
             }
+        }, ct);
 
-            await MesMaterialHelper.EnsureSelfAuditAllowedAsync(paramResolver, ret.CreatedBy, userId, ret.WarehouseId, ct);
+        return await GetReturnByIdAsync(id, ct);
+    }
 
-            if (ret.NeedInspect && ret.InspectPassed != true)
-            {
-                throw new BizException("退料单启用了退料检验且尚未检验合格，禁止审核入库", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
-            }
+    private async Task<List<ApplyMaterialIssueRequest>> AuditReturnCoreAsync(
+        long tenantId,
+        long id,
+        long userId,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var pendingWoUpdates = new List<ApplyMaterialIssueRequest>();
+        var ret = await RequireReturnAsync(tenantId, id, ct);
+        MesMaterialHelper.EnsureWarehouseAccess(dataScopeContext, ret.WarehouseId);
 
-            var wo = await RequireWorkOrderAsync(tenantId, ret.WorkOrderId, ct);
-            if (wo.Status is MesWorkOrderStatuses.Closed or MesWorkOrderStatuses.Cancelled or MesWorkOrderStatuses.Draft)
+        if (ret.DocStatus != MesMaterialDocStatuses.Draft)
+        {
+            throw new BizException("仅草稿状态的退料单允许审核入库", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        await MesMaterialHelper.EnsureSelfAuditAllowedAsync(paramResolver, ret.CreatedBy, userId, ret.WarehouseId, ct);
+
+        if (ret.NeedInspect && ret.InspectPassed != true)
+        {
+            throw new BizException("退料单启用了退料检验且尚未检验合格，禁止审核入库", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        var wo = await RequireWorkOrderAsync(tenantId, ret.WorkOrderId, ct);
+        if (wo.Status is MesWorkOrderStatuses.Closed or MesWorkOrderStatuses.Cancelled or MesWorkOrderStatuses.Draft)
+        {
+            throw new BizException(
+                $"工单 '{wo.WoNo}' 当前状态为 {wo.Status}，不允许退料审核入库",
+                StatusCodes.Status422UnprocessableEntity,
+                StatusCodes.Status422UnprocessableEntity);
+        }
+
+        var lines = await db.Queryable<MesProdReturnLine>()
+            .Where(l => l.TenantId == tenantId && l.ReturnId == ret.Id && !l.IsDeleted)
+            .OrderBy(l => l.LineNo)
+            .ToListAsync(ct);
+
+        if (lines.Count == 0)
+        {
+            throw new BizException("退料单明细不能为空", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        foreach (var l in lines)
+        {
+            MesMaterialHelper.EnsureWarehouseAccess(dataScopeContext, l.WarehouseId);
+        }
+
+        var woMats = await db.Queryable<MesWorkOrderMaterial>()
+            .Where(m => m.TenantId == tenantId && m.WorkOrderId == wo.Id && !m.IsDeleted)
+            .ToListAsync(ct);
+        var woMatMap = woMats.ToDictionary(m => m.Id);
+
+        var qtyByWoMat = new Dictionary<long, decimal>();
+        foreach (var line in lines)
+        {
+            var woMat = line.WoMaterialId is > 0 && woMatMap.TryGetValue(line.WoMaterialId.Value, out var found)
+                ? found
+                : MesMaterialHelper.ResolveWorkOrderMaterial(woMats, line.WoMaterialId, line.MaterialId);
+
+            line.WoMaterialId = woMat.Id;
+            qtyByWoMat[woMat.Id] = qtyByWoMat.GetValueOrDefault(woMat.Id, 0m) + line.Qty;
+        }
+
+        foreach (var (woMatId, docReturnQty) in qtyByWoMat)
+        {
+            var woMat = woMatMap[woMatId];
+            var netIssued = Math.Max(0m, woMat.IssuedQty - woMat.ReturnedQty);
+            if (docReturnQty > netIssued)
             {
                 throw new BizException(
-                    $"工单 '{wo.WoNo}' 当前状态为 {wo.Status}，不允许退料审核入库",
+                    $"退料数量 ({docReturnQty:0.####}) 超过工单净已领量 ({netIssued:0.####})",
                     StatusCodes.Status422UnprocessableEntity,
                     StatusCodes.Status422UnprocessableEntity);
             }
+        }
 
-            var lines = await db.Queryable<MesProdReturnLine>()
-                .Where(l => l.TenantId == tenantId && l.ReturnId == ret.Id && !l.IsDeleted)
-                .OrderBy(l => l.LineNo)
-                .ToListAsync(ct);
+        var commands = lines.Select(line => PostingCommand.In(
+            key: new InventoryDimensionKey(line.MaterialId, line.WarehouseId, line.LocationId, line.LotNo),
+            qty: line.Qty,
+            changeType: InventoryChangeTypes.ProductionReturnInbound,
+            sourceLineId: line.Id,
+            remark: line.Remark ?? ret.Remark)).ToList();
 
-            if (lines.Count == 0)
+        var postResult = await postingKernel.PostAsync(new PostingBatchRequest
+        {
+            IdempotencyKey = $"mes_prod_return:{ret.Id}:audit:v{ret.Version}",
+            SourcePage = "mes_prod_return",
+            SourceId = ret.Id,
+            SourceNo = ret.ReturnNo,
+            Action = "audit",
+            SeqNo = ret.Version,
+            OccurredAt = now,
+            Remark = ret.Remark,
+            Commands = commands
+        }, ct);
+
+        var lineSideWhId = ret.LineSideWarehouseId ?? wo.LineSideWarehouseId;
+
+        foreach (var line in lines)
+        {
+            pendingWoUpdates.Add(new ApplyMaterialIssueRequest
             {
-                throw new BizException("退料单明细不能为空", StatusCodes.Status422UnprocessableEntity, StatusCodes.Status422UnprocessableEntity);
-            }
+                WorkOrderId = wo.Id,
+                WorkOrderMaterialId = line.WoMaterialId,
+                MaterialId = line.MaterialId,
+                ReturnedQtyDelta = line.Qty
+            });
 
-            foreach (var l in lines)
+            await wipService.RecordWipMoveAsync(new RecordWipMoveRequest
             {
-                MesMaterialHelper.EnsureWarehouseAccess(dataScopeContext, l.WarehouseId);
-            }
-
-            var woMats = await db.Queryable<MesWorkOrderMaterial>()
-                .Where(m => m.TenantId == tenantId && m.WorkOrderId == wo.Id && !m.IsDeleted)
-                .ToListAsync(ct);
-            var woMatMap = woMats.ToDictionary(m => m.Id);
-
-            var qtyByWoMat = new Dictionary<long, decimal>();
-            foreach (var line in lines)
-            {
-                var woMat = line.WoMaterialId is > 0 && woMatMap.TryGetValue(line.WoMaterialId.Value, out var found)
-                    ? found
-                    : MesMaterialHelper.ResolveWorkOrderMaterial(woMats, line.WoMaterialId, line.MaterialId);
-
-                line.WoMaterialId = woMat.Id;
-                qtyByWoMat[woMat.Id] = qtyByWoMat.GetValueOrDefault(woMat.Id, 0m) + line.Qty;
-            }
-
-            foreach (var (woMatId, docReturnQty) in qtyByWoMat)
-            {
-                var woMat = woMatMap[woMatId];
-                var netIssued = Math.Max(0m, woMat.IssuedQty - woMat.ReturnedQty);
-                if (docReturnQty > netIssued)
-                {
-                    throw new BizException(
-                        $"退料数量 ({docReturnQty:0.####}) 超过工单净已领量 ({netIssued:0.####})",
-                        StatusCodes.Status422UnprocessableEntity,
-                        StatusCodes.Status422UnprocessableEntity);
-                }
-            }
-
-            var commands = lines.Select(line => PostingCommand.In(
-                key: new InventoryDimensionKey(line.MaterialId, line.WarehouseId, line.LocationId, line.LotNo),
-                qty: line.Qty,
-                changeType: InventoryChangeTypes.ProductionReturnInbound,
-                sourceLineId: line.Id,
-                remark: line.Remark ?? ret.Remark)).ToList();
-
-            var postResult = await postingKernel.PostAsync(new PostingBatchRequest
-            {
-                IdempotencyKey = $"mes_prod_return:{ret.Id}:audit:v{ret.Version}",
+                WorkOrderId = wo.Id,
+                MaterialId = line.MaterialId,
+                UomId = line.UomId,
+                LineSideWarehouseId = lineSideWhId,
+                MoveType = MesWipMoveTypes.Return,
+                Qty = line.Qty,
                 SourcePage = "mes_prod_return",
                 SourceId = ret.Id,
                 SourceNo = ret.ReturnNo,
-                Action = "audit",
-                SeqNo = ret.Version,
-                OccurredAt = now,
-                Remark = ret.Remark,
-                Commands = commands
+                PostingId = postResult.PostingId,
+                Remark = line.Remark ?? ret.Remark
             }, ct);
-
-            var lineSideWhId = ret.LineSideWarehouseId ?? wo.LineSideWarehouseId;
-
-            foreach (var line in lines)
-            {
-                pendingWoUpdates.Add(new ApplyMaterialIssueRequest
-                {
-                    WorkOrderId = wo.Id,
-                    WorkOrderMaterialId = line.WoMaterialId,
-                    MaterialId = line.MaterialId,
-                    ReturnedQtyDelta = line.Qty
-                });
-
-                await wipService.RecordWipMoveAsync(new RecordWipMoveRequest
-                {
-                    WorkOrderId = wo.Id,
-                    MaterialId = line.MaterialId,
-                    UomId = line.UomId,
-                    LineSideWarehouseId = lineSideWhId,
-                    MoveType = MesWipMoveTypes.Return,
-                    Qty = line.Qty,
-                    SourcePage = "mes_prod_return",
-                    SourceId = ret.Id,
-                    SourceNo = ret.ReturnNo,
-                    PostingId = postResult.PostingId,
-                    Remark = line.Remark ?? ret.Remark
-                }, ct);
-            }
-
-            ret.DocStatus = MesMaterialDocStatuses.Audited;
-            ret.PostingId = postResult.PostingId;
-            ret.AuditedBy = userId;
-            ret.AuditedAt = now;
-            ret.Version += 1;
-            ret.UpdatedBy = userId;
-            ret.UpdatedAt = now;
-
-            await db.Updateable(ret)
-                .UpdateColumns(x => new
-                {
-                    x.DocStatus,
-                    x.PostingId,
-                    x.AuditedBy,
-                    x.AuditedAt,
-                    x.Version,
-                    x.UpdatedBy,
-                    x.UpdatedAt
-                })
-                .ExecuteCommandAsync(ct);
-        }, ct);
-
-        foreach (var woUpdate in pendingWoUpdates)
-        {
-            await workOrderService.ApplyMaterialIssueAsync(woUpdate, ct);
         }
 
-        return await GetReturnByIdAsync(id, ct);
+        ret.DocStatus = MesMaterialDocStatuses.Audited;
+        ret.PostingId = postResult.PostingId;
+        ret.AuditedBy = userId;
+        ret.AuditedAt = now;
+        ret.Version += 1;
+        ret.UpdatedBy = userId;
+        ret.UpdatedAt = now;
+
+        await db.Updateable(ret)
+            .UpdateColumns(x => new
+            {
+                x.DocStatus,
+                x.PostingId,
+                x.AuditedBy,
+                x.AuditedAt,
+                x.Version,
+                x.UpdatedBy,
+                x.UpdatedAt
+            })
+            .ExecuteCommandAsync(ct);
+
+        return pendingWoUpdates;
     }
 
     public async Task<ProdReturnDto> UnauditReturnAsync(long id, CancellationToken ct = default)
