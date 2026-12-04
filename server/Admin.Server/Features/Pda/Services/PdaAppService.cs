@@ -318,6 +318,23 @@ public sealed partial class PdaAppService(
             }
         }
 
+        // 4c. 出库/移库/报废/领料类作业禁止对批次或单品管控物料扫描纯物料码 (#134)
+        if (!isQueryOnly
+            && IsOutboundLotOrUnitRequiredDocType(effectiveDocType)
+            && string.Equals(resolved.Kind, ScanResolveKinds.Material, StringComparison.OrdinalIgnoreCase)
+            && resolved.Material is not null)
+        {
+            var controlType = MaterialControlTypes.Normalize(resolved.Material.ControlType);
+            if (string.Equals(controlType, MaterialControlTypes.Lot, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(controlType, MaterialControlTypes.Unit, StringComparison.OrdinalIgnoreCase))
+            {
+                var isLot = string.Equals(controlType, MaterialControlTypes.Lot, StringComparison.OrdinalIgnoreCase);
+                var errorCode = isLot ? "lot_required" : "unit_barcode_required";
+                var reason = $"物料「{resolved.Material.Code} {resolved.Material.Name}」为{(isLot ? "批次" : "单品")}管控物料，出库/领料不能扫纯物料码，请扫描具体{(isLot ? "批次标签/批号或点击「选批出库」" : "单品条码")}";
+                return BuildInvalidScan(resolved, errorCode, reason);
+            }
+        }
+
         // 5. 校验批号是否匹配
         if (isItemOrBarcodeScan && !string.IsNullOrWhiteSpace(expectedLotNo))
         {
@@ -422,8 +439,9 @@ public sealed partial class PdaAppService(
             }
         }
 
-        // 2. 上游流转可拉单来源候选（复用 LowCode ITransitionExecutionService）
+        // 2. 上游流转可拉单来源候选（复用 LowCode ITransitionExecutionService；stk_diff 待办仅返回本单未审核差异单）
         if (transitionExecutionService is not null
+            && !string.Equals(def.Code, StocktakeDocTypes.Diff, StringComparison.OrdinalIgnoreCase)
             && await HasPermissionAsync($"lc:{def.Code}:{PermissionActions.Create}", ct))
         {
             try
@@ -1548,10 +1566,12 @@ public sealed partial class PdaAppService(
         long materialId,
         long? warehouseId = null,
         string? keyword = null,
+        string? sourceDocType = null,
+        long? sourceDocId = null,
         CancellationToken ct = default)
     {
         await EnsureAnyPermissionsAsync(
-            ["inv:balance:select", "lc:sal_delivery:select", "lc:sal_delivery:create", "lc:sal_delivery:update"],
+            ["inv:balance:select", "lc:sal_delivery:select", "lc:sal_delivery:create", "lc:sal_delivery:update", "mes:issue:select", "mes:issue:create"],
             ct);
 
         if (materialId <= 0)
@@ -1578,8 +1598,21 @@ public sealed partial class PdaAppService(
             .WhereIF(!string.IsNullOrEmpty(kw), b => b.LotNo.Contains(kw!))
             .ToListAsync(ct);
 
+        var tenantId = ResolveTenantId();
+        var selfReservedByDim = await LoadSelfReservedByDimAsync(tenantId, materialId, sourceDocType, sourceDocId, ct);
+
         var filtered = balances
-            .Where(b => !string.IsNullOrWhiteSpace(b.LotNo) && b.Available > 0m)
+            .Select(b =>
+            {
+                var dimKey = (b.MaterialId, b.WarehouseId, b.LocationId, InventoryLotHelper.NormalizeLotNo(b.LotNo));
+                var selfReservedQty = selfReservedByDim.GetValueOrDefault(dimKey, 0m);
+                var unlockedOnHand = b.OnHand - b.Locked;
+                var effectiveAvailable = Math.Min(unlockedOnHand, b.Available + selfReservedQty);
+                return (Balance: b, SelfReservedQty: selfReservedQty, EffectiveAvailable: effectiveAvailable, UnlockedOnHand: unlockedOnHand);
+            })
+            .Where(x => !string.IsNullOrWhiteSpace(x.Balance.LotNo)
+                        && x.UnlockedOnHand > 0m
+                        && x.EffectiveAvailable > 0m)
             .ToList();
 
         if (filtered.Count == 0)
@@ -1588,8 +1621,8 @@ public sealed partial class PdaAppService(
         }
 
         var mat = await db.Queryable<MdMaterial>().Where(m => m.Id == materialId).FirstAsync(ct);
-        var whIds = filtered.Select(b => b.WarehouseId).Where(id => id > 0).Distinct().ToList();
-        var locIds = filtered.Select(b => b.LocationId).Where(id => id > 0).Distinct().ToList();
+        var whIds = filtered.Select(x => x.Balance.WarehouseId).Where(id => id > 0).Distinct().ToList();
+        var locIds = filtered.Select(x => x.Balance.LocationId).Where(id => id > 0).Distinct().ToList();
 
         var whMap = whIds.Count == 0
             ? []
@@ -1601,8 +1634,9 @@ public sealed partial class PdaAppService(
                 .ToDictionary(l => l.Id);
 
         return filtered
-            .Select(b =>
+            .Select(x =>
             {
+                var b = x.Balance;
                 whMap.TryGetValue(b.WarehouseId, out var wh);
                 locMap.TryGetValue(b.LocationId, out var loc);
                 return new PdaAvailableLotDto
@@ -1618,11 +1652,13 @@ public sealed partial class PdaAppService(
                     LocationName = loc?.Name ?? string.Empty,
                     LotNo = b.LotNo.Trim(),
                     OnHand = b.OnHand,
-                    Available = b.Available,
+                    Available = x.EffectiveAvailable,
+                    ReservedForSourceQty = x.SelfReservedQty,
                     ExpireDate = b.ExpireDate
                 };
             })
-            .OrderBy(x => x.ExpireDate.HasValue ? 0 : 1)
+            .OrderByDescending(x => x.ReservedForSourceQty > 0m ? 1 : 0)
+            .ThenBy(x => x.ExpireDate.HasValue ? 0 : 1)
             .ThenBy(x => x.ExpireDate)
             .ThenBy(x => x.LotNo, StringComparer.OrdinalIgnoreCase)
             .ThenBy(x => x.WarehouseCode, StringComparer.OrdinalIgnoreCase)
@@ -2615,9 +2651,45 @@ public sealed partial class PdaAppService(
             "location_disabled" => "该库位已停用，请更换其他启用库位或联系管理员。",
             "location_frozen" => "该库位当前已冻结（可能在盘点或锁定中），请更换其他未冻结库位完成作业。",
             "inspect_required" => "该物料免检配置为需检或严控，请先生成并完成来料检验(IQC)，再依据合格数量办理采购入库。",
+            "lot_required" => "批次管控物料出库/领料必须指定批号，请扫描具体批次标签、输入批号或点击「选批出库」。",
+            "unit_barcode_required" => "单品管控物料出库/领料必须指定单品序列号，请扫描具体单品条码标签。",
             "gate_rejected" => "单据业务门禁校验未通过，请根据上方提示核对单据状态、可操作余量或仓库库位后重试。",
             _ => "请核对条码、仓库库位及当前单据信息后重新扫描。"
         };
+
+    private static bool IsOutboundLotOrUnitRequiredDocType(string? docType)
+        => !string.IsNullOrWhiteSpace(docType)
+           && docType.Trim().ToLowerInvariant() is "sal_delivery" or "oth_out" or "inv_scrap" or "inv_move" or "inv_transfer" or "mes_prod_issue";
+
+    private async Task<Dictionary<(long MaterialId, long WarehouseId, long LocationId, string LotNo), decimal>> LoadSelfReservedByDimAsync(
+        long tenantId,
+        long? materialId,
+        string? sourceDocType,
+        long? sourceDocId,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(sourceDocType)
+            || sourceDocId is not > 0
+            || !db.DbMaintenance.IsAnyTable("inv_reservation", false))
+        {
+            return [];
+        }
+
+        var normalizedSourceDocType = sourceDocType.Trim();
+        var rows = await db.Queryable<InvReservation>()
+            .Where(r => r.TenantId == tenantId
+                        && !r.IsDeleted
+                        && r.Status == InventoryReservationStatuses.Active
+                        && r.SourceId == sourceDocId.Value)
+            .WhereIF(materialId is > 0, r => r.MaterialId == materialId!.Value)
+            .ToListAsync(ct);
+
+        return rows
+            .Where(r => string.Equals(r.SourcePage?.Trim(), normalizedSourceDocType, StringComparison.OrdinalIgnoreCase)
+                        && r.RemainingQty > 0m)
+            .GroupBy(r => (r.MaterialId, r.WarehouseId, r.LocationId, InventoryLotHelper.NormalizeLotNo(r.LotNo)))
+            .ToDictionary(g => g.Key, g => g.Sum(x => Math.Max(0m, x.ReservedQty - x.ConsumedQty - x.ReleasedQty)));
+    }
 
     private async Task<PdaScanCheckResultDto?> TryBuildLotScanResultAsync(
         string raw,
@@ -2644,14 +2716,29 @@ public sealed partial class PdaAppService(
             .WhereIF(expectedMaterialIds.Count > 0, b => expectedMaterialIds.Contains(b.MaterialId))
             .ToListAsync(ct);
 
-        var matched = candidates
-            .Where(b => b.Available > 0m && string.Equals(b.LotNo?.Trim(), rawTrimmed, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(b => b.ExpireDate.HasValue ? 0 : 1)
-            .ThenBy(b => b.ExpireDate)
-            .ThenByDescending(b => b.Available)
-            .ThenBy(b => b.Id)
+        var tenantId = ResolveTenantId();
+        var selfReservedByDim = await LoadSelfReservedByDimAsync(tenantId, null, request.SourceDocType, request.SourceDocId, ct);
+
+        var matchedEntry = candidates
+            .Select(b =>
+            {
+                var dimKey = (b.MaterialId, b.WarehouseId, b.LocationId, InventoryLotHelper.NormalizeLotNo(b.LotNo));
+                var selfReservedQty = selfReservedByDim.GetValueOrDefault(dimKey, 0m);
+                var unlockedOnHand = b.OnHand - b.Locked;
+                var effectiveAvailable = Math.Min(unlockedOnHand, b.Available + selfReservedQty);
+                return (Balance: b, SelfReservedQty: selfReservedQty, EffectiveAvailable: effectiveAvailable, UnlockedOnHand: unlockedOnHand);
+            })
+            .Where(x => x.UnlockedOnHand > 0m
+                        && x.EffectiveAvailable > 0m
+                        && string.Equals(x.Balance.LotNo?.Trim(), rawTrimmed, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(x => x.SelfReservedQty > 0m ? 1 : 0)
+            .ThenBy(x => x.Balance.ExpireDate.HasValue ? 0 : 1)
+            .ThenBy(x => x.Balance.ExpireDate)
+            .ThenByDescending(x => x.EffectiveAvailable)
+            .ThenBy(x => x.Balance.Id)
             .FirstOrDefault();
 
+        var matched = matchedEntry.Balance;
         if (matched is null)
         {
             return null;
@@ -2704,7 +2791,8 @@ public sealed partial class PdaAppService(
             LocationName = loc?.Name ?? string.Empty,
             LotNo = matched.LotNo.Trim(),
             OnHand = matched.OnHand,
-            Available = matched.Available,
+            Available = matchedEntry.EffectiveAvailable,
+            ReservedForSourceQty = matchedEntry.SelfReservedQty,
             ExpireDate = matched.ExpireDate
         };
 
@@ -3023,16 +3111,17 @@ public sealed partial class PdaAppService(
             return [];
         }
 
-        var statusFilter = includeDrafts
-            ? $"\"doc_status\" IN ({DocStatuses.Draft}, {DocStatuses.Confirmed}, {DocStatuses.Audited})"
-            : $"\"doc_status\" = {DocStatuses.Audited}";
+        var isStocktakeDiff = string.Equals(def.Code, StocktakeDocTypes.Diff, StringComparison.OrdinalIgnoreCase);
+        var statusFilter = isStocktakeDiff
+            ? $"\"doc_status\" IN ({DocStatuses.Draft}, {DocStatuses.Confirmed})"
+            : includeDrafts
+                ? $"\"doc_status\" IN ({DocStatuses.Draft}, {DocStatuses.Confirmed}, {DocStatuses.Audited})"
+                : $"\"doc_status\" = {DocStatuses.Audited}";
 
         var isStocktakePlan = string.Equals(def.Code, StocktakeDocTypes.Plan, StringComparison.OrdinalIgnoreCase);
         var hasDiffDocCol = isStocktakePlan && db.DbMaintenance.GetColumnInfosByTableName(headerTable, false)
             .Any(c => string.Equals(c.DbColumnName, "diff_doc_id", StringComparison.OrdinalIgnoreCase));
-        var extraFilter = isStocktakePlan
-            ? " AND \"progress\" = 0" + (hasDiffDocCol ? " AND \"diff_doc_id\" IS NULL" : string.Empty)
-            : " AND \"progress\" != @completed";
+        var extraFilter = " AND \"progress\" != @completed";
 
         var sqlParams = new List<SugarParameter>
         {
@@ -3170,6 +3259,34 @@ public sealed partial class PdaAppService(
             }
         }
 
+        var diffHeaderMap = new Dictionary<long, (long Id, string DocNo, int DocStatus)>();
+        if (isStocktakePlan && hasDiffDocCol && db.DbMaintenance.IsAnyTable(StocktakeTables.DiffHeader, false))
+        {
+            var diffIds = new List<long>();
+            foreach (DataRow hr in hdrDt.Rows)
+            {
+                var did = ReadNullableLong(hr, "diff_doc_id");
+                if (did is > 0)
+                {
+                    diffIds.Add(did.Value);
+                }
+            }
+
+            if (diffIds.Count > 0)
+            {
+                var distinctDiffIds = diffIds.Distinct().ToList();
+                var diffHeaders = await db.Queryable<WmsStkDiffHeader>()
+                    .Where(d => d.TenantId == tenantId && !d.IsDeleted && distinctDiffIds.Contains(d.Id))
+                    .Select(d => new { d.Id, d.DocNo, d.DocStatus })
+                    .ToListAsync(ct);
+
+                foreach (var dh in diffHeaders)
+                {
+                    diffHeaderMap[dh.Id] = (dh.Id, dh.DocNo, dh.DocStatus);
+                }
+            }
+        }
+
         var result = new List<PdaTodoDocDto>(hdrDt.Rows.Count);
         foreach (DataRow hr in hdrDt.Rows)
         {
@@ -3179,6 +3296,27 @@ public sealed partial class PdaAppService(
             var hdrWh = ReadNullableLong(hr, "warehouse_id");
             var hdrToWh = ReadNullableLong(hr, "to_warehouse_id");
             var hdrPartner = ReadNullableLong(hr, "partner_id");
+
+            long? linkedDiffDocId = null;
+            string? linkedDiffDocNo = null;
+            int? linkedDiffDocStatus = null;
+            if (isStocktakePlan && hasDiffDocCol)
+            {
+                var planDiffId = ReadNullableLong(hr, "diff_doc_id");
+                if (progress != DocProgresses.NotStarted || planDiffId is > 0)
+                {
+                    if (planDiffId is not > 0
+                        || !diffHeaderMap.TryGetValue(planDiffId.Value, out var diffInfo)
+                        || diffInfo.DocStatus >= DocStatuses.Audited)
+                    {
+                        continue;
+                    }
+
+                    linkedDiffDocId = diffInfo.Id;
+                    linkedDiffDocNo = diffInfo.DocNo;
+                    linkedDiffDocStatus = diffInfo.DocStatus;
+                }
+            }
 
             var rawLines = linesByHeader.TryGetValue(id, out var foundLines) ? foundLines : [];
             var todoLines = new List<PdaTodoLineDto>(rawLines.Count);
@@ -3238,6 +3376,12 @@ public sealed partial class PdaAppService(
                 continue;
             }
 
+            var sourceDocNo = ReadString(hr, "source_doc_no");
+            if (string.IsNullOrWhiteSpace(sourceDocNo) && isStocktakeDiff)
+            {
+                sourceDocNo = ReadString(hr, "stocktake_no");
+            }
+
             result.Add(new PdaTodoDocDto
             {
                 Id = id,
@@ -3253,7 +3397,10 @@ public sealed partial class PdaAppService(
                 WarehouseName = hdrWh.HasValue && whMap.TryGetValue(hdrWh.Value, out var wh) ? wh.Name : null,
                 ToWarehouseId = hdrToWh,
                 ToWarehouseName = hdrToWh.HasValue && whMap.TryGetValue(hdrToWh.Value, out var twh) ? twh.Name : null,
-                SourceDocNo = ReadString(hr, "source_doc_no"),
+                SourceDocNo = sourceDocNo,
+                DiffDocId = linkedDiffDocId,
+                DiffDocNo = linkedDiffDocNo,
+                DiffDocStatus = linkedDiffDocStatus,
                 Remark = ReadString(hr, "remark"),
                 TotalQty = todoLines.Sum(l => l.Qty),
                 RemainingQty = totalRemaining,

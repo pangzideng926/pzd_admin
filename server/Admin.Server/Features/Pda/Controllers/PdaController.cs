@@ -229,8 +229,10 @@ public sealed class PdaController(
         [FromQuery] long? materialId = null,
         [FromQuery] long? warehouseId = null,
         [FromQuery] string? keyword = null,
+        [FromQuery] string? sourceDocType = null,
+        [FromQuery] long? sourceDocId = null,
         CancellationToken ct = default)
-        => ApiResult.Ok(await pdaAppService.GetAvailableLotsAsync(materialId ?? 0, warehouseId, keyword, ct));
+        => ApiResult.Ok(await pdaAppService.GetAvailableLotsAsync(materialId ?? 0, warehouseId, keyword, sourceDocType, sourceDocId, ct));
 
     [HttpGet("barcodes/{code}")]
     [Permission("barcode:barcode:select")]

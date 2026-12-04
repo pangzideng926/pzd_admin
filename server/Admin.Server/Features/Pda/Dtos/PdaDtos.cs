@@ -165,6 +165,7 @@ public sealed class PdaAvailableLotDto
     public string LotNo { get; init; } = string.Empty;
     public decimal OnHand { get; init; }
     public decimal Available { get; init; }
+    public decimal ReservedForSourceQty { get; set; }
     public DateTime? ExpireDate { get; init; }
 }
 
@@ -220,6 +221,9 @@ public sealed class PdaTodoDocDto
     public long? ToWarehouseId { get; init; }
     public string? ToWarehouseName { get; init; }
     public string? SourceDocNo { get; init; }
+    public long? DiffDocId { get; set; }
+    public string? DiffDocNo { get; set; }
+    public int? DiffDocStatus { get; set; }
     public string? Remark { get; init; }
     public decimal TotalQty { get; init; }
     public decimal RemainingQty { get; init; }
