@@ -29,8 +29,6 @@ import type { LookupWarehouseDto, PdaAvailableLotDto } from '@/core/pdaTypes';
 type MaterialMode = 'issue' | 'return';
 
 const FORM_VALIDATION_GUIDANCE = '请补全表单必填项后重新提交。';
-const SUBMIT_ERROR_GUIDANCE = '请根据错误原因核对库存余量、FQC 检验单或工单状态后重试。';
-
 function pickDefaultRawWarehouse(
   warehouses: LookupWarehouseDto[],
   lineSideWarehouseId?: string | null,
@@ -579,8 +577,7 @@ export default function MesMaterialWorkPage({
       } else if (outcome.error) {
         scanner.setErrorFeedback(outcome.error, {
           category: 'submit',
-          guidance: SUBMIT_ERROR_GUIDANCE,
-          showOverlay: true,
+          showOverlay: false,
         });
       }
       return;
@@ -623,8 +620,7 @@ export default function MesMaterialWorkPage({
     } else if (outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
         category: 'submit',
-        guidance: SUBMIT_ERROR_GUIDANCE,
-        showOverlay: true,
+        showOverlay: false,
       });
     }
   };

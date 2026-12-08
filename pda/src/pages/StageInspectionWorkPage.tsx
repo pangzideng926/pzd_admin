@@ -354,7 +354,7 @@ export default function StageInspectionWorkPage({
     } else if (outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
         category: 'submit',
-        showOverlay: true,
+        showOverlay: false,
       });
     }
   };

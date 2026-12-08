@@ -286,7 +286,7 @@ export default function QualityNcWorkPage() {
     } else if (outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
         category: 'submit',
-        showOverlay: true,
+        showOverlay: false,
       });
     }
   };
@@ -334,7 +334,7 @@ export default function QualityNcWorkPage() {
       } else if (outcome.error) {
         scanner.setErrorFeedback(outcome.error, {
           category: 'submit',
-          showOverlay: true,
+          showOverlay: false,
         });
       }
       return;
@@ -360,7 +360,7 @@ export default function QualityNcWorkPage() {
     } else if (outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
         category: 'submit',
-        showOverlay: true,
+        showOverlay: false,
       });
     }
   };

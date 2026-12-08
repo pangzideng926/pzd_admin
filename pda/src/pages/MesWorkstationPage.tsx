@@ -470,8 +470,7 @@ export default function MesWorkstationPage() {
       scanner.setErrorFeedback(outcome.error, {
         category: 'submit',
         errorCode: 'gate_rejected',
-        guidance: '请核对工单状态及前道工序是否已有完工良品。',
-        showOverlay: true,
+        showOverlay: false,
       });
     }
   };
@@ -557,8 +556,7 @@ export default function MesWorkstationPage() {
       scanner.setErrorFeedback(outcome.error, {
         category: 'submit',
         errorCode: 'over_report',
-        guidance: '请核对报工数量是否超出工序计划量或前道完工良品数。',
-        showOverlay: true,
+        showOverlay: false,
       });
     }
   };
@@ -606,7 +604,7 @@ export default function MesWorkstationPage() {
     } else if (!outcome.pendingConfirm && outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
         category: 'submit',
-        showOverlay: true,
+        showOverlay: false,
       });
     }
   };
