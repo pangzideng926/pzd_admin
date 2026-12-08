@@ -12,6 +12,7 @@ import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
+import { DocCard } from '@/ui/DocCard';
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
 import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
@@ -862,22 +863,15 @@ export default function PutawayReplenishWorkPage({
                       submitState.confirmReset();
                       scanner.focusInput();
                     }}
-                    className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
-                      selectedTask?.id === t.id
-                        ? 'border-cyan-600 bg-cyan-50'
-                        : 'border-slate-200 bg-slate-50'
-                    }`}
+                    className="block w-full text-left"
                   >
-                    <div>
-                      <div className="font-mono font-bold text-slate-900">{t.taskNo}</div>
-                      <div className="text-[11px] text-slate-600">
-                        {t.materialCode} · {t.fromLocationCode} → {t.toLocationCode} · 计划{' '}
-                        {formatQty(t.planQty)}
-                      </div>
-                    </div>
-                    <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-cyan-800">
-                      {REPLENISH_STATUS_LABELS[t.status] ?? t.status}
-                    </span>
+                    <DocCard
+                      className={selectedTask?.id === t.id ? 'mx-0 ring-2 ring-pda-primary' : 'mx-0'}
+                      title={t.taskNo}
+                      itemNo={REPLENISH_STATUS_LABELS[t.status] ?? t.status}
+                      meta={<span>{t.materialCode} {t.fromLocationCode} → {t.toLocationCode}</span>}
+                      stats={[{ label: '计划', value: formatQty(t.planQty), tone: 'highlight' }]}
+                    />
                   </button>
                 ))
               )}
