@@ -10,6 +10,8 @@ import { usePdaScanner } from '@/core/pdaScanner';
 import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
 import { usePdaDraft } from '@/core/usePdaDraft';
 import { useOpenQueriedDoc } from '@/flows/useOpenQueriedDoc';
+import { DocCard } from '@/ui/DocCard';
+import { TodoDock } from '@/ui/TodoDock';
 import type {
   PdaCommandResponseDto,
   PdaDocLineDto,
@@ -593,13 +595,6 @@ export default function StocktakeWorkPage() {
           >
             {isBlindMode ? '盲盘模式已启用' : '明盘模式'}
           </span>
-          <span className="text-[11px] text-slate-500">
-            {systemBlindCount
-              ? '系统参数已开启盲盘，隐藏账面数'
-              : isBlindMode
-                ? '已隐藏所有账面数量'
-                : '当前显示账面数量'}
-          </span>
         </div>
 
         {!systemBlindCount ? (
@@ -639,57 +634,48 @@ export default function StocktakeWorkPage() {
         }
       />
 
-      <div className="space-y-1.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
-        <div className="flex items-center justify-between text-xs font-bold text-slate-700">
-          <span>已审核盘点计划单（{plans.length}）</span>
+      <TodoDock
+        title={`已审核盘点计划单（${plans.length}）`}
+        emptyText="暂无待盘点计划单"
+        selectedId={selectedPlan?.id}
+        onRefresh={() => void loadPlansAndDiffs()}
+        onSelect={(id) => {
+          const plan = plans.find((item) => item.id === id);
+          if (plan) void handleSelectPlan(plan);
+        }}
+        docs={plans.map((plan) => ({
+          id: plan.id,
+          docNo: plan.docNo,
+          subtitle: plan.warehouseName || '',
+          extra: plan.diffDocNo ? `差异 ${plan.diffDocNo}` : undefined,
+        }))}
+      />
+      {plans.map((plan) => {
+        const planDiffNo =
+          plan.diffDocNo ?? readExtraFieldString(plan.extraFields, ['diff_doc_no', 'diffDocNo']);
+        return (
           <button
+            key={plan.id}
             type="button"
-            onClick={() => void loadPlansAndDiffs()}
-            className="inline-flex min-h-10 items-center rounded-lg px-3 py-2 text-amber-700 hover:bg-amber-50"
+            onClick={() => void handleSelectPlan(plan)}
+            className="block w-full text-left"
           >
-            刷新
-          </button>
-        </div>
-
-        {plans.length === 0 ? (
-          <div className="py-2 text-center text-xs text-slate-400">暂无待盘点计划单</div>
-        ) : (
-          <div className="max-h-36 space-y-1.5 overflow-y-auto">
-            {plans.map((p) => {
-              const planDiffNo =
-                p.diffDocNo ?? readExtraFieldString(p.extraFields, ['diff_doc_no', 'diffDocNo']);
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => void handleSelectPlan(p)}
-                  className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
-                    selectedPlan?.id === p.id
-                      ? 'border-amber-600 bg-amber-50'
-                      : 'border-slate-200 bg-slate-50'
-                  }`}
-                >
-                  <div>
-                    <div className="font-mono font-bold">{p.docNo}</div>
-                    <div className="text-[11px] text-slate-500">
-                      仓库 {p.warehouseName || p.warehouseId || '-'} · {p.linesCount ?? '-'} 行
-                    </div>
-                    {planDiffNo ? (
-                      <div className="mt-0.5 text-[11px] font-semibold text-amber-700">
-                        已生成差异单 {planDiffNo}（
-                        {p.diffDocStatus === 2 ? '已审核' : '待审核'}）
-                      </div>
-                    ) : null}
-                  </div>
-                  <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold">
-                    {selectedPlan?.id === p.id ? '已选' : '选择'}
+            <DocCard
+              title={plan.docNo}
+              itemNo={selectedPlan?.id === plan.id ? '已选' : '选择'}
+              meta={
+                planDiffNo ? (
+                  <span>
+                    已生成差异单 {planDiffNo}（{plan.diffDocStatus === 2 ? '已审核' : '待审核'}）
                   </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                ) : (
+                  <span>仓库 {plan.warehouseName || plan.warehouseId || '-'}</span>
+                )
+              }
+            />
+          </button>
+        );
+      })}
 
       <div
         data-testid="stocktake-pending-diff-list"
@@ -770,8 +756,7 @@ export default function StocktakeWorkPage() {
             </button>
           </div>
 
-          <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
-            <div className="font-bold text-slate-700">整单差异原因（可选，若各行未单独填写则沿用）</div>
+          <div className="space-y-2 px-3.5 text-xs">
             <div className="flex flex-wrap gap-1.5">
               {DIFF_REASON_PRESETS.map((preset) => (
                 <button
@@ -799,39 +784,33 @@ export default function StocktakeWorkPage() {
             />
           </div>
 
-          <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
-            <div className="text-xs font-bold text-slate-700">
-              盘点明细（{selectedPlan.lines.length} 行）
-            </div>
-            <div className="space-y-2">
+          <div className="space-y-2">
               {selectedPlan.lines.map((line) => {
                 const isFocused = activeLineId === line.id;
                 return (
-                  <div
+                  <DocCard
                     key={line.id}
-                    className={`rounded-lg border p-2.5 text-xs ${
-                      isFocused
-                        ? 'border-amber-500 bg-amber-50/70'
-                        : 'border-slate-200 bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between font-bold text-slate-900">
+                    className={isFocused ? 'ring-2 ring-pda-primary' : undefined}
+                    title={`${line.materialCode || line.materialId} ${line.materialName || ''}`.trim()}
+                    itemNo={`项次 ${line.sort}`}
+                    meta={
                       <span>
-                        #{line.sort} {line.materialCode || line.materialId} · {line.materialName || '物料'}
+                        库位 {line.locationCode || line.locationId || '-'}
+                        {line.lotNo ? ` 批次 ${line.lotNo}` : ''}
                       </span>
-                      {!isBlindMode ? (
-                        <span className="font-mono tabular-nums text-slate-600">
-                          账面：{line.bookQty ?? line.qty}
-                        </span>
-                      ) : (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                          盲盘中
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 text-[11px] text-slate-500">
-                      库位：{line.locationCode || line.locationId || '-'} · 批次：{line.lotNo || '无'}
-                    </div>
+                    }
+                    stats={
+                      isBlindMode
+                        ? [{ label: '实盘', value: counts[line.id] || '—', tone: 'highlight' }]
+                        : [
+                            { label: '账面', value: String(line.bookQty ?? line.qty) },
+                            { label: '实盘', value: counts[line.id] || '—', tone: 'highlight' },
+                          ]
+                    }
+                  >
+                    {!isBlindMode ? (
+                      <span className="sr-only">账面：{line.bookQty ?? line.qty}</span>
+                    ) : null}
                     <div className="mt-2 flex items-center gap-2">
                       <label className="shrink-0 font-semibold text-slate-700">
                         {isRecount ? '复盘数' : '初盘数'}：
@@ -863,11 +842,10 @@ export default function StocktakeWorkPage() {
                         className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
                       />
                     </div>
-                  </div>
+                  </DocCard>
                 );
               })}
             </div>
-          </div>
         </>
       ) : null}
 
