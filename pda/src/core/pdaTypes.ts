@@ -342,6 +342,7 @@ export interface PdaTodoDocDto {
   id: string;
   docNo: string;
   docType: string;
+  todoKind?: string;
   docStatus: number;
   progress: number;
   version?: number;

@@ -26,10 +26,12 @@ export function PdaOfflineQueueDrawer({
   forceOpen = false,
   hideTrigger = false,
   filter,
+  hideEmpty = false,
 }: {
   forceOpen?: boolean;
   hideTrigger?: boolean;
   filter?: 'pending' | 'done' | 'failed';
+  hideEmpty?: boolean;
 } = {}) {
   const isOnline = usePdaAuthStore((s) => s.isOnline);
   const items = usePdaOfflineQueueStore((s) => s.items);
@@ -313,6 +315,9 @@ export function PdaOfflineQueueDrawer({
                   ));
                 }
                 if (visibleItems.length === 0) {
+                  if (hideEmpty) {
+                    return null;
+                  }
                   return (
                     <div className="py-8 text-center text-xs text-slate-400">
                       暂无待确认记录

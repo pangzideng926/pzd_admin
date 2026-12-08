@@ -8,6 +8,7 @@ import { PdaScannedItemsList } from '@/components/PdaScannedItemsList';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
+import { ApiClientError } from '@shared/api/client';
 import { pdaApi } from '@/core/pdaHttp';
 import { formatControlTypeLabel, formatDocTypeLabel } from '@/core/pdaLabels';
 import { formatServerRemaining, serverRemainingQty } from '@/core/remainingQty';
@@ -145,7 +146,7 @@ const MODE_OPTIONS: Array<{
   todoDocTypes: string[];
 }> = [
   { mode: 'pur_receive', label: '采购暂收', todoDocTypes: ['pur_order', 'pur_delivery'] },
-  { mode: 'pur_receipt', label: '采购入库', todoDocTypes: ['pur_receive', 'pur_iqc', 'pur_order'] },
+  { mode: 'pur_receipt', label: '采购入库', todoDocTypes: ['pur_receipt'] },
   { mode: 'pur_temp_receipt', label: '暂收入库', todoDocTypes: ['pur_receive'] },
   { mode: 'pur_iqc', label: '来料检验', todoDocTypes: ['pur_iqc'] },
 ];
@@ -212,6 +213,7 @@ export default function PurchaseWorkPage({
     return fromDraft && allowed.includes(fromDraft) ? fromDraft : allowed[0];
   });
   const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
+  const [listError, setListError] = useState<string | null>(null);
   const [selectedDoc, setSelectedDoc] = useState<PdaDocumentDetailDto | null>(
     () => usableDraft?.selectedDoc ?? null,
   );
@@ -313,10 +315,16 @@ export default function PurchaseWorkPage({
     try {
       const list = await pdaApi.getTodos(docType);
       const items = Array.isArray(list) ? list : [];
+      setListError(null);
       setTodos(items);
       return items;
-    } catch {
+    } catch (err) {
       setTodos([]);
+      setListError(
+        err instanceof ApiClientError && (err.httpStatus === 403 || err.code === 403)
+          ? '没有权限查看这些单据'
+          : null,
+      );
       return [];
     }
   }, []);
@@ -344,10 +352,20 @@ export default function PurchaseWorkPage({
     pdaApi
       .getTodos(sourceDocType)
       .then((list) => {
-        if (!cancelled) setTodos(Array.isArray(list) ? list : []);
+        if (!cancelled) {
+          setListError(null);
+          setTodos(Array.isArray(list) ? list : []);
+        }
       })
-      .catch(() => {
-        if (!cancelled) setTodos([]);
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setTodos([]);
+          setListError(
+            err instanceof ApiClientError && (err.httpStatus === 403 || err.code === 403)
+              ? '没有权限查看这些单据'
+              : null,
+          );
+        }
       });
     return () => {
       cancelled = true;
@@ -807,13 +825,13 @@ export default function PurchaseWorkPage({
           },
           key,
         );
-        const docNo = extractSubmitDocNo(res) ?? activeDoc.docNo;
         draft.clearDraft();
         setIqcLineInputs({});
         setIqcDefectDesc('');
         setIqcRemark('');
-        scanner.setSuccessFeedback(`来料检验提交成功：${docNo}`);
-        await refreshActiveSelection(activeDoc, sourceDocType);
+        setSelectedDoc(null);
+        setScannedEntries([]);
+        await loadTodos(sourceDocType);
         scanner.focusInput();
         return res;
       }, `来料检验提交 (${activeDoc.docNo})`);
@@ -1167,7 +1185,9 @@ export default function PurchaseWorkPage({
         </div>
 
         {todos.length === 0 ? (
-          <div className="py-3 text-center text-xs text-slate-400">暂无待处理单据</div>
+          <div className="py-3 text-center text-xs text-slate-400">
+            {listError ?? '暂无待处理单据'}
+          </div>
         ) : (
           <div className="max-h-44 space-y-1.5 overflow-y-auto">
             {todos.map((doc) => {

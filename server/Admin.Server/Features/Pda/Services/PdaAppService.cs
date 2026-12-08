@@ -135,77 +135,46 @@ public sealed partial class PdaAppService(
         };
     }
 
-    /// <summary>首页角标：按单据头表统计未完成待作业。单表失败不影响启动。</summary>
+    /// <summary>首页角标与对应作业页的待办列表使用同一次查询，避免数字对不上。</summary>
     private async Task<Dictionary<string, int>> CountTodoBadgesAsync(long tenantId, CancellationToken ct)
     {
+        _ = tenantId;
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (var def in docTypeRegistry.GetAll())
+        foreach (var code in new[]
+        {
+            "pur_receipt", "pur_receive", "pur_iqc", "sal_order", "sal_delivery",
+            "inv_move", "inv_transfer", "stk_plan", "oth_in", "oth_out", "inv_scrap",
+            "wms_pick_list", "qm_stage_inspection"
+        })
         {
             try
             {
-                var count = await CountHeaderTodosAsync(def, tenantId, ct);
-                if (count > 0)
+                var page = await GetTodosAsync(code, page: 1, pageSize: 1, ct: ct);
+                if (page.Total > 0)
                 {
-                    counts[def.Code] = count;
+                    counts[code] = page.Total;
                 }
             }
             catch (Exception)
             {
-                // 个别单据表缺列时跳过
+                // 没有权限或单据类型不存在时不挡启动
             }
         }
 
-        void Alias(string from, string to)
+        try
         {
-            if (counts.TryGetValue(from, out var value))
+            var shipped = await GetTodosAsync("sal_delivery", page: 1, pageSize: 1, includePull: false, ct: ct);
+            if (shipped.Total > 0)
             {
-                counts[to] = value;
+                counts["sal_delivery_own"] = shipped.Total;
             }
         }
+        catch (Exception)
+        {
+            // 退货角标失败时留空
+        }
 
-        Alias("wms_pick_list", "picking");
-        Alias("stk_plan", "stocktake");
-        Alias("oth_in", "oth_in_apply");
-        Alias("oth_out", "oth_out_apply");
-        Alias("qm_stage_inspection", "stage_inspection");
         return counts;
-    }
-
-    private async Task<int> CountHeaderTodosAsync(DocTypeDefinition def, long tenantId, CancellationToken ct)
-    {
-        var headerTable = def.Tables.HeaderTable;
-        if (!SafeSqlIdentRegex().IsMatch(headerTable) || !db.DbMaintenance.IsAnyTable(headerTable, false))
-        {
-            return 0;
-        }
-
-        var cols = db.DbMaintenance.GetColumnInfosByTableName(headerTable, false);
-        bool Has(string name) => cols.Any(c => string.Equals(c.DbColumnName, name, StringComparison.OrdinalIgnoreCase));
-        if (!Has("tenant_id") || !Has("doc_status"))
-        {
-            return 0;
-        }
-
-        var includeDrafts = def.Code is "pur_receive" or "pur_iqc" or "pur_receipt" or "pur_temp_receipt"
-            or "pur_return" or "sal_delivery" or "sal_return" or "oth_in" or "oth_out" or "inv_scrap"
-            or "inv_move" or "stk_adjust";
-        var isStocktakeDiff = string.Equals(def.Code, StocktakeDocTypes.Diff, StringComparison.OrdinalIgnoreCase);
-        var statusFilter = isStocktakeDiff
-            ? $"\"doc_status\" IN ({DocStatuses.Draft}, {DocStatuses.Confirmed})"
-            : includeDrafts
-                ? $"\"doc_status\" IN ({DocStatuses.Draft}, {DocStatuses.Confirmed}, {DocStatuses.Audited})"
-                : $"\"doc_status\" = {DocStatuses.Audited}";
-        var deleted = Has("is_deleted") ? " AND \"is_deleted\" = 0" : string.Empty;
-        var progress = Has("progress") ? " AND \"progress\" != @completed" : string.Empty;
-        var sql = $"SELECT COUNT(1) FROM \"{headerTable}\" WHERE \"tenant_id\" = @tenantId{deleted} AND {statusFilter}{progress}";
-        var scalar = await db.Ado.GetScalarAsync(
-            sql,
-            new[]
-            {
-                new SugarParameter("@tenantId", tenantId),
-                new SugarParameter("@completed", DocProgresses.Completed),
-            });
-        return scalar is null or DBNull ? 0 : Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
     }
 
     public Task<PdaRequestStatusDto> GetRequestStatusAsync(string key, CancellationToken ct = default)
@@ -478,6 +447,7 @@ public sealed partial class PdaAppService(
         string? keyword = null,
         int page = 1,
         int pageSize = 20,
+        bool includePull = true,
         CancellationToken ct = default)
     {
         var def = docTypeRegistry.GetRequired(docType);
@@ -514,7 +484,8 @@ public sealed partial class PdaAppService(
         }
 
         // 2. 上游流转可拉单来源候选（复用 LowCode ITransitionExecutionService；stk_diff 待办仅返回本单未审核差异单）
-        if (transitionExecutionService is not null
+        if (includePull
+            && transitionExecutionService is not null
             && !string.Equals(def.Code, StocktakeDocTypes.Diff, StringComparison.OrdinalIgnoreCase)
             && await HasPermissionAsync($"lc:{def.Code}:{PermissionActions.Create}", ct))
         {

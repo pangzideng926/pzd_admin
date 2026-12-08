@@ -138,15 +138,17 @@ export default function SalesWorkPage({
 
   const loadTodos = useCallback(async (dt: string): Promise<PdaTodoDocDto[]> => {
     try {
-      const list = await pdaApi.getTodos(dt);
-      const items = Array.isArray(list) ? list : [];
+      const list = await pdaApi.getTodos(dt, mode === 'sal_return' ? { includePull: false } : undefined);
+      const items = (Array.isArray(list) ? list : []).filter((doc) =>
+        mode === 'sal_return' ? doc.docType === 'sal_delivery' || doc.docType === 'sal_return' : true,
+      );
       setTodos(items);
       return items;
     } catch {
       setTodos([]);
       return [];
     }
-  }, []);
+  }, [mode]);
 
   const refreshActiveSelection = useCallback(
     async (activeDoc: PdaDocumentDetailDto | null, dt: string) => {
@@ -168,18 +170,13 @@ export default function SalesWorkPage({
 
   useEffect(() => {
     let cancelled = false;
-    pdaApi
-      .getTodos(todoDocType)
-      .then((list) => {
-        if (!cancelled) setTodos(Array.isArray(list) ? list : []);
-      })
-      .catch(() => {
-        if (!cancelled) setTodos([]);
-      });
+    loadTodos(todoDocType).catch(() => {
+      if (!cancelled) setTodos([]);
+    });
     return () => {
       cancelled = true;
     };
-  }, [todoDocType]);
+  }, [loadTodos, todoDocType]);
 
   const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
   const scanner = usePdaScanner({

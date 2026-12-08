@@ -64,7 +64,7 @@ describe('PDA pages integration flows', () => {
           client: MenuClient.Mobile,
         },
       ],
-      todoCounts: { pur_receive: 3, stk_plan: 1 },
+      todoCounts: { pur_receipt: 3, stk_plan: 1 },
     });
 
     render(
@@ -1116,9 +1116,9 @@ describe('PDA pages integration flows', () => {
       </MemoryRouter>,
     );
 
-    // Source doc type buttons should render Chinese labels instead of raw codes
+    // 收货入库只列采购入库待办（合格 IQC），不再用单据类型代码当按钮
     expect(screen.queryByRole('button', { name: 'pur_receive' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '采购暂收单' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '采购入库' })).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText('PO-20261203-0001')).toBeInTheDocument();

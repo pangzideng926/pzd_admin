@@ -312,7 +312,7 @@ export const pdaApi = {
 
   async getTodos(
     docType: string,
-    params?: { keyword?: string; mode?: string; warehouseId?: string },
+    params?: { keyword?: string; mode?: string; warehouseId?: string; includePull?: boolean },
   ): Promise<PdaTodoDocDto[]> {
     const response = await pdaHttpClient.get<PdaTodoDocWireDto[] | PagedResponse<PdaTodoDocWireDto>>(
       `/pda/documents/${encodeURIComponent(docType)}/todos`,

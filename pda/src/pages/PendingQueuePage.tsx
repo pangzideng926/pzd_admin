@@ -44,7 +44,12 @@ export default function PendingQueuePage() {
           <div className="mt-1 text-pda-muted">{formatDateTime(pendingSubmit.createdAt)}</div>
         </div>
       ) : null}
-      <PdaOfflineQueueDrawer forceOpen hideTrigger filter={tab} />
+      <PdaOfflineQueueDrawer
+        forceOpen
+        hideTrigger
+        filter={tab}
+        hideEmpty={tab === 'pending' && pendingSubmit !== null && items.filter((item) => item.status !== 'failed').length === 0}
+      />
     </PdaShell>
   );
 }

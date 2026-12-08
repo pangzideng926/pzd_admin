@@ -44,7 +44,7 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     icon: PackageCheck,
     path: '/in/receive',
     permission: 'lc:pur_receipt:select',
-    todoKeys: ['pur_order', 'pur_receive', 'pur_receipt', 'purchase'],
+    todoKeys: ['pur_receipt'],
     badgeTestId: 'todo-badge-purchase',
   },
   {
@@ -82,7 +82,7 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     icon: Undo2,
     path: '/in/sales-return',
     permission: 'lc:sal_delivery:select',
-    todoKeys: ['sal_return'],
+    todoKeys: ['sal_delivery_own'],
   },
   {
     code: 'other-in',
@@ -91,7 +91,7 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     icon: PackagePlus,
     path: '/in/other',
     permission: 'lc:oth_in:select',
-    todoKeys: ['oth_in_apply'],
+    todoKeys: ['oth_in'],
   },
   {
     code: 'pick',
@@ -100,7 +100,7 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     icon: PackageOpen,
     path: '/out/pick',
     permission: 'wms:pick:select',
-    todoKeys: ['wms_pick_list', 'picking'],
+    todoKeys: ['wms_pick_list'],
     badgeTestId: 'todo-badge-picking',
   },
   {
@@ -118,7 +118,7 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     icon: Truck,
     path: '/out/ship',
     permission: 'lc:sal_delivery:select',
-    todoKeys: ['sal_order', 'sal_delivery', 'sales'],
+    todoKeys: ['sal_order'],
   },
   {
     code: 'oqc',
@@ -127,7 +127,7 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     icon: ShieldCheck,
     path: '/qc/oqc',
     permission: 'qm:stage_inspect:select',
-    todoKeys: ['qm_stage_inspection', 'stage_inspection'],
+    todoKeys: ['qm_stage_inspection'],
   },
   {
     code: 'other-out',
@@ -136,7 +136,7 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     icon: PackageMinus,
     path: '/out/other',
     permission: 'lc:oth_in:select',
-    todoKeys: ['oth_out_apply'],
+    todoKeys: ['oth_out'],
   },
   {
     code: 'scrap',
@@ -145,7 +145,7 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     icon: PackageMinus,
     path: '/out/scrap',
     permission: 'lc:oth_in:select',
-    todoKeys: ['inv_scrap', 'other'],
+    todoKeys: ['inv_scrap'],
   },
   {
     code: 'mes-issue',
@@ -230,7 +230,7 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     icon: ArrowRightLeft,
     path: '/inv/transfer-out',
     permission: 'lc:inv_move:select',
-    todoKeys: ['inv_transfer', 'transfer'],
+    todoKeys: ['inv_transfer'],
   },
   {
     code: 'transfer-in',
@@ -256,7 +256,7 @@ export const FEATURE_CATALOG: FeatureItem[] = [
     icon: ClipboardCheck,
     path: '/inv/count',
     permission: 'lc:stk_plan:select',
-    todoKeys: ['stk_plan', 'stocktake'],
+    todoKeys: ['stk_plan'],
   },
   {
     code: 'code-gen',
