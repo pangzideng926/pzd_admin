@@ -13,6 +13,7 @@ import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
+import { DocCard } from '@/ui/DocCard';
 import { useOnlineStatus, usePdaAuthStore } from '@/core/pdaAuthStore';
 import {
   pdaClosureApi,
@@ -470,8 +471,8 @@ export default function MesCompletionWorkPage() {
         </div>
 
         {workOrders.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
-            {loading ? '正在加载工单...' : '暂无可执行完工入库的工单'}
+          <div className="py-2 text-center text-xs text-pda-muted">
+            {loading ? '正在加载工单...' : '暂无工单'}
           </div>
         ) : (
           <div className="space-y-1.5">
@@ -483,26 +484,19 @@ export default function MesCompletionWorkPage() {
                   type="button"
                   data-testid={`completion-wo-${wo.woNo}`}
                   onClick={() => void selectWorkOrder(wo)}
-                  className={`min-h-11 w-full rounded-xl border p-2.5 text-left transition ${
-                    active
-                      ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600'
-                      : 'border-slate-200 bg-slate-50 active:bg-slate-100'
-                  }`}
+                  className="block w-full text-left"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-extrabold text-slate-900">{wo.woNo}</span>
-                    <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                      {WO_STATUS_LABELS[wo.status] ?? wo.status}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-xs font-medium text-slate-800">
-                    {wo.materialCode} · {wo.materialName}
-                  </div>
-                  <div className="mt-1 grid grid-cols-3 gap-1 rounded bg-white/80 px-2 py-1 text-[11px] text-slate-600">
-                    <span>计划：{formatQty(wo.planQty)}</span>
-                    <span className="text-emerald-700">良品：{formatQty(wo.goodQty)}</span>
-                    <span className="text-blue-700">已入库：{formatQty(wo.receiptedQty)}</span>
-                  </div>
+                  <DocCard
+                    className={active ? 'mx-0 ring-2 ring-pda-primary' : 'mx-0'}
+                    title={wo.woNo}
+                    itemNo={active ? '已选' : (WO_STATUS_LABELS[wo.status] ?? wo.status)}
+                    meta={<span>{wo.materialCode} {wo.materialName}</span>}
+                    stats={[
+                      { label: '计划', value: formatQty(wo.planQty) },
+                      { label: '良品', value: formatQty(wo.goodQty) },
+                      { label: '已入库', value: formatQty(wo.receiptedQty), tone: 'highlight' },
+                    ]}
+                  />
                 </button>
               );
             })}
