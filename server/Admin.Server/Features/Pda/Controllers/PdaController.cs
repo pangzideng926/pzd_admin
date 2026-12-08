@@ -53,8 +53,9 @@ public sealed class PdaController(
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
         [FromQuery] bool includePull = true,
+        [FromQuery] string? mode = null,
         CancellationToken ct = default)
-        => ApiResult.Ok(await pdaAppService.GetTodosAsync(docType, keyword, page, pageSize, includePull, ct));
+        => ApiResult.Ok(await pdaAppService.GetTodosAsync(docType, keyword, page, pageSize, includePull, mode, ct));
 
     [HttpGet("documents/{docType}/{id:long}")]
     public async Task<ApiResult<PdaDocumentDetailDto>> GetDocumentDetail(

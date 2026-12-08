@@ -138,7 +138,10 @@ export default function SalesWorkPage({
 
   const loadTodos = useCallback(async (dt: string): Promise<PdaTodoDocDto[]> => {
     try {
-      const list = await pdaApi.getTodos(dt, mode === 'sal_return' ? { includePull: false } : undefined);
+      const list = await pdaApi.getTodos(
+        dt,
+        mode === 'sal_return' ? { includePull: false, mode: 'returnable' } : undefined,
+      );
       const items = (Array.isArray(list) ? list : []).filter((doc) =>
         mode === 'sal_return' ? doc.docType === 'sal_delivery' || doc.docType === 'sal_return' : true,
       );
@@ -170,7 +173,7 @@ export default function SalesWorkPage({
 
   useEffect(() => {
     let cancelled = false;
-    const params = mode === 'sal_return' ? { includePull: false as const } : undefined;
+    const params = mode === 'sal_return' ? { includePull: false as const, mode: 'returnable' } : undefined;
     pdaApi
       .getTodos(todoDocType, params)
       .then((list) => {
@@ -773,7 +776,7 @@ export default function SalesWorkPage({
                 <div>
                   <div className="font-mono font-bold">{doc.docNo}</div>
                   <div className="text-[11px] text-slate-500">
-                    {doc.partnerName || '客户'} · 余量 {doc.remainingQty ?? doc.totalQty ?? '-'}
+                    {doc.partnerName || '客户'} · {mode === 'sal_return' ? '可退' : '余量'} {doc.remainingQty ?? doc.totalQty ?? '-'}
                   </div>
                 </div>
                 <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold">
@@ -803,10 +806,15 @@ export default function SalesWorkPage({
           </div>
           <div className="space-y-1.5">
             {selectedDoc.lines.map((line) => {
+              const shipped = Number(line.executedQty || 0);
+              const returned = Number(line.returnedQty || 0);
+              const returnable = Math.max(0, shipped - returned);
               const remaining =
-                typeof line.remainingQty === 'number'
-                  ? line.remainingQty
-                  : Math.max(0, line.qty - line.executedQty);
+                mode === 'sal_return'
+                  ? returnable
+                  : typeof line.remainingQty === 'number'
+                    ? line.remainingQty
+                    : Math.max(0, line.qty - line.executedQty);
               const isLotCtrl = line.controlType?.toLowerCase() === 'lot';
               return (
                 <DocCard
@@ -820,11 +828,19 @@ export default function SalesWorkPage({
                       {line.lotNo ? ` 指定批号 ${line.lotNo}` : ''}
                     </span>
                   }
-                  stats={[
-                    { label: '订单', value: String(line.qty) },
-                    { label: '已发', value: String(line.executedQty ?? 0) },
-                    { label: '未发', value: String(remaining), tone: 'highlight' },
-                  ]}
+                  stats={
+                    mode === 'sal_return'
+                      ? [
+                          { label: '发货', value: String(shipped) },
+                          { label: '已退', value: String(returned) },
+                          { label: '可退', value: String(returnable), tone: 'highlight' },
+                        ]
+                      : [
+                          { label: '订单', value: String(line.qty) },
+                          { label: '已发', value: String(line.executedQty ?? 0) },
+                          { label: '未发', value: String(remaining), tone: 'highlight' },
+                        ]
+                  }
                 >
 
                   {isLotCtrl && mode !== 'sal_return' && remaining > 0 ? (

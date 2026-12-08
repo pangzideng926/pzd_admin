@@ -163,7 +163,7 @@ public sealed partial class PdaAppService(
 
         try
         {
-            var shipped = await GetTodosAsync("sal_delivery", page: 1, pageSize: 1, includePull: false, ct: ct);
+            var shipped = await GetTodosAsync("sal_delivery", page: 1, pageSize: 1, includePull: false, mode: "returnable", ct: ct);
             if (shipped.Total > 0)
             {
                 counts["sal_delivery_own"] = shipped.Total;
@@ -448,6 +448,7 @@ public sealed partial class PdaAppService(
         int page = 1,
         int pageSize = 20,
         bool includePull = true,
+        string? mode = null,
         CancellationToken ct = default)
     {
         var def = docTypeRegistry.GetRequired(docType);
@@ -474,7 +475,14 @@ public sealed partial class PdaAppService(
                             || string.Equals(def.Code, "inv_move", StringComparison.OrdinalIgnoreCase)
                             || string.Equals(def.Code, "stk_adjust", StringComparison.OrdinalIgnoreCase);
 
-        var ownDocs = await LoadOwnTodoDocumentsAsync(def, tenantId, includeDrafts, ct);
+        var returnableDeliveries = string.Equals(mode, "returnable", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(def.Code, "sal_delivery", StringComparison.OrdinalIgnoreCase);
+        if (returnableDeliveries)
+        {
+            includePull = false;
+        }
+
+        var ownDocs = await LoadOwnTodoDocumentsAsync(def, tenantId, includeDrafts, ct, returnableDeliveries);
         foreach (var dto in ownDocs)
         {
             if (seenDocKeys.Add($"{dto.TodoKind}:{dto.DocType}:{dto.Id}"))
@@ -3132,7 +3140,8 @@ public sealed partial class PdaAppService(
         DocTypeDefinition def,
         long tenantId,
         bool includeDrafts,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool returnableDeliveries = false)
     {
         var headerTable = def.Tables.HeaderTable;
         var lineTable = def.Tables.LineTable;
@@ -3145,7 +3154,9 @@ public sealed partial class PdaAppService(
         }
 
         var isStocktakeDiff = string.Equals(def.Code, StocktakeDocTypes.Diff, StringComparison.OrdinalIgnoreCase);
-        var statusFilter = isStocktakeDiff
+        var statusFilter = returnableDeliveries
+            ? $"\"doc_status\" = {DocStatuses.Audited}"
+            : isStocktakeDiff
             ? $"\"doc_status\" IN ({DocStatuses.Draft}, {DocStatuses.Confirmed})"
             : includeDrafts
                 ? $"\"doc_status\" IN ({DocStatuses.Draft}, {DocStatuses.Confirmed}, {DocStatuses.Audited})"
@@ -3154,7 +3165,7 @@ public sealed partial class PdaAppService(
         var isStocktakePlan = string.Equals(def.Code, StocktakeDocTypes.Plan, StringComparison.OrdinalIgnoreCase);
         var hasDiffDocCol = isStocktakePlan && db.DbMaintenance.GetColumnInfosByTableName(headerTable, false)
             .Any(c => string.Equals(c.DbColumnName, "diff_doc_id", StringComparison.OrdinalIgnoreCase));
-        var extraFilter = " AND \"progress\" != @completed";
+        var extraFilter = returnableDeliveries ? string.Empty : " AND \"progress\" != @completed";
 
         var sqlParams = new List<SugarParameter>
         {
@@ -3364,7 +3375,9 @@ public sealed partial class PdaAppService(
                 var toLocId = ReadNullableLong(lr, "to_location_id");
                 var qty = ReadDecimal(lr, "qty");
                 var execQty = ReadDecimal(lr, "executed_qty");
-                var lineRemaining = docStatus == DocStatuses.Audited && purchaseRealRemainingMap.TryGetValue(lineId, out var realRem)
+                var lineRemaining = returnableDeliveries
+                    ? Math.Max(0m, execQty - ReadDecimal(lr, "returned_qty"))
+                    : docStatus == DocStatuses.Audited && purchaseRealRemainingMap.TryGetValue(lineId, out var realRem)
                     ? realRem
                     : docStatus == DocStatuses.Audited && string.Equals(def.Code, PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase)
                         ? Math.Max(0m, ReadDecimal(lr, "qualified_qty") - execQty)
@@ -3404,6 +3417,10 @@ public sealed partial class PdaAppService(
             }
 
             var totalRemaining = todoLines.Sum(l => l.RemainingQty);
+            if (returnableDeliveries && totalRemaining <= 0m)
+            {
+                continue;
+            }
             if (docStatus == DocStatuses.Audited && isPurchaseSourceDocType && todoLines.Count > 0 && totalRemaining <= 0m)
             {
                 continue;
