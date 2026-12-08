@@ -84,7 +84,7 @@ export default function MesCompletionWorkPage() {
   const [lastReceipt, setLastReceipt] = useState<CompletionReceiptDto | null>(null);
 
   const submitState = usePdaSubmit<CompletionReceiptDto>({
-    actionLabel: '生产完工入库',
+    actionLabel: '完工入库',
   });
 
   const loadWorkOrders = useCallback(
@@ -361,7 +361,7 @@ export default function MesCompletionWorkPage() {
 
   if (!enableMes) {
     return (
-      <PdaShell title="生产完工入库">
+      <PdaShell title="完工入库">
         <div
           role="alert"
           data-testid="mes-disabled-notice"
@@ -372,7 +372,7 @@ export default function MesCompletionWorkPage() {
             当前租户未开启 MES 生产制造功能
           </div>
           <p className="text-xs text-amber-800">
-            如需使用生产完工入库作业，请联系管理员在租户配置中开启 MES 模块。
+            如需使用完工入库作业，请联系管理员在租户配置中开启 MES 模块。
           </p>
           <button
             type="button"
@@ -388,7 +388,7 @@ export default function MesCompletionWorkPage() {
   }
 
   return (
-    <PdaShell title="生产完工入库">
+    <PdaShell title="完工入库">
       <PdaScanBar
         value={scanner.inputValue}
         onChange={scanner.setInputValue}
@@ -680,7 +680,7 @@ export default function MesCompletionWorkPage() {
             onQueryResult={() => void submitState.queryResult()}
             onConfirmReset={submitState.confirmReset}
             docNo={lastReceipt?.receiptNo}
-            successText="生产完工入库已过账"
+            successText="完工入库已过账"
           />
         </div>
       ) : null}

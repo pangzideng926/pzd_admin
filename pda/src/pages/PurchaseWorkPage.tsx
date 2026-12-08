@@ -11,6 +11,8 @@ import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPic
 import { pdaApi } from '@/core/pdaHttp';
 import { formatControlTypeLabel, formatDocTypeLabel } from '@/core/pdaLabels';
 import { formatServerRemaining, serverRemainingQty } from '@/core/remainingQty';
+import { Btn } from '@/ui/ActionBar';
+import { BottomSheet } from '@/ui/BottomSheet';
 import { DocCard } from '@/ui/DocCard';
 import { OrderChipBar } from '@/ui/OrderChipBar';
 import { useOpenQueriedDoc } from '@/flows/useOpenQueriedDoc';
@@ -228,6 +230,15 @@ export default function PurchaseWorkPage({
   const [manualQty, setManualQty] = useState<string>('');
   const [manualLotNo, setManualLotNo] = useState<string>('');
   const [manualProduceDate, setManualProduceDate] = useState<string>('');
+  const [lotPrompt, setLotPrompt] = useState<{
+    materialId: string;
+    materialCode: string;
+    materialName: string;
+    sourceLineId?: string | null;
+    warehouseId?: string | null;
+    locationId?: string | null;
+  } | null>(null);
+  const [lotInput, setLotInput] = useState('');
 
   // 单品手填自动生成的单品码清单（入库完成后供展示与一键补打）
   const [generatedUnitResult, setGeneratedUnitResult] = useState<{
@@ -531,6 +542,25 @@ export default function PurchaseWorkPage({
         return;
       }
 
+      const materialControl = (res.material?.controlType ?? '').toLowerCase();
+      if (
+        res.kind === 'material' &&
+        res.material &&
+        (materialControl === 'lot' || materialControl === 'batch')
+      ) {
+        const matched = selectedDoc.lines.find((line) => line.materialId === res.material?.id);
+        setLotPrompt({
+          materialId: res.material.id,
+          materialCode: res.material.code,
+          materialName: res.material.name,
+          sourceLineId: matched?.id,
+          warehouseId: matched?.warehouseId,
+          locationId: matched?.locationId,
+        });
+        setLotInput('');
+        return;
+      }
+
       const merged = mergeScanResultIntoEntries(scannedEntries, res, selectedDoc.lines);
       if (!merged.ok) {
         scanner.setErrorFeedback(merged.error || '扫码校验失败', {
@@ -558,6 +588,35 @@ export default function PurchaseWorkPage({
     scanHandlerRef.current = handleScanValue;
   });
   useOpenQueriedDoc(scanHandlerRef);
+
+  const confirmLotPrompt = () => {
+    if (!lotPrompt) return;
+    const lotNo = lotInput.trim();
+    if (!lotNo) {
+      scanner.setErrorFeedback('请填写批号', { category: 'validation', showOverlay: false });
+      return;
+    }
+    const line = selectedDoc?.lines.find((item) => item.id === lotPrompt.sourceLineId);
+    const rem = serverRemainingQty(line);
+    setScannedEntries((prev) =>
+      upsertManualEntry(prev, {
+        materialId: lotPrompt.materialId,
+        materialCode: lotPrompt.materialCode,
+        materialName: lotPrompt.materialName,
+        controlType: 'lot',
+        lotNo,
+        qty: rem !== null && rem > 0 ? rem : 1,
+        warehouseId: lotPrompt.warehouseId,
+        locationId: lotPrompt.locationId,
+        sourceLineId: lotPrompt.sourceLineId,
+        mode: 'add',
+      }),
+    );
+    setLotPrompt(null);
+    setLotInput('');
+    scanner.setSuccessFeedback(`已加入 ${lotPrompt.materialCode} 批号 ${lotNo}`);
+    scanner.focusInput();
+  };
 
   const openManualQtyEditor = (line: PdaDocLineDto) => {
     const remaining = serverRemainingQty(line) ?? Math.max(0, line.qty - line.executedQty);
@@ -1168,7 +1227,11 @@ export default function PurchaseWorkPage({
                     { label: '订单', value: String(line.qty) },
                     {
                       label: '已收',
-                      value: String(line.receivedQty ?? line.executedQty),
+                      value: String(
+                        serverRemainingQty(line) === null
+                          ? (line.receivedQty ?? line.executedQty)
+                          : Math.max(0, line.qty - (serverRemainingQty(line) ?? 0)),
+                      ),
                     },
                     { label: '未收', value: formatServerRemaining(line), tone: 'highlight' },
                   ]}
@@ -1667,6 +1730,43 @@ export default function PurchaseWorkPage({
           });
         }}
       />
+      <BottomSheet
+        open={Boolean(lotPrompt)}
+        title="批号"
+        testId="receive-lot-sheet"
+        onClose={() => {
+          setLotPrompt(null);
+          scanner.focusInput();
+        }}
+        footer={
+          <div className="flex gap-2.5">
+            <Btn
+              onClick={() => {
+                setLotPrompt(null);
+                scanner.focusInput();
+              }}
+            >
+              关闭
+            </Btn>
+            <Btn tone="primary" onClick={confirmLotPrompt}>
+              确定
+            </Btn>
+          </div>
+        }
+      >
+        <div className="px-3.5 pb-4">
+          <div className="mb-2 text-sm font-semibold">
+            {lotPrompt?.materialCode} {lotPrompt?.materialName}
+          </div>
+          <input
+            value={lotInput}
+            aria-label="批号"
+            placeholder="扫描或输入批号"
+            onChange={(event) => setLotInput(event.target.value)}
+            className="h-11 w-full rounded-lg bg-pda-card px-3 text-sm outline-none"
+          />
+        </div>
+      </BottomSheet>
     </PdaShell>
   );
 }

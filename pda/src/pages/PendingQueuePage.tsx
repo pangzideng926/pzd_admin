@@ -2,14 +2,17 @@ import { useState } from 'react';
 import { PdaOfflineQueueDrawer } from '@/components/PdaOfflineQueueDrawer';
 import { PdaShell } from '@/components/PdaShell';
 import { useOnlineStatus } from '@/core/pdaAuthStore';
+import { formatDateTime } from '@/core/dateTime';
 import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
+import { usePdaPendingSubmitStore } from '@/core/pdaSubmitGuard';
 import { Notice } from '@/ui/Notice';
 
 export default function PendingQueuePage() {
   const isOnline = useOnlineStatus();
   const items = usePdaOfflineQueueStore((s) => s.items);
   const doneCount = usePdaOfflineQueueStore((s) => s.lastSyncSummary?.succeededItems?.length ?? 0);
-  const pendingCount = items.filter((item) => item.status !== 'failed').length;
+  const pendingSubmit = usePdaPendingSubmitStore((s) => s.pending);
+  const pendingCount = items.filter((item) => item.status !== 'failed').length + (pendingSubmit ? 1 : 0);
   const failedCount = items.filter((item) => item.status === 'failed').length;
   const [tab, setTab] = useState<'pending' | 'done' | 'failed'>('pending');
 
@@ -34,6 +37,13 @@ export default function PendingQueuePage() {
           </button>
         ))}
       </div>
+      {tab === 'pending' && pendingSubmit ? (
+        <div className="mx-3.5 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs">
+          <div className="font-bold">{pendingSubmit.actionLabel}</div>
+          <div className="mt-1 text-amber-900">提交超时，服务端可能已过账</div>
+          <div className="mt-1 text-pda-muted">{formatDateTime(pendingSubmit.createdAt)}</div>
+        </div>
+      ) : null}
       <PdaOfflineQueueDrawer forceOpen hideTrigger filter={tab} />
     </PdaShell>
   );

@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
+import { formatDateTime } from '@/core/dateTime';
 import {
   applyEditableQueueDraft,
   extractEditableQueueDraft,
@@ -348,7 +349,7 @@ export function PdaOfflineQueueDrawer({
                             </div>
                           ) : null}
                           <div className="mt-0.5 text-[10px] text-slate-400">
-                            {new Date(item.createdAt).toLocaleString()}
+                            {formatDateTime(item.createdAt)}
                           </div>
                         </div>
                         <span

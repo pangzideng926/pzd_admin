@@ -615,7 +615,7 @@ export default function MesWorkstationPage() {
 
   if (!enableMes) {
     return (
-      <PdaShell title="MES 工位作业">
+      <PdaShell title="工位报工">
         <div
           role="alert"
           data-testid="mes-disabled-notice"
@@ -642,7 +642,7 @@ export default function MesWorkstationPage() {
   }
 
   return (
-    <PdaShell title="MES 工位作业">
+    <PdaShell title="工位报工">
       <PdaDraftBanner
         visible={draft.restoredNotice}
         onClear={handleClearDraft}

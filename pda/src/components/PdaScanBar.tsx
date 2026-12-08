@@ -84,7 +84,7 @@ export function PdaScanBar({
               type="text"
               autoFocus
               inputMode={softKeyboard ? 'text' : 'none'}
-              value={value}
+              defaultValue=""
               onChange={(e) => onChange(e.target.value)}
               onKeyDown={onKeyDown}
               disabled={disabled}
@@ -127,7 +127,6 @@ export function PdaScanBar({
               {overlayMeta.title} {errorOverlay.rawValue ? `${errorOverlay.rawValue} : ` : ''}
               {errorOverlay.message}
             </div>
-            {errorOverlay.guidance ? <div>现场处理建议 {errorOverlay.guidance}</div> : null}
             <button type="button" className="mt-1 underline" onClick={() => onDismissErrorOverlay?.()}>
               {overlayMeta.buttonText}
             </button>

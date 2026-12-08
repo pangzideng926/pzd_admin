@@ -251,8 +251,7 @@ describe('pdaScanner & scan validation helpers', () => {
     expect(vibrateSpy).toHaveBeenLastCalledWith([120, 60, 180, 60, 180]);
     const overlay = screen.getByTestId('pda-scan-error-overlay');
     expect(overlay).toHaveTextContent('条码「BAD-CODE」已作废，不允许作业');
-    expect(overlay).toHaveTextContent('现场处理建议');
-    expect(overlay).toHaveTextContent('撕除旧标签');
+    expect(overlay).not.toHaveTextContent('现场处理建议');
 
     // Dismiss overlay restores focus to scan input
     await act(async () => {

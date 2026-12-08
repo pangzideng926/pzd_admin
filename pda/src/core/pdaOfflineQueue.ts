@@ -545,13 +545,16 @@ export function applyEditableQueueDraft(
 }
 
 function extractQueueErrorMessage(err: unknown): string {
-  if (err instanceof Error && err.message.trim()) {
-    return err.message.trim();
+  const raw =
+    err instanceof Error && err.message.trim()
+      ? err.message.trim()
+      : typeof err === 'string' && err.trim()
+        ? err.trim()
+        : '离线同步失败，请稍后重试';
+  if (/timeout|econnaborted|network error|ERR_NETWORK/i.test(raw)) {
+    return '提交超时，服务端可能已过账';
   }
-  if (typeof err === 'string' && err.trim()) {
-    return err.trim();
-  }
-  return '离线同步失败，请稍后重试';
+  return raw;
 }
 
 async function replayQueueItem(item: PdaOfflineQueueItem): Promise<unknown> {

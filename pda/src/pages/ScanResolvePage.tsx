@@ -108,7 +108,7 @@ export default function ScanResolvePage() {
   }, [initialCode]);
 
   return (
-    <PdaShell title="万能扫码解析">
+    <PdaShell title="万能扫码">
       <PdaScanBar
         value={scanner.inputValue}
         onChange={scanner.setInputValue}

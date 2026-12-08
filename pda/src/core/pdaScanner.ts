@@ -147,11 +147,18 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
     autoFocus = true,
     refocusKey,
   } = options;
-  const [inputValue, setInputValue] = useState('');
+  const [inputValue, setInputValueState] = useState('');
   const [scanning, setScanning] = useState(false);
   const [feedback, setFeedback] = useState<ScanFeedback | null>(null);
   const [errorOverlay, setErrorOverlay] = useState<ScanFeedback | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const setInputValue = useCallback((next: string) => {
+    setInputValueState(next);
+    const el = inputRef.current;
+    if (el && el.value !== next) {
+      el.value = next;
+    }
+  }, []);
 
   const onScanRef = useRef(onScan);
   useEffect(() => {
@@ -412,14 +419,16 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
     (evt: KeyboardEvent<HTMLInputElement>) => {
       if (evt.key === 'Enter') {
         evt.preventDefault();
-        const val = inputValue.trim();
+        const el = evt.currentTarget;
+        const val = (el.value || inputValue).replace(/[\r\n]/g, '').trim();
+        el.value = '';
+        setInputValue('');
         if (val) {
-          setInputValue('');
           void triggerScan(val, 'hid');
         }
       }
     },
-    [inputValue, triggerScan],
+    [inputValue, setInputValue, triggerScan],
   );
 
   const submitManual = useCallback(() => {
@@ -429,7 +438,7 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
     }
     setInputValue('');
     void triggerScan(val, 'manual');
-  }, [inputValue, triggerScan]);
+  }, [inputValue, setInputValue, triggerScan]);
 
   const submitCameraScan = useCallback(
     (val: string) => {
