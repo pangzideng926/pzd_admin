@@ -5,6 +5,7 @@ import { PdaScanBar } from '@/components/PdaScanBar';
 import { normalizePdaDocumentDetail, pdaApi } from '@/core/pdaHttp';
 import { buildPdaDraftKey, writePdaDraft } from '@/core/usePdaDraft';
 import HomePage from '@/pages/HomePage';
+import MoveTransferWorkPage from '@/pages/MoveTransferWorkPage';
 import PurchaseWorkPage from '@/pages/PurchaseWorkPage';
 import SalesWorkPage from '@/pages/SalesWorkPage';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
@@ -354,6 +355,67 @@ describe('PDA redesign', () => {
       </MemoryRouter>,
     );
     expect(await screen.findByText(/当前单据：PO-JUMP/)).toBeInTheDocument();
+  });
+
+  it('confirms transfer-in with the execute action the server supports', async () => {
+    usePdaAuthStore.setState({
+      accessToken: 't',
+      meLoaded: true,
+      permissions: ['lc:inv_transfer:action:confirm_in'],
+      tenantCode: 'default',
+      user: {
+        id: '1',
+        tenantId: '1',
+        account: 'op',
+        name: '仓管',
+        status: 1,
+        isSuperAdmin: false,
+        isTenantAdmin: false,
+      },
+    });
+    vi.spyOn(pdaApi, 'lookupWarehouses').mockResolvedValue([]);
+    vi.spyOn(pdaApi, 'lookupLocations').mockResolvedValue([]);
+    vi.spyOn(pdaApi, 'getTodos').mockResolvedValue([
+      {
+        id: 'trf-1',
+        docNo: 'TRF-1',
+        docType: 'inv_transfer',
+        docStatus: 2,
+        progress: 0,
+      },
+    ]);
+    vi.spyOn(pdaApi, 'getDocument').mockResolvedValue({
+      id: 'trf-1',
+      docNo: 'TRF-1',
+      docType: 'inv_transfer',
+      docStatus: 2,
+      progress: 0,
+      version: 3,
+      lines: [],
+      barcodes: [],
+    });
+    const exec = vi.spyOn(pdaApi, 'executeDocumentAction').mockResolvedValue({
+      duplicated: false,
+      docNo: 'TRF-1',
+    });
+    render(
+      <MemoryRouter>
+        <MoveTransferWorkPage lockedMode="transfer_in" title="调拨入" />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /TRF-1/ }));
+    await screen.findByText('已选');
+    fireEvent.click(screen.getByRole('button', { name: '调入方确认收货' }));
+    await waitFor(() => {
+      expect(exec).toHaveBeenCalledWith(
+        'inv_transfer',
+        'trf-1',
+        'execute',
+        expect.objectContaining({ expectedVersion: 3 }),
+        expect.any(String),
+      );
+    });
+    expect(exec.mock.calls.some((call) => call[2] === 'confirm_in')).toBe(false);
   });
 
   it('ScanField keeps a single field without horizontal overflow classes', () => {

@@ -879,7 +879,19 @@ public sealed partial class PdaAppService(
         var def = docTypeRegistry.GetRequired(docType);
         var docAction = ParseDocAction(actionCode);
         var permSuffix = MapActionToPermission(def, docAction);
-        await EnsurePermissionAsync($"lc:{def.Code}:{permSuffix}", ct);
+        // 调入确认在状态机里是 execute。PDA 与后台都走这个动作；
+        // 仓管角色可能只有「调入确认」按钮权限，没有「其他操作」。
+        if (string.Equals(def.Code, "inv_transfer", StringComparison.OrdinalIgnoreCase)
+            && docAction == DocAction.Execute)
+        {
+            await EnsureAnyPermissionsAsync(
+                [$"lc:{def.Code}:{PermissionActions.Other}", "lc:inv_transfer:action:confirm_in"],
+                ct);
+        }
+        else
+        {
+            await EnsurePermissionAsync($"lc:{def.Code}:{permSuffix}", ct);
+        }
 
         var body = request ?? new PdaDocumentActionRequest();
 

@@ -322,7 +322,7 @@ export default function MoveTransferWorkPage({
         const res = await pdaApi.executeDocumentAction(
           'inv_transfer',
           activeTransfer.id,
-          'confirm_in',
+          'execute',
           {
             expectedVersion: activeTransfer.version,
             reason: shortReason || undefined,
@@ -450,7 +450,7 @@ export default function MoveTransferWorkPage({
         actionLabel: `调拨调入确认 (${activeTransfer.docNo})`,
         summary: `${activeTransfer.docNo} · ${scannedEntries.length} 条明细`,
         method: 'POST',
-        endpoint: `/pda/documents/inv_transfer/${encodeURIComponent(activeTransfer.id)}/actions/confirm_in`,
+        endpoint: `/pda/documents/inv_transfer/${encodeURIComponent(activeTransfer.id)}/actions/execute`,
         body: {
           expectedVersion: activeTransfer.version,
           reason: shortReason || undefined,
