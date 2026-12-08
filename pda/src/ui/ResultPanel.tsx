@@ -22,7 +22,7 @@ export function ResultPanel({
   testId?: string;
 }) {
   return (
-    <div data-testid={testId} className="pb-2">
+    <div data-testid={testId} role="status" className="pb-2">
       <div className="px-5 pt-9 text-center">
         <div className="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-full bg-[#e8f6ee]">
           <Check className="h-8 w-8 text-pda-ok" />
