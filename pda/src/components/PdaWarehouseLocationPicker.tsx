@@ -68,15 +68,18 @@ export function PdaWarehouseLocationPicker({
 
   const selectedWh = warehouses.find((w) => w.id === warehouseId);
   const selectedLoc = locations.find((l) => l.id === locationId);
+  const labelOf = (code: string, name?: string | null) => {
+    const trimmed = name?.trim();
+    if (!trimmed || trimmed === code) return code;
+    return `${code} ${trimmed}`;
+  };
 
   return (
     <div>
       <FormCell label={warehouseLabel} required>
         <button type="button" className="w-full text-left" onClick={() => setSheet('warehouse')}>
           {selectedWh ? (
-            <span>
-              {selectedWh.code} {selectedWh.name}
-            </span>
+            <span>{labelOf(selectedWh.code, selectedWh.name)}</span>
           ) : (
             <span className="text-pda-muted">请选择</span>
           )}
@@ -105,7 +108,7 @@ export function PdaWarehouseLocationPicker({
           <button type="button" className="w-full text-left" onClick={() => setSheet('location')}>
             {selectedLoc ? (
               <span>
-                {selectedLoc.code} {selectedLoc.name}
+                {labelOf(selectedLoc.code, selectedLoc.name)}
                 {selectedLoc.isDefault ? <span className="ml-1 text-pda-primary">默认</span> : null}
               </span>
             ) : (
@@ -160,7 +163,7 @@ export function PdaWarehouseLocationPicker({
                 }`}
               >
                 <span>
-                  {item.code} {item.name}
+                  {labelOf(item.code, item.name)}
                   {frozen ? ' (已冻结)' : ''}
                 </span>
               </button>
