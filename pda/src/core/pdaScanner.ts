@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { flushSync } from 'react-dom';
 import {
   inferErrorFeedbackCategory,
   playScanFeedback,
@@ -161,9 +162,8 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
   }, []);
 
   const onScanRef = useRef(onScan);
-  useEffect(() => {
-    onScanRef.current = onScan;
-  }, [onScan]);
+  onScanRef.current = onScan;
+  const scanQueueRef = useRef(Promise.resolve());
 
   const lastScanRef = useRef<{ value: string; time: number }>({ value: '', time: 0 });
   const hidBufferRef = useRef<{ chars: string; lastKeyAt: number }>({ chars: '', lastKeyAt: 0 });
@@ -229,30 +229,42 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
   }, [enabled, autoFocus, refocusKey, focusInput]);
 
   const triggerScan = useCallback(
-    async (rawValue: string, source: ScanSource = 'manual') => {
-      const normalized = rawValue.trim();
-      if (!normalized || !enabled) {
-        return;
-      }
+    (rawValue: string, source: ScanSource = 'manual') => {
+      const run = async () => {
+        const normalized = rawValue.trim();
+        if (!normalized || !enabled) {
+          return;
+        }
 
-      const now = Date.now();
-      if (
-        debounceMs > 0 &&
-        lastScanRef.current.value === normalized &&
-        now - lastScanRef.current.time < debounceMs
-      ) {
-        return;
-      }
+        const now = Date.now();
+        if (
+          debounceMs > 0 &&
+          lastScanRef.current.value === normalized &&
+          now - lastScanRef.current.time < debounceMs
+        ) {
+          return;
+        }
 
-      lastScanRef.current = { value: normalized, time: now };
-      setErrorOverlay(null);
-      setScanning(true);
-      try {
-        await onScanRef.current(normalized, source);
-      } finally {
-        setScanning(false);
-        focusInput();
-      }
+        lastScanRef.current = { value: normalized, time: now };
+        setErrorOverlay(null);
+        setScanning(true);
+        try {
+          await onScanRef.current(normalized, source);
+          // 等这一笔写入列表后再收下一条，避免 30ms 连扫互相覆盖。
+          flushSync(() => {
+            setScanning((current) => current);
+          });
+        } finally {
+          setScanning(false);
+          focusInput();
+        }
+      };
+      const queued = scanQueueRef.current.then(run, run);
+      scanQueueRef.current = queued.then(
+        () => undefined,
+        () => undefined,
+      );
+      return queued;
     },
     [debounceMs, enabled, focusInput],
   );

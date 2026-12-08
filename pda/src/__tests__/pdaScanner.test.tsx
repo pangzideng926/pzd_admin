@@ -112,6 +112,49 @@ describe('pdaScanner & scan validation helpers', () => {
     expect(document.activeElement).toBe(scan);
   });
 
+  it('keeps all 10 scans when they arrive 30ms apart and the handler updates a list', async () => {
+    const commits: string[][] = [];
+    function Harness() {
+      const [items, setItems] = useState<string[]>([]);
+      const scanner = usePdaScanner({
+        debounceMs: 0,
+        onScan: async (value) => {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          const next = [...items, value];
+          commits.push(next);
+          setItems(next);
+        },
+      });
+      return (
+        <PdaScanBar
+          value={scanner.inputValue}
+          onChange={scanner.setInputValue}
+          onKeyDown={scanner.handleInputKeyDown}
+          onScanClick={scanner.submitManual}
+          inputRef={scanner.inputRef}
+          feedback={scanner.feedback}
+          errorOverlay={scanner.errorOverlay}
+          onDismissErrorOverlay={scanner.dismissErrorOverlay}
+        />
+      );
+    }
+    render(<Harness />);
+    const input = screen.getByRole('textbox');
+    for (let i = 1; i <= 10; i += 1) {
+      fireEvent.change(input, { target: { value: `C${i}` } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    });
+    const last = commits.at(-1) ?? [];
+    expect(last).toHaveLength(10);
+    expect(last).toEqual(['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9', 'C10']);
+  });
+
   it('supports Android DataWedge Broadcast CustomEvent and window.__pdaTriggerScan bridge', async () => {
     const onScan = vi.fn();
     render(<ScannerHarness onScan={onScan} debounceMs={0} />);
