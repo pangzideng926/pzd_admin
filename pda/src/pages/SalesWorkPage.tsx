@@ -21,6 +21,8 @@ import { usePdaScanner } from '@/core/pdaScanner';
 import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
 import { usePdaDraft } from '@/core/usePdaDraft';
 import { useOpenQueriedDoc } from '@/flows/useOpenQueriedDoc';
+import { DocCard } from '@/ui/DocCard';
+import { OrderChipBar } from '@/ui/OrderChipBar';
 import type {
   PdaAvailableLotDto,
   PdaDocLineDto,
@@ -776,9 +778,20 @@ export default function SalesWorkPage({
         </div>
       </div>
 
+      {selectedDoc ? (
+        <OrderChipBar
+          docNos={[selectedDoc.docNo]}
+          onRemove={() => {
+            setSelectedDoc(null);
+            setScannedEntries([]);
+            scanner.focusInput();
+          }}
+        />
+      ) : null}
+
       {selectedDoc && selectedDoc.lines.length > 0 ? (
-        <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
-          <div className="font-bold text-slate-900">
+        <div className="space-y-2 text-xs">
+          <div className="sr-only">
             当前单据：{selectedDoc.docNo}（{selectedDoc.lines.length} 行）
           </div>
           <div className="space-y-1.5">
@@ -789,27 +802,23 @@ export default function SalesWorkPage({
                   : Math.max(0, line.qty - line.executedQty);
               const isLotCtrl = line.controlType?.toLowerCase() === 'lot';
               return (
-                <div
+                <DocCard
                   key={line.id}
-                  className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-semibold text-slate-900">
-                        {line.materialCode || `#${line.materialId}`} ·{' '}
-                        {line.materialName || '物料'}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                        <span className="rounded bg-white px-1.5 py-0.5 font-semibold text-slate-700">
-                          {formatControlTypeLabel(line.controlType)}
-                        </span>
-                        {line.lotNo ? <span>指定批号 {line.lotNo}</span> : null}
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono font-bold tabular-nums text-indigo-700">
-                      未发 {remaining}
+                  className="mx-0"
+                  title={`${line.materialCode || `#${line.materialId}`} ${line.materialName || ''}`.trim()}
+                  itemNo={`项次 ${line.sort}`}
+                  meta={
+                    <span>
+                      {formatControlTypeLabel(line.controlType)}
+                      {line.lotNo ? ` 指定批号 ${line.lotNo}` : ''}
                     </span>
-                  </div>
+                  }
+                  stats={[
+                    { label: '订单', value: String(line.qty) },
+                    { label: '已发', value: String(line.executedQty ?? 0) },
+                    { label: '未发', value: String(remaining), tone: 'highlight' },
+                  ]}
+                >
 
                   {isLotCtrl && mode !== 'sal_return' && remaining > 0 ? (
                     <div className="pt-0.5">
@@ -824,7 +833,7 @@ export default function SalesWorkPage({
                       </button>
                     </div>
                   ) : null}
-                </div>
+                </DocCard>
               );
             })}
           </div>

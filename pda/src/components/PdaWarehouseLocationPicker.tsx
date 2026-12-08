@@ -1,7 +1,9 @@
-import { QrCode } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { pdaApi } from '@/core/pdaHttp';
 import type { LookupLocationDto, LookupWarehouseDto } from '@/core/pdaTypes';
+import { Btn } from '@/ui/ActionBar';
+import { BottomSheet } from '@/ui/BottomSheet';
+import { FormCell } from '@/ui/FormCells';
 
 interface PdaWarehouseLocationPickerProps {
   warehouseId?: string;
@@ -22,10 +24,10 @@ export function PdaWarehouseLocationPicker({
   warehouseLabel = '目标仓库',
   locationLabel = '目标库位',
   hideLocation = false,
-  scanHint = '支持直接扫仓库 / 库位条码切换，下拉作备用',
 }: PdaWarehouseLocationPickerProps) {
   const [warehouses, setWarehouses] = useState<LookupWarehouseDto[]>([]);
   const [locations, setLocations] = useState<LookupLocationDto[]>([]);
+  const [sheet, setSheet] = useState<'warehouse' | 'location' | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -68,72 +70,104 @@ export function PdaWarehouseLocationPicker({
   const selectedLoc = locations.find((l) => l.id === locationId);
 
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-        <span className="inline-flex items-center gap-1 font-medium text-blue-700">
-          <QrCode className="h-3.5 w-3.5" />
-          {scanHint}
-        </span>
-        {selectedWh || selectedLoc ? (
-          <span className="truncate font-mono text-[10px] font-semibold text-emerald-700">
-            {[selectedWh?.code, selectedLoc?.code].filter(Boolean).join(' / ')}
-          </span>
-        ) : null}
-      </div>
+    <div>
+      <FormCell label={warehouseLabel} required>
+        <button type="button" className="w-full text-left" onClick={() => setSheet('warehouse')}>
+          {selectedWh ? (
+            <span>
+              {selectedWh.code} {selectedWh.name}
+            </span>
+          ) : (
+            <span className="text-pda-muted">请选择</span>
+          )}
+        </button>
+        <select
+          aria-label={warehouseLabel}
+          value={warehouseId ?? ''}
+          onChange={(e) => {
+            const next = e.target.value || undefined;
+            onWarehouseChange(next);
+            onLocationChange(undefined);
+          }}
+          className="sr-only"
+        >
+          <option value="">-- 选择仓库 --</option>
+          {warehouses.map((wh) => (
+            <option key={wh.id} value={wh.id}>
+              {wh.code} - {wh.name}
+            </option>
+          ))}
+        </select>
+      </FormCell>
 
-      <div className={`grid gap-2 ${hideLocation ? 'grid-cols-1' : 'grid-cols-2'}`}>
-        <div>
-          <label className="mb-1 block text-xs font-semibold text-slate-600">
-            {warehouseLabel}
-          </label>
+      {!hideLocation ? (
+        <FormCell label={locationLabel} required>
+          <button type="button" className="w-full text-left" onClick={() => setSheet('location')}>
+            {selectedLoc ? (
+              <span>
+                {selectedLoc.code} {selectedLoc.name}
+                {selectedLoc.isDefault ? <span className="ml-1 text-pda-primary">默认</span> : null}
+              </span>
+            ) : (
+              <span className="text-pda-muted">请选择</span>
+            )}
+          </button>
           <select
-            aria-label={warehouseLabel}
-            value={warehouseId ?? ''}
-            onChange={(e) => {
-              const next = e.target.value || undefined;
-              onWarehouseChange(next);
-              onLocationChange(undefined);
-            }}
-            className={`h-11 w-full rounded-lg border px-2.5 text-sm font-medium text-slate-900 focus:border-blue-600 focus:outline-none ${
-              warehouseId ? 'border-emerald-400 bg-emerald-50/40' : 'border-slate-300 bg-white'
-            }`}
+            aria-label={locationLabel}
+            value={locationId ?? ''}
+            onChange={(e) => onLocationChange(e.target.value || undefined)}
+            className="sr-only"
           >
-            <option value="">-- 选择仓库 --</option>
-            {warehouses.map((wh) => (
-              <option key={wh.id} value={wh.id}>
-                {wh.code} - {wh.name}
+            <option value="">-- 选择库位 --</option>
+            {locations.map((loc) => (
+              <option key={loc.id} value={loc.id} disabled={loc.isFrozen}>
+                {loc.code} - {loc.name}
+                {loc.isFrozen ? ' (已冻结)' : ''}
               </option>
             ))}
           </select>
-        </div>
+        </FormCell>
+      ) : null}
 
-        {!hideLocation ? (
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              {locationLabel}
-            </label>
-            <select
-              aria-label={locationLabel}
-              value={locationId ?? ''}
-              onChange={(e) => {
-                const next = e.target.value || undefined;
-                onLocationChange(next);
-              }}
-              className={`h-11 w-full rounded-lg border px-2.5 text-sm font-medium text-slate-900 focus:border-blue-600 focus:outline-none ${
-                locationId ? 'border-emerald-400 bg-emerald-50/40' : 'border-slate-300 bg-white'
-              }`}
-            >
-              <option value="">-- 选择库位 --</option>
-              {locations.map((loc) => (
-                <option key={loc.id} value={loc.id} disabled={loc.isFrozen}>
-                  {loc.code} - {loc.name}
-                  {loc.isFrozen ? ' (已冻结)' : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : null}
-      </div>
+      <BottomSheet
+        open={sheet !== null}
+        title={sheet === 'location' ? locationLabel : warehouseLabel}
+        onClose={() => setSheet(null)}
+        footer={
+          <Btn onClick={() => setSheet(null)}>关闭</Btn>
+        }
+      >
+        <div className="px-3.5 pb-3">
+          {(sheet === 'location' ? locations : warehouses).map((item) => {
+            const frozen = 'isFrozen' in item && item.isFrozen;
+            const active = item.id === (sheet === 'location' ? locationId : warehouseId);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                disabled={frozen}
+                onClick={() => {
+                  if (sheet === 'location') {
+                    onLocationChange(item.id);
+                  } else {
+                    onWarehouseChange(item.id);
+                    onLocationChange(undefined);
+                  }
+                  setSheet(null);
+                }}
+                className={`flex min-h-11 w-full items-center justify-between border-b border-[#f3f3f3] text-left text-sm ${
+                  active ? 'font-semibold text-pda-primary' : ''
+                }`}
+              >
+                <span>
+                  {item.code} {item.name}
+                  {frozen ? ' (已冻结)' : ''}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </BottomSheet>
     </div>
   );
 }

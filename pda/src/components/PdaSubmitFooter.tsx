@@ -47,7 +47,7 @@ export function PdaSubmitFooter({
   const canOfflineEnqueue = !isOnline && Boolean(onOfflineEnqueue);
 
   return (
-    <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
+    <div className="sticky bottom-0 z-20 space-y-2 border-t border-[#eee] bg-white p-3">
       {status === 'pending_confirm' ? (
         <div
           role="alert"
