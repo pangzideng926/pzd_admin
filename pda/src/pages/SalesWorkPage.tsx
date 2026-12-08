@@ -382,12 +382,11 @@ export default function SalesWorkPage({
         // 走下方处理
       }
 
-      if (mode !== 'sal_return') {
-        scanner.setErrorFeedback('请先选择待作业单据（或直接扫描单据号 SO-... / SD-...）', {
-          rawValue: value,
-        });
-        return;
-      }
+      scanner.setErrorFeedback(`未识别 ${value.trim()}`, {
+        errorCode: 'unknown',
+        rawValue: value,
+      });
+      return;
     }
 
     try {

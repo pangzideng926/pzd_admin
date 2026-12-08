@@ -500,7 +500,8 @@ export default function PurchaseWorkPage({
       } catch {
         // 走下方标准错误引导
       }
-      scanner.setErrorFeedback('请先选择待作业单据（或直接扫描单据号）', {
+      scanner.setErrorFeedback(`未识别 ${value.trim()}`, {
+        errorCode: 'unknown',
         rawValue: value,
       });
       return;
