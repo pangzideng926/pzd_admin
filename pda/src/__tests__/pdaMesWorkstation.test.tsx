@@ -294,8 +294,6 @@ describe('PDA MesWorkstationPage', () => {
     });
     expect(feedbackSpy).toHaveBeenCalledWith('error');
 
-    fireEvent.click(screen.getByRole('button', { name: /已知晓|关闭|继续扫码/ }));
-
     // 扫入正确工单并触发超报报错
     fireEvent.change(scanInput, { target: { value: 'WO-20261203-0001' } });
     fireEvent.keyDown(scanInput, { key: 'Enter' });

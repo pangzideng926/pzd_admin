@@ -291,12 +291,8 @@ describe('pdaScanner & scan validation helpers', () => {
     const overlay = screen.getByTestId('pda-scan-error-overlay');
     expect(overlay).toHaveTextContent('条码「BAD-CODE」已作废，不允许作业');
     expect(overlay).not.toHaveTextContent('现场处理建议');
-
-    // Dismiss overlay restores focus to scan input
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '我知道了，继续扫码' }));
-    });
-    expect(screen.queryByTestId('pda-scan-error-overlay')).not.toBeInTheDocument();
+    expect(overlay).not.toHaveTextContent('我知道了');
+    expect(screen.getAllByText('条码「BAD-CODE」已作废，不允许作业')).toHaveLength(1);
     expect(document.activeElement).toBe(input);
 
     // 3. Item-control material scan & manual qty entries omit barcodes[]

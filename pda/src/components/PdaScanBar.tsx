@@ -122,19 +122,13 @@ export function PdaScanBar({
           </button>
         </div>
 
-        {scanInline && errorOverlay && overlayMeta ? (
+        {scanInline && errorOverlay ? (
           <div role="alert" data-testid="pda-scan-error-overlay" className="px-3.5 text-[13px] text-pda-danger">
-            <div>
-              {overlayMeta.title} {errorOverlay.rawValue ? `${errorOverlay.rawValue} : ` : ''}
-              {errorOverlay.message}
-            </div>
-            <button type="button" className="mt-1 underline" onClick={() => onDismissErrorOverlay?.()}>
-              {overlayMeta.buttonText}
-            </button>
+            {errorOverlay.message}
           </div>
         ) : null}
 
-        {feedback ? (
+        {feedback && !(scanInline && feedback.type === 'error') ? (
           <div
             role={feedback.type === 'error' ? 'alert' : 'status'}
             data-testid="pda-scan-feedback"

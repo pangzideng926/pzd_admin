@@ -126,12 +126,12 @@ describe('Retest 20261203-8 PDA fixes (#142, #144, #145)', () => {
     fireEvent.click(screen.getByRole('button', { name: '我知道了' }));
     expect(screen.queryByTestId('pda-scan-error-overlay')).not.toBeInTheDocument();
 
-    // 3. 真正扫码错误：保持「扫码失败告警」与「我知道了，继续扫码」
+    // 3. 扫码错误只留一行，不再弹「我知道了，继续扫码」
     fireEvent.click(screen.getByRole('button', { name: '触发扫码失败' }));
     overlay = screen.getByTestId('pda-scan-error-overlay');
-    expect(overlay).toHaveTextContent('扫码失败告警');
-    fireEvent.click(screen.getByRole('button', { name: '我知道了，继续扫码' }));
-    expect(screen.queryByTestId('pda-scan-error-overlay')).not.toBeInTheDocument();
+    expect(overlay).toHaveTextContent('未识别条码 BAD-001');
+    expect(overlay).not.toHaveTextContent('我知道了');
+    expect(screen.getAllByText('未识别条码 BAD-001')).toHaveLength(1);
   });
 
   it('#144 MesMaterialWorkPage displays unbatched in-stock balance (143) for item material and falls back across warehouses', async () => {
