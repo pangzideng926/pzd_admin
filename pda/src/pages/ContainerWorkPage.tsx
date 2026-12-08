@@ -3,6 +3,8 @@ import { Check } from 'lucide-react';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
+import { DocCard } from '@/ui/DocCard';
+import { FormCell } from '@/ui/FormCells';
 import { pdaApi } from '@/core/pdaHttp';
 import { formatContainerStatusLabel } from '@/core/pdaLabels';
 import { usePdaScanner } from '@/core/pdaScanner';
@@ -183,32 +185,36 @@ export default function ContainerWorkPage({
         }
       />
 
-      <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={containerCode}
-            onChange={(e) => setContainerCode(e.target.value)}
-            placeholder="源容器码"
-            className="h-10 flex-1 rounded-lg border border-slate-300 px-2.5 font-mono text-sm"
-          />
-          <button
-            type="button"
-            onClick={() => containerCode.trim() && void loadContainer(containerCode.trim())}
-            className="h-10 rounded-lg bg-slate-800 px-3 font-bold text-white"
-          >
-            加载
-          </button>
-        </div>
+      <div>
+        <FormCell label="源容器" required>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              aria-label="源容器码"
+              value={containerCode}
+              onChange={(e) => setContainerCode(e.target.value)}
+              className="h-10 min-w-0 flex-1 bg-transparent font-mono text-sm outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => containerCode.trim() && void loadContainer(containerCode.trim())}
+              className="h-8 rounded-pda bg-pda-primary px-3 text-sm text-white"
+            >
+              加载
+            </button>
+          </div>
+        </FormCell>
 
         {tab === 'transfer' ? (
-          <input
-            type="text"
-            value={toContainerCode}
-            onChange={(e) => setToContainerCode(e.target.value)}
-            placeholder="目标容器码（转入容器）"
-            className="h-10 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-sm"
-          />
+          <FormCell label="目标容器" required>
+            <input
+              type="text"
+              aria-label="目标容器码"
+              value={toContainerCode}
+              onChange={(e) => setToContainerCode(e.target.value)}
+              className="h-10 w-full bg-transparent font-mono text-sm outline-none"
+            />
+          </FormCell>
         ) : null}
 
         {tab !== 'pack' ? (
@@ -238,15 +244,17 @@ export default function ContainerWorkPage({
         ) : null}
 
         {containerDetail ? (
-          <div className="rounded-lg bg-slate-50 p-2 text-[11px] text-slate-700">
-            <div className="font-bold">
-              容器：{containerDetail.container.code}（
-              {formatContainerStatusLabel(containerDetail.container.status)}）
-            </div>
-            <div>
-              直接内容物：{containerDetail.items.length} · 展开总条码：{containerDetail.expandedBarcodes.length}
-            </div>
-          </div>
+          <>
+            <span className="sr-only">容器：{containerDetail.container.code}</span>
+            <DocCard
+              title={containerDetail.container.code}
+              itemNo={formatContainerStatusLabel(containerDetail.container.status)}
+              stats={[
+                { label: '内容', value: String(containerDetail.items.length) },
+                { label: '条码', value: String(containerDetail.expandedBarcodes.length), tone: 'highlight' },
+              ]}
+            />
+          </>
         ) : null}
 
         {targetCodes.length > 0 ? (

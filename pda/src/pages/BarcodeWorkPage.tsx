@@ -5,6 +5,7 @@ import { PdaScanBar } from '@/components/PdaScanBar';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
+import { DocCard } from '@/ui/DocCard';
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
 import { usePdaSubmit } from '@/core/pdaSubmitGuard';
@@ -549,36 +550,28 @@ export default function BarcodeWorkPage({
                 </button>
               </div>
               {bindBalances.length === 0 ? (
-                <div className="py-2 text-center text-[11px] text-slate-400">
-                  暂无符合条件的在库余额，可切换仓位或直接选择物料补码
-                </div>
+                <div className="py-2 text-center text-xs text-pda-muted">暂无余额</div>
               ) : (
-                <div className="max-h-40 space-y-1.5 overflow-y-auto">
+                <div className="space-y-1.5">
                   {bindBalances.map((bal) => (
                     <button
                       key={bal.id}
                       type="button"
                       data-testid={`bind-balance-row-${bal.id}`}
                       onClick={() => handleSelectBalance(bal)}
-                      className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs ${
-                        selectedBalanceId === bal.id
-                          ? 'border-violet-600 bg-violet-50'
-                          : 'border-slate-200 bg-white'
-                      }`}
+                      className="block w-full text-left"
                     >
-                      <div className="min-w-0">
-                        <div className="truncate font-bold text-slate-900">
-                          {bal.materialCode} · {bal.materialName}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {bal.warehouseName}/{bal.locationCode || bal.locationName} · 批次：
-                          {bal.lotNo || '无'}
-                        </div>
-                      </div>
-                      <div className="shrink-0 text-right font-mono text-[11px]">
-                        <div className="font-bold text-emerald-700">可用 {bal.available}</div>
-                        <div className="text-slate-500">在库 {bal.onHand}</div>
-                      </div>
+                      <DocCard
+                        className={selectedBalanceId === bal.id ? 'mx-0 ring-2 ring-pda-primary' : 'mx-0'}
+                        title={`${bal.materialCode} ${bal.materialName}`}
+                        meta={
+                          <span>
+                            {bal.warehouseName}/{bal.locationCode || bal.locationName}
+                            {bal.lotNo ? ` 批次 ${bal.lotNo}` : ''}
+                          </span>
+                        }
+                        stats={[{ label: '可用', value: String(bal.available), tone: 'highlight' }]}
+                      />
                     </button>
                   ))}
                 </div>
