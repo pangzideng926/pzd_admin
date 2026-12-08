@@ -130,8 +130,82 @@ public sealed partial class PdaAppService(
                 ScrapPdaRequireApproval = scrapPdaRequireApproval,
                 StocktakeBlindCount = stocktakeBlindCount
             },
-            EnableMes = enableMes
+            EnableMes = enableMes,
+            TodoCounts = await CountTodoBadgesAsync(tenantId, ct)
         };
+    }
+
+    /// <summary>首页角标：按单据头表统计未完成待作业。单表失败不影响启动。</summary>
+    private async Task<Dictionary<string, int>> CountTodoBadgesAsync(long tenantId, CancellationToken ct)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var def in docTypeRegistry.GetAll())
+        {
+            try
+            {
+                var count = await CountHeaderTodosAsync(def, tenantId, ct);
+                if (count > 0)
+                {
+                    counts[def.Code] = count;
+                }
+            }
+            catch (Exception)
+            {
+                // 个别单据表缺列时跳过
+            }
+        }
+
+        void Alias(string from, string to)
+        {
+            if (counts.TryGetValue(from, out var value))
+            {
+                counts[to] = value;
+            }
+        }
+
+        Alias("wms_pick_list", "picking");
+        Alias("stk_plan", "stocktake");
+        Alias("oth_in", "oth_in_apply");
+        Alias("oth_out", "oth_out_apply");
+        Alias("qm_stage_inspection", "stage_inspection");
+        return counts;
+    }
+
+    private async Task<int> CountHeaderTodosAsync(DocTypeDefinition def, long tenantId, CancellationToken ct)
+    {
+        var headerTable = def.Tables.HeaderTable;
+        if (!SafeSqlIdentRegex().IsMatch(headerTable) || !db.DbMaintenance.IsAnyTable(headerTable, false))
+        {
+            return 0;
+        }
+
+        var cols = db.DbMaintenance.GetColumnInfosByTableName(headerTable, false);
+        bool Has(string name) => cols.Any(c => string.Equals(c.DbColumnName, name, StringComparison.OrdinalIgnoreCase));
+        if (!Has("tenant_id") || !Has("doc_status"))
+        {
+            return 0;
+        }
+
+        var includeDrafts = def.Code is "pur_receive" or "pur_iqc" or "pur_receipt" or "pur_temp_receipt"
+            or "pur_return" or "sal_delivery" or "sal_return" or "oth_in" or "oth_out" or "inv_scrap"
+            or "inv_move" or "stk_adjust";
+        var isStocktakeDiff = string.Equals(def.Code, StocktakeDocTypes.Diff, StringComparison.OrdinalIgnoreCase);
+        var statusFilter = isStocktakeDiff
+            ? $"\"doc_status\" IN ({DocStatuses.Draft}, {DocStatuses.Confirmed})"
+            : includeDrafts
+                ? $"\"doc_status\" IN ({DocStatuses.Draft}, {DocStatuses.Confirmed}, {DocStatuses.Audited})"
+                : $"\"doc_status\" = {DocStatuses.Audited}";
+        var deleted = Has("is_deleted") ? " AND \"is_deleted\" = 0" : string.Empty;
+        var progress = Has("progress") ? " AND \"progress\" != @completed" : string.Empty;
+        var sql = $"SELECT COUNT(1) FROM \"{headerTable}\" WHERE \"tenant_id\" = @tenantId{deleted} AND {statusFilter}{progress}";
+        var scalar = await db.Ado.GetScalarAsync(
+            sql,
+            new[]
+            {
+                new SugarParameter("@tenantId", tenantId),
+                new SugarParameter("@completed", DocProgresses.Completed),
+            });
+        return scalar is null or DBNull ? 0 : Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
     }
 
     public Task<PdaRequestStatusDto> GetRequestStatusAsync(string key, CancellationToken ct = default)

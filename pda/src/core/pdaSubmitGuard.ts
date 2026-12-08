@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { ApiClientError } from '@shared/api/client';
+import { errorDialog, uncertainDialog } from '@/ui/feedbackApi';
 import { pdaApi } from './pdaHttp';
 import type { PdaRequestStatusDto } from './pdaTypes';
 
@@ -303,13 +304,16 @@ export function usePdaSubmit<T = unknown>(options?: UsePdaSubmitOptions) {
           };
           setGlobalPending(pendingRecord);
           setStatus('pending_confirm');
-          setError('请求超时或网络中断，作业状态待确认，已锁定提交（绝不自动重发）');
+          const pendingText = '网络异常，提交结果待确认，请先返回核实单据状态避免重复过账';
+          setError(pendingText);
+          uncertainDialog();
           return { ok: false, pendingConfirm: true, error: '待确认' };
         }
 
         const msg = extractErrorMessage(err);
         setStatus('error');
         setError(msg);
+        errorDialog(msg);
         return { ok: false, error: msg };
       }
     },

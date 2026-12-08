@@ -24,9 +24,6 @@ export function PdaSubmitStatusBanner() {
             <div className="text-sm font-bold">
               待确认：{pending.actionLabel}
             </div>
-            <div className="break-all font-mono text-[11px] text-amber-800">
-              Key: {pending.idempotencyKey}
-            </div>
             <div className="text-xs text-amber-900">
               {pending.notFoundConfirmed
                 ? '服务端未收到该笔提交记录，可确认重置后重新提交。'

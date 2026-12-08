@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiClientError } from '@shared/api/client';
 import { pdaApi, pdaHttpClient } from '@/core/pdaHttp';
+import { useFeedbackStore } from '@/ui/feedbackApi';
 import {
   isTimeoutOrNetworkError,
   queryGlobalPendingSubmit,
@@ -72,6 +73,8 @@ describe('pdaSubmitGuard & pdaHttp', () => {
     );
     expect(result.current.status).toBe('pending_confirm');
     expect(result.current.isLocked).toBe(true);
+    expect(result.current.error).not.toContain(capturedKeys[0]);
+    expect(useFeedbackStore.getState().dialog?.title).toBe('提交结果待确认');
     expect(usePdaPendingSubmitStore.getState().pending?.idempotencyKey).toBe(capturedKeys[0]);
 
     // Attempting to submit again while pending_confirm MUST NOT auto-retransmit
@@ -146,6 +149,9 @@ describe('pdaSubmitGuard & pdaHttp', () => {
 
     expect(result.current.status).toBe('error');
     expect(result.current.error).toBe('条码已在未完成的单据中使用');
+    expect(useFeedbackStore.getState().dialog?.title).toBe('提交失败');
+    expect(useFeedbackStore.getState().dialog?.body).toContain('条码已在未完成的单据中使用');
+    expect(useFeedbackStore.getState().dialog?.body).toContain('本次未过账');
     expect(result.current.isLocked).toBe(false);
   });
 

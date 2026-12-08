@@ -70,6 +70,9 @@ public sealed class PdaBootstrapDto
     public IReadOnlyList<MenuTreeNodeDto> Menus { get; init; } = [];
     public IReadOnlyList<PdaMenuGroupDto> FeatureGroups { get; init; } = [];
     public int MyTodoCount { get; init; }
+
+    /// <summary>按单据类型统计的可作业数量，供 PDA 首页角标。只读，不改变过账口径。</summary>
+    public Dictionary<string, int> TodoCounts { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public TaskCountDto TaskCount { get; init; } = new();
     public PdaSystemParamsDto Params { get; init; } = new();
     public bool EnableMes { get; init; }
