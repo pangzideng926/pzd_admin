@@ -20,6 +20,13 @@ public sealed class PdaCommandResponseDto<T>
     public string? DocNo { get; set; }
     public long? DiffDocId { get; set; }
     public string? DiffDocNo { get; set; }
+
+    /// <summary>连带生成的下游单据类型，例如 pur_iqc。</summary>
+    public string? RelatedDocType { get; set; }
+
+    /// <summary>连带生成的下游单据号。PDA 用来打开并选中该单据。</summary>
+    public string? RelatedDocNo { get; set; }
+
     public string? Message { get; set; }
     public T Data { get; init; } = default!;
     public IReadOnlyList<BcBarcodeDto> GeneratedBarcodes { get; init; } = [];

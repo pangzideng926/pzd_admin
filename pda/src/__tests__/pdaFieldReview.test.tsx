@@ -187,9 +187,10 @@ describe('Field review PDA fixes (#104, #107, #114, #116, #117, #120)', () => {
       }),
       expect.any(String),
     );
-    expect(screen.getByTestId('pda-submit-success-banner')).toHaveTextContent(
-      '来料检验提交成功：IQC-20261203-0001',
-    );
+    const iqcBanner = screen.getByTestId('pda-submit-success-banner');
+    expect(iqcBanner).toHaveTextContent('来料检验提交成功');
+    expect(iqcBanner).toHaveTextContent('IQC-20261203-0001');
+    expect(iqcBanner.textContent?.match(/IQC-20261203-0001/g)).toHaveLength(1);
   });
 
   it('#107/#116 SalesWorkPage supports SO scan via resolveScanGet, lot picking from available-lots, and direct lot scan', async () => {
@@ -369,9 +370,10 @@ describe('Field review PDA fixes (#104, #107, #114, #116, #117, #120)', () => {
         ],
       }),
     );
-    expect(screen.getByTestId('pda-submit-success-banner')).toHaveTextContent(
-      '销售出库提交成功：SD-20261203-0009',
-    );
+    const shipBanner = screen.getByTestId('pda-submit-success-banner');
+    expect(shipBanner).toHaveTextContent('销售出库提交成功');
+    expect(shipBanner).toHaveTextContent('SD-20261203-0009');
+    expect(shipBanner.textContent?.match(/SD-20261203-0009/g)).toHaveLength(1);
   });
 
   it('#114 restores PurchaseWorkPage draft after refresh, isolates by user/TTL, clears on submit, and supports 401 redirect back to original route', async () => {
@@ -680,9 +682,10 @@ describe('Field review PDA fixes (#104, #107, #114, #116, #117, #120)', () => {
     expect(
       screen.getByText(/已确认服务端完成上次提交：MOV-20261203-0003/),
     ).toBeInTheDocument();
-    expect(screen.getByTestId('pda-submit-success-banner')).toHaveTextContent(
-      '采购暂收提交成功：PRCV-20261203-0005',
-    );
+    const receiveBanner = screen.getByTestId('pda-submit-success-banner');
+    expect(receiveBanner).toHaveTextContent('采购暂收提交成功');
+    expect(receiveBanner).toHaveTextContent('PRCV-20261203-0005');
+    expect(receiveBanner.textContent?.match(/PRCV-20261203-0005/g)).toHaveLength(1);
     unmountBanner();
 
     // Verify PdaScanBar appears BEFORE todo list on SalesWorkPage, MoveTransferWorkPage, OtherScrapWorkPage, StocktakeWorkPage

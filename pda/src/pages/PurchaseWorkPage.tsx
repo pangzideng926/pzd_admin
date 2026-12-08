@@ -239,6 +239,7 @@ export default function PurchaseWorkPage({
     locationId?: string | null;
   } | null>(null);
   const [lotInput, setLotInput] = useState('');
+  const [resultLink, setResultLink] = useState<{ label: string; to: string } | null>(null);
 
   // 单品手填自动生成的单品码清单（入库完成后供展示与一键补打）
   const [generatedUnitResult, setGeneratedUnitResult] = useState<{
@@ -866,6 +867,14 @@ export default function PurchaseWorkPage({
         key,
       );
       const docNo = extractSubmitDocNo(res);
+      if (res.relatedDocType === 'pur_iqc' && res.relatedDocNo) {
+        setResultLink({
+          label: '去检验',
+          to: `/qc/iqc?docNo=${encodeURIComponent(res.relatedDocNo)}`,
+        });
+      } else {
+        setResultLink(null);
+      }
       const generated = res.generatedBarcodes ?? [];
       if (generated.length > 0) {
         setGeneratedUnitResult({
@@ -875,7 +884,6 @@ export default function PurchaseWorkPage({
       }
       setScannedEntries([]);
       draft.clearDraft();
-      scanner.setSuccessFeedback(`${modeLabel}提交成功${docNo ? `：${docNo}` : ''}`);
       await refreshActiveSelection(activeDoc, sourceDocType);
       scanner.focusInput();
       return res;
@@ -1664,7 +1672,11 @@ export default function PurchaseWorkPage({
               ? `提交 (${scannedEntries.length})`
               : '一次性提交作业'
         }
-        links={lockedModes && mode !== 'pur_iqc' ? [{ label: '去检验', to: '/qc/iqc' }] : undefined}
+        links={resultLink ? [resultLink] : undefined}
+        onContinue={() => {
+          setResultLink(null);
+          submitState.confirmReset();
+        }}
         status={submitState.status}
         isLocked={submitState.isLocked}
         error={submitState.error}

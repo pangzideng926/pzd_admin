@@ -402,9 +402,10 @@ describe('Wave 2 PDA WMS enhancements (#112, #113, #130)', () => {
         scrap_reason: '超过保质期 6 个月',
       },
     });
-    expect(screen.getByTestId('pda-submit-success-banner')).toHaveTextContent(
-      '报废草稿单已提交待审核：SCR-20261203-0008',
-    );
+    const scrapDraftBanner = screen.getByTestId('pda-submit-success-banner');
+    expect(scrapDraftBanner).toHaveTextContent('报废草稿单已提交待审核');
+    expect(scrapDraftBanner).toHaveTextContent('SCR-20261203-0008');
+    expect(scrapDraftBanner.textContent?.match(/SCR-20261203-0008/g)).toHaveLength(1);
   });
 
   it('#113 OtherScrapWorkPage posts directly when scrapPdaRequireApproval=false with preset scrap reason', async () => {
@@ -472,9 +473,10 @@ describe('Wave 2 PDA WMS enhancements (#112, #113, #130)', () => {
         scrap_reason: '破损报废',
       },
     });
-    expect(screen.getByTestId('pda-submit-success-banner')).toHaveTextContent(
-      '报废执行提交成功：SCR-20261203-0009',
-    );
+    const scrapBanner = screen.getByTestId('pda-submit-success-banner');
+    expect(scrapBanner).toHaveTextContent('报废执行提交成功');
+    expect(scrapBanner).toHaveTextContent('SCR-20261203-0009');
+    expect(scrapBanner.textContent?.match(/SCR-20261203-0009/g)).toHaveLength(1);
   });
 
   it('#130 BarcodeWorkPage binds in-stock barcode from inventory balance and opens print sheet', async () => {

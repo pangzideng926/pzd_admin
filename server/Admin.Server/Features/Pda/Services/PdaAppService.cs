@@ -861,6 +861,11 @@ public sealed partial class PdaAppService(
                     ? $"报废单「{res.Document.DocNo}」已生成草稿待审核（未扣减库存）"
                     : null;
 
+                if (string.Equals(def.Code, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase))
+                {
+                    await AttachGeneratedIqcAsync(res, ct);
+                }
+
                 return (res, (IReadOnlyList<BcBarcodeDto>?)generatedDtos, message);
             },
             response,
@@ -3768,6 +3773,59 @@ public sealed partial class PdaAppService(
             JsonValueKind.Number => el.TryGetInt64(out var l) ? l : el.GetDecimal(),
             _ => el.GetRawText()
         };
+    }
+
+    /// <summary>暂收审核会生成来料检验单，把检验单号带回 PDA，便于「去检验」直接选中。</summary>
+    private async Task AttachGeneratedIqcAsync(DocumentCommandResult result, CancellationToken ct)
+    {
+        long? iqcId = null;
+        foreach (var line in result.Document.Lines)
+        {
+            if (line.ExtraFields is null || !line.ExtraFields.TryGetValue("iqc_id", out var raw) || raw is null)
+            {
+                continue;
+            }
+
+            long parsed = 0;
+            switch (raw)
+            {
+                case long l:
+                    parsed = l;
+                    break;
+                case int i:
+                    parsed = i;
+                    break;
+                case JsonElement el when el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var n):
+                    parsed = n;
+                    break;
+                default:
+                    long.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed);
+                    break;
+            }
+
+            if (parsed > 0)
+            {
+                iqcId = parsed;
+                break;
+            }
+        }
+
+        if (iqcId is not > 0)
+        {
+            return;
+        }
+
+        var iqcNo = await db.Queryable<WmsPurIqcHeader>()
+            .Where(h => h.Id == iqcId.Value && !h.IsDeleted)
+            .Select(h => h.DocNo)
+            .FirstAsync(ct);
+        if (string.IsNullOrWhiteSpace(iqcNo))
+        {
+            return;
+        }
+
+        result.RelatedDocType = PurchaseDocTypes.Iqc;
+        result.RelatedDocNo = iqcNo;
     }
 
     private (long TenantId, long UserId) RequireActor()

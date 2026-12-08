@@ -89,22 +89,24 @@ export function PdaSubmitFooter({
       ) : null}
 
       {status === 'success' ? (
-        <>
+        <div className="fixed inset-x-0 top-12 bottom-0 z-40 mx-auto w-full max-w-[440px] overflow-y-auto bg-pda-bg">
           <ResultPanel
-            title={`${successText}${resolvedDocNo ? `：${resolvedDocNo}` : ''}`}
+            title={successText}
             docNo={resolvedDocNo}
             subtitle={confirmedFromQuery ? '来自超时结果查询' : undefined}
             links={links}
             testId="pda-submit-success-banner"
           />
-          <button
-            type="button"
-            onClick={onContinue ?? onConfirmReset}
-            className="flex h-11 w-full items-center justify-center rounded-pda border border-pda-border bg-white text-base"
-          >
-            继续作业
-          </button>
-        </>
+          <div className="px-3.5 pb-6">
+            <button
+              type="button"
+              onClick={onContinue ?? onConfirmReset}
+              className="flex h-11 w-full items-center justify-center rounded-pda border border-pda-border bg-white text-base"
+            >
+              继续作业
+            </button>
+          </div>
+        </div>
       ) : null}
 
       <button

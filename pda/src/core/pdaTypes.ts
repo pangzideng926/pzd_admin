@@ -39,6 +39,8 @@ export interface PdaCommandResponseDto<T = unknown> {
   docNo?: string | null;
   diffDocId?: string | null;
   diffDocNo?: string | null;
+  relatedDocType?: string | null;
+  relatedDocNo?: string | null;
   data?: T;
   result?: T;
   document?: PdaDocumentDetailDto;
