@@ -17,6 +17,7 @@ import {
 import { usePdaScanner } from '@/core/pdaScanner';
 import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
 import { usePdaDraft } from '@/core/usePdaDraft';
+import { useOpenQueriedDoc } from '@/flows/useOpenQueriedDoc';
 import type { PdaDocumentDetailDto, PdaTodoDocDto } from '@/core/pdaTypes';
 
 type MoveTransferMode = 'inv_move' | 'transfer_out' | 'transfer_in';
@@ -305,6 +306,7 @@ export default function MoveTransferWorkPage({
   useEffect(() => {
     scanHandlerRef.current = handleScanValue;
   });
+  useOpenQueriedDoc(scanHandlerRef);
 
   const handleSubmit = () => {
     if (mode === 'transfer_in') {

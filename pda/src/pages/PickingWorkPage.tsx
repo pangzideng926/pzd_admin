@@ -16,6 +16,7 @@ import { pdaApi } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
 import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
 import { usePdaDraft } from '@/core/usePdaDraft';
+import { useOpenQueriedDoc } from '@/flows/useOpenQueriedDoc';
 import type {
   PickListDetailDto,
   PickListLineDto,
@@ -423,6 +424,7 @@ export default function PickingWorkPage({
   useEffect(() => {
     scanHandlerRef.current = handleScanValue;
   });
+  useOpenQueriedDoc(scanHandlerRef);
 
   const handleConfirmPick = () => {
     if (!selectedPick || !activeLine) {

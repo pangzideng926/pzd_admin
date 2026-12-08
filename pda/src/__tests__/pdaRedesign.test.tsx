@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { normalizePdaDocumentDetail, pdaApi } from '@/core/pdaHttp';
 import { buildPdaDraftKey, writePdaDraft } from '@/core/usePdaDraft';
+import HomePage from '@/pages/HomePage';
 import PurchaseWorkPage from '@/pages/PurchaseWorkPage';
 import SalesWorkPage from '@/pages/SalesWorkPage';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
@@ -254,6 +255,105 @@ describe('PDA redesign', () => {
     expect(screen.getByText('来料检验')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '收货入库' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '采购入库' })).not.toBeInTheDocument();
+  });
+
+  it('focuses the home search box so a scan gun can jump to a document', async () => {
+    usePdaAuthStore.setState({
+      accessToken: 't',
+      meLoaded: true,
+      permissions: ['lc:pur_receipt:select'],
+      tenantCode: 'default',
+      user: {
+        id: '1',
+        tenantId: '1',
+        account: 'op',
+        name: '仓管',
+        status: 1,
+        isSuperAdmin: false,
+        isTenantAdmin: false,
+      },
+    });
+    vi.spyOn(pdaApi, 'bootstrap').mockResolvedValue({
+      user: usePdaAuthStore.getState().user!,
+      menus: [],
+      permissions: ['lc:pur_receipt:select'],
+      todoCounts: {},
+      params: {},
+    });
+    vi.spyOn(pdaApi, 'resolveScanGet').mockResolvedValue({
+      valid: true,
+      matched: true,
+      rawValue: 'PO-1',
+      kind: 'document',
+      expandedBarcodes: [],
+      document: {
+        pageCode: 'pur_order',
+        pageName: '采购订单',
+        recordId: '88',
+        docNo: 'PO-1',
+      },
+    });
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <HomePage />
+      </MemoryRouter>,
+    );
+    const input = screen.getByLabelText('搜索功能菜单');
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: 'PO-1' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(pdaApi.resolveScanGet).toHaveBeenCalledWith('PO-1');
+    });
+  });
+
+  it('selects the document passed in the docNo query', async () => {
+    usePdaAuthStore.setState({
+      accessToken: 't',
+      meLoaded: true,
+      permissions: ['*'],
+      tenantCode: 'default',
+      user: {
+        id: '1',
+        tenantId: '1',
+        account: 'op',
+        name: '仓管',
+        status: 1,
+        isSuperAdmin: true,
+        isTenantAdmin: true,
+      },
+    });
+    vi.spyOn(pdaApi, 'lookupWarehouses').mockResolvedValue([]);
+    vi.spyOn(pdaApi, 'lookupLocations').mockResolvedValue([]);
+    vi.spyOn(pdaApi, 'getTodos').mockResolvedValue([]);
+    vi.spyOn(pdaApi, 'resolveScanGet').mockResolvedValue({
+      valid: true,
+      matched: true,
+      rawValue: 'PO-JUMP',
+      kind: 'document',
+      expandedBarcodes: [],
+      document: {
+        pageCode: 'pur_order',
+        pageName: '采购订单',
+        recordId: '88',
+        docNo: 'PO-JUMP',
+      },
+    });
+    vi.spyOn(pdaApi, 'getDocument').mockResolvedValue({
+      id: '88',
+      docNo: 'PO-JUMP',
+      docType: 'pur_order',
+      docStatus: 2,
+      progress: 0,
+      lines: [],
+      barcodes: [],
+    });
+    render(
+      <MemoryRouter initialEntries={['/in/receive?docNo=PO-JUMP']}>
+        <PurchaseWorkPage lockedModes={['pur_receipt', 'pur_receive']} title="采购收货" />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/当前单据：PO-JUMP/)).toBeInTheDocument();
   });
 
   it('ScanField keeps a single field without horizontal overflow classes', () => {

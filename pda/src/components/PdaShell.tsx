@@ -84,8 +84,8 @@ export function PdaShell({
       data-page-key={pageKey}
       className="mx-auto flex min-h-dvh w-full max-w-[440px] flex-col overflow-x-hidden bg-pda-bg text-pda-title shadow-sm"
     >
-      <header className="sticky top-0 z-30 flex h-12 items-center justify-center border-b border-[#f0f0f0] bg-white">
-        <div className="absolute left-2.5 flex items-center">
+      <header className="sticky top-0 z-30 grid h-12 grid-cols-[40px_minmax(0,1fr)_auto] items-center border-b border-[#f0f0f0] bg-white px-1">
+        <div className="flex items-center justify-center">
           {isHome ? (
             <button
               type="button"
@@ -106,23 +106,22 @@ export function PdaShell({
             </button>
           )}
         </div>
-        <h1 className="flex max-w-[220px] items-center gap-2 truncate text-lg font-bold">
+        <h1 className="flex min-w-0 items-center justify-center gap-1 truncate px-1 text-base font-bold">
           {isHome ? (
-            <span className="flex h-6 w-6 items-center justify-center rounded-md bg-pda-primary text-xs font-extrabold text-white">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-pda-primary text-xs font-extrabold text-white">
               P
             </span>
           ) : null}
-          {title}
+          <span className="truncate">{title}</span>
         </h1>
-        <div className="absolute right-2.5 flex items-center gap-1.5">
+        <div className="flex items-center justify-end gap-0.5 pr-0.5">
           <span
             data-testid="pda-online-indicator"
-            className={`inline-flex items-center gap-1 rounded-full px-1.5 text-[11px] font-semibold ${
-              isOnline ? 'text-pda-ok' : 'text-pda-danger'
-            }`}
+            aria-label={isOnline ? '在线' : '离线'}
+            className={`inline-flex h-8 w-8 items-center justify-center ${isOnline ? 'text-pda-ok' : 'text-pda-danger'}`}
           >
-            <span className={`h-1.5 w-1.5 rounded-full ${isOnline ? 'bg-pda-ok' : 'bg-pda-danger'}`} />
-            {isOnline ? '在线' : '离线'}
+            <span className={`h-2 w-2 rounded-full ${isOnline ? 'bg-pda-ok' : 'bg-pda-danger'}`} />
+            <span className="sr-only">{isOnline ? '在线' : '离线'}</span>
           </span>
           {hideOfflineButton ? null : <PdaOfflineQueueDrawer />}
           <button

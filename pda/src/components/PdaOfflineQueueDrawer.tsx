@@ -174,16 +174,21 @@ export function PdaOfflineQueueDrawer({
           refreshScope();
           setOpen(true);
         }}
-        className={`inline-flex min-h-10 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold active:opacity-85 ${
+        className={`relative inline-flex h-8 min-h-10 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold active:opacity-85 ${
           items.some((i) => i.status === 'failed')
             ? 'bg-red-600 text-white'
             : items.length > 0
               ? 'bg-amber-500 text-slate-950'
-              : 'bg-slate-800 text-slate-100'
+              : 'bg-pda-card text-pda-title'
         }`}
       >
         <CloudOff className="h-3.5 w-3.5 shrink-0" />
-        <span>离线队列 {items.length}</span>
+        <span className="sr-only">离线队列 {items.length}</span>
+        {items.length > 0 ? (
+          <span className="absolute -top-1 -right-1 min-w-4 rounded-full bg-pda-danger px-1 text-center text-[10px] leading-4 text-white">
+            {items.length}
+          </span>
+        ) : null}
       </button>
       )}
 

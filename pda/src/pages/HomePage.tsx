@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Menu, Search } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { hasAnyPermission, hasPermission } from '@shared/auth/permissions';
@@ -45,6 +45,7 @@ export default function HomePage() {
   const pendingItems = usePdaOfflineQueueStore((s) => s.items.length);
   const pendingSubmit = usePdaPendingSubmitStore((s) => s.pending);
   const [keyword, setKeyword] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -62,6 +63,10 @@ export default function HomePage() {
       cancelled = true;
     };
   }, [setBootstrap]);
+
+  useEffect(() => {
+    searchRef.current?.focus();
+  }, []);
 
   const visible = useMemo(
     () => FEATURE_CATALOG.filter((item) => canSee(item, permissions, enableMes)),
@@ -113,12 +118,18 @@ export default function HomePage() {
         <label className="flex h-[38px] items-center gap-2 rounded-[19px] bg-pda-card px-3.5 text-pda-muted">
           <Search className="h-4 w-4 shrink-0" />
           <input
+            ref={searchRef}
+            autoFocus
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
                 event.preventDefault();
-                void jumpByCode(keyword);
+                const next = event.currentTarget.value.replace(/[\r\n]/g, '').trim();
+                setKeyword('');
+                if (next) {
+                  void jumpByCode(next);
+                }
               }
             }}
             placeholder="搜索功能菜单 / 扫单号直达"

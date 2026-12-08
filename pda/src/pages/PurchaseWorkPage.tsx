@@ -11,6 +11,7 @@ import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPic
 import { pdaApi } from '@/core/pdaHttp';
 import { formatControlTypeLabel, formatDocTypeLabel } from '@/core/pdaLabels';
 import { formatServerRemaining, serverRemainingQty } from '@/core/remainingQty';
+import { useOpenQueriedDoc } from '@/flows/useOpenQueriedDoc';
 import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import {
   buildOfflineLineMetaFromEntries,
@@ -554,6 +555,7 @@ export default function PurchaseWorkPage({
   useEffect(() => {
     scanHandlerRef.current = handleScanValue;
   });
+  useOpenQueriedDoc(scanHandlerRef);
 
   const openManualQtyEditor = (line: PdaDocLineDto) => {
     const remaining = serverRemainingQty(line) ?? Math.max(0, line.qty - line.executedQty);

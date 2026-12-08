@@ -20,6 +20,7 @@ import {
 import { usePdaScanner } from '@/core/pdaScanner';
 import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
 import { usePdaDraft } from '@/core/usePdaDraft';
+import { useOpenQueriedDoc } from '@/flows/useOpenQueriedDoc';
 import type {
   PdaAvailableLotDto,
   PdaDocLineDto,
@@ -498,6 +499,7 @@ export default function SalesWorkPage({
   useEffect(() => {
     scanHandlerRef.current = handleScanValue;
   });
+  useOpenQueriedDoc(scanHandlerRef);
 
   const handleSubmit = () => {
     if (scannedEntries.length === 0 && mode !== 'delivery_exec') {

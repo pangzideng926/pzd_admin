@@ -9,6 +9,7 @@ import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import { usePdaScanner } from '@/core/pdaScanner';
 import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
 import { usePdaDraft } from '@/core/usePdaDraft';
+import { useOpenQueriedDoc } from '@/flows/useOpenQueriedDoc';
 import type {
   PdaCommandResponseDto,
   PdaDocLineDto,
@@ -439,6 +440,7 @@ export default function StocktakeWorkPage() {
   useEffect(() => {
     scanHandlerRef.current = handleScanValue;
   });
+  useOpenQueriedDoc(scanHandlerRef);
 
   const buildStocktakeCountRequest = (): PdaStocktakeCountRequest | null => {
     if (!selectedPlan) return null;
