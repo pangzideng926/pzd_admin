@@ -382,11 +382,13 @@ export default function SalesWorkPage({
         // 走下方处理
       }
 
-      scanner.setErrorFeedback(`未识别 ${value.trim()}`, {
-        errorCode: 'unknown',
-        rawValue: value,
-      });
-      return;
+      if (mode !== 'sal_return') {
+        scanner.setErrorFeedback(`未识别 ${value.trim()}`, {
+          errorCode: 'unknown',
+          rawValue: value,
+        });
+        return;
+      }
     }
 
     try {
