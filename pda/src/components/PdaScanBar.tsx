@@ -81,6 +81,7 @@ export function PdaScanBar({
             <ScanBarcode className="h-4 w-4 shrink-0 text-pda-muted" />
             <input
               ref={inputRef}
+              data-pda-scan-input=""
               type="text"
               autoFocus
               inputMode={softKeyboard ? 'text' : 'none'}

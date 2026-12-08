@@ -1,9 +1,27 @@
+import { useEffect } from 'react';
 import { useFeedbackStore } from './feedbackApi';
+
+function focusScanInput() {
+  window.setTimeout(() => {
+    const scan = document.querySelector<HTMLInputElement>('[data-pda-scan-input]');
+    if (scan && !scan.disabled && scan.isConnected) {
+      scan.focus();
+    }
+  }, 0);
+}
 
 export function FeedbackHost() {
   const toastText = useFeedbackStore((s) => s.toast);
   const dialog = useFeedbackStore((s) => s.dialog);
   const closeDialog = useFeedbackStore((s) => s.closeDialog);
+  useEffect(() => {
+    if (!dialog) {
+      return;
+    }
+    return () => {
+      focusScanInput();
+    };
+  }, [dialog]);
   return (
     <>
       {toastText ? (

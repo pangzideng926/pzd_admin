@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { PdaScanBar } from '@/components/PdaScanBar';
+import { errorDialog } from '@/ui/feedbackApi';
+import { FeedbackHost } from '@/ui/feedback';
 import { PdaScannedItemsList } from '@/components/PdaScannedItemsList';
 import {
   buildSubmitPayloadFromEntries,
@@ -71,6 +73,43 @@ describe('pdaScanner & scan validation helpers', () => {
     });
     expect(onScan).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
+  });
+
+  it('does not steal a lot scan that is typed into an open dialog', async () => {
+    const onScan = vi.fn();
+    render(
+      <>
+        <ScannerHarness onScan={onScan} debounceMs={0} />
+        <div role="dialog" aria-label="批号">
+          <input aria-label="批号" />
+        </div>
+      </>,
+    );
+    const lot = screen.getByRole('textbox', { name: '批号' });
+    lot.focus();
+    await userEvent.type(lot, 'QALOT-1');
+    fireEvent.keyDown(lot, { key: 'Enter' });
+    expect(onScan).not.toHaveBeenCalled();
+    expect(lot).toHaveValue('QALOT-1');
+  });
+
+  it('returns focus to the scan box after a failure dialog closes', async () => {
+    render(
+      <>
+        <ScannerHarness onScan={() => undefined} />
+        <FeedbackHost />
+        <button type="button" onClick={() => errorDialog('仓库不匹配')}>
+          触发失败
+        </button>
+      </>,
+    );
+    const scan = screen.getByLabelText('扫码输入');
+    fireEvent.click(screen.getByRole('button', { name: '触发失败' }));
+    fireEvent.click(screen.getByRole('button', { name: '知道了' }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(scan);
   });
 
   it('supports Android DataWedge Broadcast CustomEvent and window.__pdaTriggerScan bridge', async () => {

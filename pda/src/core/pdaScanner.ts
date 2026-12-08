@@ -180,6 +180,9 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
       return;
     }
     const focusNow = () => {
+      if (document.querySelector('[role="dialog"]')) {
+        return;
+      }
       const el = inputRef.current;
       if (el && !el.disabled && el.isConnected) {
         try {
@@ -200,6 +203,9 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
       return;
     }
     window.setTimeout(() => {
+      if (document.querySelector('[role="dialog"]')) {
+        return;
+      }
       const active = document.activeElement;
       if (active && active !== inputRef.current && isEditableTarget(active)) {
         return;
@@ -285,6 +291,11 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
       }
 
       if (MODIFIER_ONLY_KEYS.has(evt.key)) {
+        return;
+      }
+
+      // 弹层打开时扫码枪应打进弹层里的输入框，不能落到背后的扫码框。
+      if (document.querySelector('[role="dialog"]')) {
         return;
       }
 

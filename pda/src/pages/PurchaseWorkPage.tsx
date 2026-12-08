@@ -1762,7 +1762,14 @@ export default function PurchaseWorkPage({
             value={lotInput}
             aria-label="批号"
             placeholder="扫描或输入批号"
+            autoFocus
             onChange={(event) => setLotInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                confirmLotPrompt();
+              }
+            }}
             className="h-11 w-full rounded-lg bg-pda-card px-3 text-sm outline-none"
           />
         </div>
