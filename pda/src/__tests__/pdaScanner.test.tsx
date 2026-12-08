@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { PdaScanBar } from '@/components/PdaScanBar';
+import { errorDialog } from '@/ui/feedbackApi';
+import { FeedbackHost } from '@/ui/feedback';
 import { PdaScannedItemsList } from '@/components/PdaScannedItemsList';
 import {
   buildSubmitPayloadFromEntries,
@@ -71,6 +73,86 @@ describe('pdaScanner & scan validation helpers', () => {
     });
     expect(onScan).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
+  });
+
+  it('does not steal a lot scan that is typed into an open dialog', async () => {
+    const onScan = vi.fn();
+    render(
+      <>
+        <ScannerHarness onScan={onScan} debounceMs={0} />
+        <div role="dialog" aria-label="批号">
+          <input aria-label="批号" />
+        </div>
+      </>,
+    );
+    const lot = screen.getByRole('textbox', { name: '批号' });
+    lot.focus();
+    await userEvent.type(lot, 'QALOT-1');
+    fireEvent.keyDown(lot, { key: 'Enter' });
+    expect(onScan).not.toHaveBeenCalled();
+    expect(lot).toHaveValue('QALOT-1');
+  });
+
+  it('returns focus to the scan box after a failure dialog closes', async () => {
+    render(
+      <>
+        <ScannerHarness onScan={() => undefined} />
+        <FeedbackHost />
+        <button type="button" onClick={() => errorDialog('仓库不匹配')}>
+          触发失败
+        </button>
+      </>,
+    );
+    const scan = screen.getByLabelText('扫码输入');
+    fireEvent.click(screen.getByRole('button', { name: '触发失败' }));
+    fireEvent.click(screen.getByRole('button', { name: '知道了' }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(scan);
+  });
+
+  it('keeps all 10 scans when they arrive 30ms apart and the handler updates a list', async () => {
+    const commits: string[][] = [];
+    function Harness() {
+      const [items, setItems] = useState<string[]>([]);
+      const scanner = usePdaScanner({
+        debounceMs: 0,
+        onScan: async (value) => {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          const next = [...items, value];
+          commits.push(next);
+          setItems(next);
+        },
+      });
+      return (
+        <PdaScanBar
+          value={scanner.inputValue}
+          onChange={scanner.setInputValue}
+          onKeyDown={scanner.handleInputKeyDown}
+          onScanClick={scanner.submitManual}
+          inputRef={scanner.inputRef}
+          feedback={scanner.feedback}
+          errorOverlay={scanner.errorOverlay}
+          onDismissErrorOverlay={scanner.dismissErrorOverlay}
+        />
+      );
+    }
+    render(<Harness />);
+    const input = screen.getByRole('textbox');
+    for (let i = 1; i <= 10; i += 1) {
+      fireEvent.change(input, { target: { value: `C${i}` } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    });
+    const last = commits.at(-1) ?? [];
+    expect(last).toHaveLength(10);
+    expect(last).toEqual(['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9', 'C10']);
   });
 
   it('supports Android DataWedge Broadcast CustomEvent and window.__pdaTriggerScan bridge', async () => {
@@ -251,14 +333,9 @@ describe('pdaScanner & scan validation helpers', () => {
     expect(vibrateSpy).toHaveBeenLastCalledWith([120, 60, 180, 60, 180]);
     const overlay = screen.getByTestId('pda-scan-error-overlay');
     expect(overlay).toHaveTextContent('条码「BAD-CODE」已作废，不允许作业');
-    expect(overlay).toHaveTextContent('现场处理建议');
-    expect(overlay).toHaveTextContent('撕除旧标签');
-
-    // Dismiss overlay restores focus to scan input
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '我知道了，继续扫码' }));
-    });
-    expect(screen.queryByTestId('pda-scan-error-overlay')).not.toBeInTheDocument();
+    expect(overlay).not.toHaveTextContent('现场处理建议');
+    expect(overlay).not.toHaveTextContent('我知道了');
+    expect(screen.getAllByText('条码「BAD-CODE」已作废，不允许作业')).toHaveLength(1);
     expect(document.activeElement).toBe(input);
 
     // 3. Item-control material scan & manual qty entries omit barcodes[]

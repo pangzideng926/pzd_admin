@@ -1,9 +1,10 @@
 import { create } from 'zustand';
 import { usePdaAuthStore } from './pdaAuthStore';
 import { pdaHttpClient } from './pdaHttp';
-import { createIdempotencyKey, extractSubmitDocNo } from './pdaSubmitGuard';
+import { createIdempotencyKey, extractSubmitDocNo, isTimeoutOrNetworkError } from './pdaSubmitGuard';
+import { pdaApi } from './pdaHttp';
 
-export type OfflineQueueItemStatus = 'pending' | 'syncing' | 'failed';
+export type OfflineQueueItemStatus = 'pending' | 'syncing' | 'failed' | 'uncertain';
 
 export interface PdaOfflineLineMeta {
   materialId?: string;
@@ -27,6 +28,8 @@ export interface PdaOfflineQueueItem {
   createdAt: string;
   status: OfflineQueueItemStatus;
   errorMessage?: string;
+  /** 超时记录必须先查单据状态，查实未过账后才允许重提。 */
+  statusVerified?: boolean;
 }
 
 export interface PdaOfflineEnqueueInput {
@@ -99,6 +102,7 @@ interface PdaOfflineQueueStoreState {
   ) => PdaOfflineQueueItem | null;
   syncAll: () => Promise<{ succeeded: number; failed: number }>;
   retryItem: (id: string) => Promise<boolean>;
+  verifyItem: (id: string) => Promise<'posted' | 'open' | 'error'>;
   removeItem: (id: string) => void;
   clearAll: () => void;
   dismissSyncSummary: () => void;
@@ -138,7 +142,9 @@ function readQueueFromStorage(scopeKey: string): PdaOfflineQueueItem[] {
       .filter((item): item is PdaOfflineQueueItem => Boolean(item && typeof item === 'object'))
       .map((item) => ({
         ...item,
-        status: item.status === 'failed' ? 'failed' : 'pending',
+        status:
+          item.status === 'failed' || item.status === 'uncertain' ? item.status : 'pending',
+        statusVerified: Boolean(item.statusVerified),
       }));
   } catch {
     return [];
@@ -539,13 +545,16 @@ export function applyEditableQueueDraft(
 }
 
 function extractQueueErrorMessage(err: unknown): string {
-  if (err instanceof Error && err.message.trim()) {
-    return err.message.trim();
+  const raw =
+    err instanceof Error && err.message.trim()
+      ? err.message.trim()
+      : typeof err === 'string' && err.trim()
+        ? err.trim()
+        : '离线同步失败，请稍后重试';
+  if (/timeout|econnaborted|network error|ERR_NETWORK/i.test(raw)) {
+    return '提交超时，服务端可能已过账';
   }
-  if (typeof err === 'string' && err.trim()) {
-    return err.trim();
-  }
-  return '离线同步失败，请稍后重试';
+  return raw;
 }
 
 async function replayQueueItem(item: PdaOfflineQueueItem): Promise<unknown> {
@@ -653,10 +662,62 @@ export const usePdaOfflineQueueStore = create<PdaOfflineQueueStoreState>((set, g
       set({ lastSyncSummary: null });
     },
 
+    verifyItem: async (id) => {
+      const scopeKey = syncScopeState();
+      const target = get().items.find((item) => item.id === id);
+      if (!target) {
+        return 'error';
+      }
+      try {
+        const status = await pdaApi.getRequestStatus(target.idempotencyKey);
+        if (status.found) {
+          const docNo = extractSubmitDocNo(status.result);
+          const syncedAt = new Date().toISOString();
+          commitItems(
+            scopeKey,
+            get().items.filter((item) => item.id !== id),
+          );
+          set({
+            lastSyncSummary: {
+              succeeded: 1,
+              failed: 0,
+              syncedAt,
+              lastDocNo: docNo,
+              docNos: docNo ? [docNo] : [],
+              succeededItems: [
+                { id: target.id, actionLabel: target.actionLabel, docNo, syncedAt },
+              ],
+              message: docNo ? `已过账 ${docNo}` : '已过账',
+            },
+          });
+          return 'posted';
+        }
+        commitItems(
+          scopeKey,
+          get().items.map((item) =>
+            item.id === id ? { ...item, status: 'uncertain', statusVerified: true } : item,
+          ),
+        );
+        return 'open';
+      } catch (err) {
+        const errorMessage = extractQueueErrorMessage(err);
+        commitItems(
+          scopeKey,
+          get().items.map((item) =>
+            item.id === id ? { ...item, errorMessage } : item,
+          ),
+        );
+        return 'error';
+      }
+    },
+
     retryItem: async (id) => {
       const scopeKey = syncScopeState();
       const target = get().items.find((item) => item.id === id);
       if (!target || target.status === 'syncing') {
+        return false;
+      }
+      if (target.status === 'uncertain' && !target.statusVerified) {
         return false;
       }
 
@@ -700,10 +761,13 @@ export const usePdaOfflineQueueStore = create<PdaOfflineQueueStoreState>((set, g
         return true;
       } catch (err) {
         const errorMessage = extractQueueErrorMessage(err);
+        const nextStatus: OfflineQueueItemStatus = isTimeoutOrNetworkError(err) ? 'uncertain' : 'failed';
         commitItems(
           scopeKey,
           get().items.map((item) =>
-            item.id === id ? { ...item, status: 'failed', errorMessage } : item,
+            item.id === id
+              ? { ...item, status: nextStatus, statusVerified: false, errorMessage }
+              : item,
           ),
         );
         set({
@@ -744,7 +808,7 @@ export const usePdaOfflineQueueStore = create<PdaOfflineQueueStoreState>((set, g
         try {
           for (const id of fifoIds) {
             const current = get().items.find((item) => item.id === id);
-            if (!current) {
+            if (!current || (current.status === 'uncertain' && !current.statusVerified)) {
               continue;
             }
 
@@ -777,10 +841,13 @@ export const usePdaOfflineQueueStore = create<PdaOfflineQueueStoreState>((set, g
               succeeded += 1;
             } catch (err) {
               const errorMessage = extractQueueErrorMessage(err);
+              const nextStatus: OfflineQueueItemStatus = isTimeoutOrNetworkError(err) ? 'uncertain' : 'failed';
               commitItems(
                 scopeKey,
                 get().items.map((item) =>
-                  item.id === id ? { ...item, status: 'failed', errorMessage } : item,
+                  item.id === id
+                    ? { ...item, status: nextStatus, statusVerified: false, errorMessage }
+                    : item,
                 ),
               );
               failed += 1;
@@ -836,11 +903,7 @@ if (typeof window !== 'undefined') {
     w.__pdaOfflineQueueOnlineInstalled = true;
     window.addEventListener('online', () => {
       usePdaAuthStore.getState().setOnline(true);
-      const state = usePdaOfflineQueueStore.getState();
-      state.refreshScope();
-      if (usePdaOfflineQueueStore.getState().items.length > 0) {
-        void usePdaOfflineQueueStore.getState().syncAll();
-      }
+      usePdaOfflineQueueStore.getState().refreshScope();
     });
   }
 }

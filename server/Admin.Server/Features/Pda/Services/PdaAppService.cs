@@ -130,8 +130,51 @@ public sealed partial class PdaAppService(
                 ScrapPdaRequireApproval = scrapPdaRequireApproval,
                 StocktakeBlindCount = stocktakeBlindCount
             },
-            EnableMes = enableMes
+            EnableMes = enableMes,
+            TodoCounts = await CountTodoBadgesAsync(tenantId, ct)
         };
+    }
+
+    /// <summary>首页角标与对应作业页的待办列表使用同一次查询，避免数字对不上。</summary>
+    private async Task<Dictionary<string, int>> CountTodoBadgesAsync(long tenantId, CancellationToken ct)
+    {
+        _ = tenantId;
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var code in new[]
+        {
+            "pur_receipt", "pur_receive", "pur_iqc", "sal_order", "sal_delivery",
+            "inv_move", "inv_transfer", "stk_plan", "oth_in", "oth_out", "inv_scrap",
+            "wms_pick_list", "qm_stage_inspection"
+        })
+        {
+            try
+            {
+                var page = await GetTodosAsync(code, page: 1, pageSize: 1, ct: ct);
+                if (page.Total > 0)
+                {
+                    counts[code] = page.Total;
+                }
+            }
+            catch (Exception)
+            {
+                // 没有权限或单据类型不存在时不挡启动
+            }
+        }
+
+        try
+        {
+            var shipped = await GetTodosAsync("sal_delivery", page: 1, pageSize: 1, includePull: false, mode: "returnable", ct: ct);
+            if (shipped.Total > 0)
+            {
+                counts["sal_delivery_own"] = shipped.Total;
+            }
+        }
+        catch (Exception)
+        {
+            // 退货角标失败时留空
+        }
+
+        return counts;
     }
 
     public Task<PdaRequestStatusDto> GetRequestStatusAsync(string key, CancellationToken ct = default)
@@ -404,6 +447,8 @@ public sealed partial class PdaAppService(
         string? keyword = null,
         int page = 1,
         int pageSize = 20,
+        bool includePull = true,
+        string? mode = null,
         CancellationToken ct = default)
     {
         var def = docTypeRegistry.GetRequired(docType);
@@ -430,7 +475,14 @@ public sealed partial class PdaAppService(
                             || string.Equals(def.Code, "inv_move", StringComparison.OrdinalIgnoreCase)
                             || string.Equals(def.Code, "stk_adjust", StringComparison.OrdinalIgnoreCase);
 
-        var ownDocs = await LoadOwnTodoDocumentsAsync(def, tenantId, includeDrafts, ct);
+        var returnableDeliveries = string.Equals(mode, "returnable", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(def.Code, "sal_delivery", StringComparison.OrdinalIgnoreCase);
+        if (returnableDeliveries)
+        {
+            includePull = false;
+        }
+
+        var ownDocs = await LoadOwnTodoDocumentsAsync(def, tenantId, includeDrafts, ct, returnableDeliveries);
         foreach (var dto in ownDocs)
         {
             if (seenDocKeys.Add($"{dto.TodoKind}:{dto.DocType}:{dto.Id}"))
@@ -440,7 +492,8 @@ public sealed partial class PdaAppService(
         }
 
         // 2. 上游流转可拉单来源候选（复用 LowCode ITransitionExecutionService；stk_diff 待办仅返回本单未审核差异单）
-        if (transitionExecutionService is not null
+        if (includePull
+            && transitionExecutionService is not null
             && !string.Equals(def.Code, StocktakeDocTypes.Diff, StringComparison.OrdinalIgnoreCase)
             && await HasPermissionAsync($"lc:{def.Code}:{PermissionActions.Create}", ct))
         {
@@ -787,6 +840,11 @@ public sealed partial class PdaAppService(
                     ? $"报废单「{res.Document.DocNo}」已生成草稿待审核（未扣减库存）"
                     : null;
 
+                if (string.Equals(def.Code, PurchaseDocTypes.Receive, StringComparison.OrdinalIgnoreCase))
+                {
+                    await AttachGeneratedIqcAsync(res, ct);
+                }
+
                 return (res, (IReadOnlyList<BcBarcodeDto>?)generatedDtos, message);
             },
             response,
@@ -805,7 +863,19 @@ public sealed partial class PdaAppService(
         var def = docTypeRegistry.GetRequired(docType);
         var docAction = ParseDocAction(actionCode);
         var permSuffix = MapActionToPermission(def, docAction);
-        await EnsurePermissionAsync($"lc:{def.Code}:{permSuffix}", ct);
+        // 调入确认在状态机里是 execute。PDA 与后台都走这个动作；
+        // 仓管角色可能只有「调入确认」按钮权限，没有「其他操作」。
+        if (string.Equals(def.Code, "inv_transfer", StringComparison.OrdinalIgnoreCase)
+            && docAction == DocAction.Execute)
+        {
+            await EnsureAnyPermissionsAsync(
+                [$"lc:{def.Code}:{PermissionActions.Other}", "lc:inv_transfer:action:confirm_in"],
+                ct);
+        }
+        else
+        {
+            await EnsurePermissionAsync($"lc:{def.Code}:{permSuffix}", ct);
+        }
 
         var body = request ?? new PdaDocumentActionRequest();
 
@@ -3070,7 +3140,8 @@ public sealed partial class PdaAppService(
         DocTypeDefinition def,
         long tenantId,
         bool includeDrafts,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool returnableDeliveries = false)
     {
         var headerTable = def.Tables.HeaderTable;
         var lineTable = def.Tables.LineTable;
@@ -3083,7 +3154,9 @@ public sealed partial class PdaAppService(
         }
 
         var isStocktakeDiff = string.Equals(def.Code, StocktakeDocTypes.Diff, StringComparison.OrdinalIgnoreCase);
-        var statusFilter = isStocktakeDiff
+        var statusFilter = returnableDeliveries
+            ? $"\"doc_status\" = {DocStatuses.Audited}"
+            : isStocktakeDiff
             ? $"\"doc_status\" IN ({DocStatuses.Draft}, {DocStatuses.Confirmed})"
             : includeDrafts
                 ? $"\"doc_status\" IN ({DocStatuses.Draft}, {DocStatuses.Confirmed}, {DocStatuses.Audited})"
@@ -3092,7 +3165,7 @@ public sealed partial class PdaAppService(
         var isStocktakePlan = string.Equals(def.Code, StocktakeDocTypes.Plan, StringComparison.OrdinalIgnoreCase);
         var hasDiffDocCol = isStocktakePlan && db.DbMaintenance.GetColumnInfosByTableName(headerTable, false)
             .Any(c => string.Equals(c.DbColumnName, "diff_doc_id", StringComparison.OrdinalIgnoreCase));
-        var extraFilter = " AND \"progress\" != @completed";
+        var extraFilter = returnableDeliveries ? string.Empty : " AND \"progress\" != @completed";
 
         var sqlParams = new List<SugarParameter>
         {
@@ -3302,7 +3375,9 @@ public sealed partial class PdaAppService(
                 var toLocId = ReadNullableLong(lr, "to_location_id");
                 var qty = ReadDecimal(lr, "qty");
                 var execQty = ReadDecimal(lr, "executed_qty");
-                var lineRemaining = docStatus == DocStatuses.Audited && purchaseRealRemainingMap.TryGetValue(lineId, out var realRem)
+                var lineRemaining = returnableDeliveries
+                    ? Math.Max(0m, execQty - ReadDecimal(lr, "returned_qty"))
+                    : docStatus == DocStatuses.Audited && purchaseRealRemainingMap.TryGetValue(lineId, out var realRem)
                     ? realRem
                     : docStatus == DocStatuses.Audited && string.Equals(def.Code, PurchaseDocTypes.Iqc, StringComparison.OrdinalIgnoreCase)
                         ? Math.Max(0m, ReadDecimal(lr, "qualified_qty") - execQty)
@@ -3342,6 +3417,10 @@ public sealed partial class PdaAppService(
             }
 
             var totalRemaining = todoLines.Sum(l => l.RemainingQty);
+            if (returnableDeliveries && totalRemaining <= 0m)
+            {
+                continue;
+            }
             if (docStatus == DocStatuses.Audited && isPurchaseSourceDocType && todoLines.Count > 0 && totalRemaining <= 0m)
             {
                 continue;
@@ -3682,6 +3761,59 @@ public sealed partial class PdaAppService(
             JsonValueKind.Number => el.TryGetInt64(out var l) ? l : el.GetDecimal(),
             _ => el.GetRawText()
         };
+    }
+
+    /// <summary>暂收审核会生成来料检验单，把检验单号带回 PDA，便于「去检验」直接选中。</summary>
+    private async Task AttachGeneratedIqcAsync(DocumentCommandResult result, CancellationToken ct)
+    {
+        long? iqcId = null;
+        foreach (var line in result.Document.Lines)
+        {
+            if (line.ExtraFields is null || !line.ExtraFields.TryGetValue("iqc_id", out var raw) || raw is null)
+            {
+                continue;
+            }
+
+            long parsed = 0;
+            switch (raw)
+            {
+                case long l:
+                    parsed = l;
+                    break;
+                case int i:
+                    parsed = i;
+                    break;
+                case JsonElement el when el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var n):
+                    parsed = n;
+                    break;
+                default:
+                    long.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed);
+                    break;
+            }
+
+            if (parsed > 0)
+            {
+                iqcId = parsed;
+                break;
+            }
+        }
+
+        if (iqcId is not > 0)
+        {
+            return;
+        }
+
+        var iqcNo = await db.Queryable<WmsPurIqcHeader>()
+            .Where(h => h.Id == iqcId.Value && !h.IsDeleted)
+            .Select(h => h.DocNo)
+            .FirstAsync(ct);
+        if (string.IsNullOrWhiteSpace(iqcNo))
+        {
+            return;
+        }
+
+        result.RelatedDocType = PurchaseDocTypes.Iqc;
+        result.RelatedDocNo = iqcNo;
     }
 
     private (long TenantId, long UserId) RequireActor()

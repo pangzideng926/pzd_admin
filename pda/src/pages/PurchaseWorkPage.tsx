@@ -8,8 +8,15 @@ import { PdaScannedItemsList } from '@/components/PdaScannedItemsList';
 import { PdaShell } from '@/components/PdaShell';
 import { PdaSubmitFooter } from '@/components/PdaSubmitFooter';
 import { PdaWarehouseLocationPicker } from '@/components/PdaWarehouseLocationPicker';
+import { ApiClientError } from '@shared/api/client';
 import { pdaApi } from '@/core/pdaHttp';
 import { formatControlTypeLabel, formatDocTypeLabel } from '@/core/pdaLabels';
+import { formatServerRemaining, serverRemainingQty } from '@/core/remainingQty';
+import { Btn } from '@/ui/ActionBar';
+import { BottomSheet } from '@/ui/BottomSheet';
+import { DocCard } from '@/ui/DocCard';
+import { OrderChipBar } from '@/ui/OrderChipBar';
+import { useOpenQueriedDoc } from '@/flows/useOpenQueriedDoc';
 import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import {
   buildOfflineLineMetaFromEntries,
@@ -139,14 +146,37 @@ const MODE_OPTIONS: Array<{
   todoDocTypes: string[];
 }> = [
   { mode: 'pur_receive', label: '采购暂收', todoDocTypes: ['pur_order', 'pur_delivery'] },
-  { mode: 'pur_receipt', label: '采购入库', todoDocTypes: ['pur_receive', 'pur_iqc', 'pur_order'] },
+  { mode: 'pur_receipt', label: '采购入库', todoDocTypes: ['pur_receipt'] },
   { mode: 'pur_temp_receipt', label: '暂收入库', todoDocTypes: ['pur_receive'] },
   { mode: 'pur_iqc', label: '来料检验', todoDocTypes: ['pur_iqc'] },
 ];
 
-export default function PurchaseWorkPage() {
+export interface PurchaseWorkPageProps {
+  lockedModes?: PurchaseMode[];
+  title?: string;
+  pageKey?: string;
+}
+
+const LOCKED_PURCHASE_LABELS: Partial<Record<PurchaseMode, string>> = {
+  pur_receipt: '收货入库',
+  pur_receive: '仅暂收',
+};
+
+export default function PurchaseWorkPage({
+  lockedModes,
+  title = '采购收货与入库',
+  pageKey = 'work-purchase',
+}: PurchaseWorkPageProps = {}) {
+  const draftPath =
+    lockedModes?.length === 1 && lockedModes[0] === 'pur_iqc'
+      ? '/qc/iqc'
+      : lockedModes?.length === 1 && lockedModes[0] === 'pur_temp_receipt'
+        ? '/in/temp-putin'
+        : lockedModes
+          ? '/in/receive'
+          : '/work/purchase';
   const draft = usePdaDraft<PurchaseDraftState>({
-    pagePath: '/work/purchase',
+    pagePath: draftPath,
     isEmpty: (d) =>
       !d.selectedDoc &&
       d.scannedEntries.length === 0 &&
@@ -156,22 +186,45 @@ export default function PurchaseWorkPage() {
       d.sourceDocType === 'pur_receive',
   });
 
-  const [mode, setMode] = useState<PurchaseMode>(() => draft.initialDraft?.mode ?? 'pur_receipt');
-  const [sourceDocType, setSourceDocType] = useState<string>(
-    () => draft.initialDraft?.sourceDocType ?? 'pur_receive',
-  );
+  const usableDraft =
+    draft.initialDraft &&
+    (!lockedModes || !draft.initialDraft.mode || lockedModes.includes(draft.initialDraft.mode))
+      ? draft.initialDraft
+      : null;
+  const [mode, setMode] = useState<PurchaseMode>(() => {
+    const draftMode = usableDraft?.mode;
+    if (lockedModes && lockedModes.length > 0) {
+      if (draftMode && lockedModes.includes(draftMode)) {
+        return draftMode;
+      }
+      return lockedModes[0];
+    }
+    return draftMode ?? 'pur_receipt';
+  });
+  const [sourceDocType, setSourceDocType] = useState<string>(() => {
+    const active =
+      lockedModes && lockedModes.length > 0
+        ? lockedModes.includes(usableDraft?.mode as PurchaseMode)
+          ? (usableDraft?.mode as PurchaseMode)
+          : lockedModes[0]
+        : (usableDraft?.mode ?? 'pur_receipt');
+    const allowed = MODE_OPTIONS.find((item) => item.mode === active)?.todoDocTypes ?? ['pur_receive'];
+    const fromDraft = usableDraft?.sourceDocType;
+    return fromDraft && allowed.includes(fromDraft) ? fromDraft : allowed[0];
+  });
   const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
+  const [listError, setListError] = useState<string | null>(null);
   const [selectedDoc, setSelectedDoc] = useState<PdaDocumentDetailDto | null>(
-    () => draft.initialDraft?.selectedDoc ?? null,
+    () => usableDraft?.selectedDoc ?? null,
   );
   const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>(
-    () => draft.initialDraft?.scannedEntries ?? [],
+    () => usableDraft?.scannedEntries ?? [],
   );
   const [warehouseId, setWarehouseId] = useState<string | undefined>(
-    () => draft.initialDraft?.warehouseId,
+    () => usableDraft?.warehouseId,
   );
   const [locationId, setLocationId] = useState<string | undefined>(
-    () => draft.initialDraft?.locationId,
+    () => usableDraft?.locationId,
   );
 
   // 无码手工数量录入行
@@ -179,6 +232,16 @@ export default function PurchaseWorkPage() {
   const [manualQty, setManualQty] = useState<string>('');
   const [manualLotNo, setManualLotNo] = useState<string>('');
   const [manualProduceDate, setManualProduceDate] = useState<string>('');
+  const [lotPrompt, setLotPrompt] = useState<{
+    materialId: string;
+    materialCode: string;
+    materialName: string;
+    sourceLineId?: string | null;
+    warehouseId?: string | null;
+    locationId?: string | null;
+  } | null>(null);
+  const [lotInput, setLotInput] = useState('');
+  const [resultLink, setResultLink] = useState<{ label: string; to: string } | null>(null);
 
   // 单品手填自动生成的单品码清单（入库完成后供展示与一键补打）
   const [generatedUnitResult, setGeneratedUnitResult] = useState<{
@@ -252,10 +315,16 @@ export default function PurchaseWorkPage() {
     try {
       const list = await pdaApi.getTodos(docType);
       const items = Array.isArray(list) ? list : [];
+      setListError(null);
       setTodos(items);
       return items;
-    } catch {
+    } catch (err) {
       setTodos([]);
+      setListError(
+        err instanceof ApiClientError && (err.httpStatus === 403 || err.code === 403)
+          ? '没有权限查看这些单据'
+          : null,
+      );
       return [];
     }
   }, []);
@@ -283,10 +352,20 @@ export default function PurchaseWorkPage() {
     pdaApi
       .getTodos(sourceDocType)
       .then((list) => {
-        if (!cancelled) setTodos(Array.isArray(list) ? list : []);
+        if (!cancelled) {
+          setListError(null);
+          setTodos(Array.isArray(list) ? list : []);
+        }
       })
-      .catch(() => {
-        if (!cancelled) setTodos([]);
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setTodos([]);
+          setListError(
+            err instanceof ApiClientError && (err.httpStatus === 403 || err.code === 403)
+              ? '没有权限查看这些单据'
+              : null,
+          );
+        }
       });
     return () => {
       cancelled = true;
@@ -310,8 +389,9 @@ export default function PurchaseWorkPage() {
 
   const handleClearDraft = () => {
     draft.clearDraft();
-    setMode('pur_receipt');
-    setSourceDocType('pur_receive');
+    const nextMode = lockedModes?.[0] ?? 'pur_receipt';
+    setMode(nextMode);
+    setSourceDocType(MODE_OPTIONS.find((item) => item.mode === nextMode)?.todoDocTypes[0] ?? 'pur_receive');
     setSelectedDoc(null);
     setScannedEntries([]);
     setWarehouseId(undefined);
@@ -420,7 +500,8 @@ export default function PurchaseWorkPage() {
       } catch {
         // 走下方标准错误引导
       }
-      scanner.setErrorFeedback('请先选择待作业单据（或直接扫描单据号）', {
+      scanner.setErrorFeedback(`未识别 ${value.trim()}`, {
+        errorCode: 'unknown',
         rawValue: value,
       });
       return;
@@ -481,6 +562,25 @@ export default function PurchaseWorkPage() {
         return;
       }
 
+      const materialControl = (res.material?.controlType ?? '').toLowerCase();
+      if (
+        res.kind === 'material' &&
+        res.material &&
+        (materialControl === 'lot' || materialControl === 'batch')
+      ) {
+        const matched = selectedDoc.lines.find((line) => line.materialId === res.material?.id);
+        setLotPrompt({
+          materialId: res.material.id,
+          materialCode: res.material.code,
+          materialName: res.material.name,
+          sourceLineId: matched?.id,
+          warehouseId: matched?.warehouseId,
+          locationId: matched?.locationId,
+        });
+        setLotInput('');
+        return;
+      }
+
       const merged = mergeScanResultIntoEntries(scannedEntries, res, selectedDoc.lines);
       if (!merged.ok) {
         scanner.setErrorFeedback(merged.error || '扫码校验失败', {
@@ -507,9 +607,39 @@ export default function PurchaseWorkPage() {
   useEffect(() => {
     scanHandlerRef.current = handleScanValue;
   });
+  useOpenQueriedDoc(scanHandlerRef);
+
+  const confirmLotPrompt = () => {
+    if (!lotPrompt) return;
+    const lotNo = lotInput.trim();
+    if (!lotNo) {
+      scanner.setErrorFeedback('请填写批号', { category: 'validation', showOverlay: false });
+      return;
+    }
+    const line = selectedDoc?.lines.find((item) => item.id === lotPrompt.sourceLineId);
+    const rem = serverRemainingQty(line);
+    setScannedEntries((prev) =>
+      upsertManualEntry(prev, {
+        materialId: lotPrompt.materialId,
+        materialCode: lotPrompt.materialCode,
+        materialName: lotPrompt.materialName,
+        controlType: 'lot',
+        lotNo,
+        qty: rem !== null && rem > 0 ? rem : 1,
+        warehouseId: lotPrompt.warehouseId,
+        locationId: lotPrompt.locationId,
+        sourceLineId: lotPrompt.sourceLineId,
+        mode: 'add',
+      }),
+    );
+    setLotPrompt(null);
+    setLotInput('');
+    scanner.setSuccessFeedback(`已加入 ${lotPrompt.materialCode} 批号 ${lotNo}`);
+    scanner.focusInput();
+  };
 
   const openManualQtyEditor = (line: PdaDocLineDto) => {
-    const remaining = line.remainingQty ?? Math.max(0, line.qty - line.executedQty);
+    const remaining = serverRemainingQty(line) ?? Math.max(0, line.qty - line.executedQty);
     setManualLine(line);
     const defaultQty = remaining > 0 ? remaining : 1;
     setManualQty(
@@ -527,6 +657,14 @@ export default function PurchaseWorkPage() {
     const qtyNum = Number(manualQty);
     if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
       scanner.setErrorFeedback('手工收货数量必须大于 0', {
+        category: 'validation',
+        showOverlay: false,
+      });
+      return;
+    }
+    const manualRemaining = serverRemainingQty(manualLine);
+    if (manualRemaining !== null && qtyNum > manualRemaining + 1e-9) {
+      scanner.setErrorFeedback(`超出未收 ${manualRemaining}`, {
         category: 'validation',
         showOverlay: false,
       });
@@ -581,7 +719,7 @@ export default function PurchaseWorkPage() {
     }
 
     const isItemCtrl = line.controlType?.toLowerCase() === 'item';
-    const rem = line.remainingQty ?? Math.max(1, line.qty - line.executedQty);
+    const rem = serverRemainingQty(line) ?? Math.max(1, line.qty - line.executedQty);
     setPrintSheetConfig({
       tab: isItemCtrl ? 'item' : 'generate',
       materialId: line.materialId,
@@ -688,13 +826,13 @@ export default function PurchaseWorkPage() {
           },
           key,
         );
-        const docNo = extractSubmitDocNo(res) ?? activeDoc.docNo;
         draft.clearDraft();
         setIqcLineInputs({});
         setIqcDefectDesc('');
         setIqcRemark('');
-        scanner.setSuccessFeedback(`来料检验提交成功：${docNo}`);
-        await refreshActiveSelection(activeDoc, sourceDocType);
+        setSelectedDoc(null);
+        setScannedEntries([]);
+        await loadTodos(sourceDocType);
         scanner.focusInput();
         return res;
       }, `来料检验提交 (${activeDoc.docNo})`);
@@ -702,11 +840,25 @@ export default function PurchaseWorkPage() {
     }
 
     if (scannedEntries.length === 0) {
-      scanner.setErrorFeedback('请先扫描条码/容器，或点击明细行「无码手填」录入收货数量', {
+      scanner.setErrorFeedback('请先扫描条码或填写数量', {
         category: 'validation',
         showOverlay: false,
       });
       return;
+    }
+    for (const line of selectedDoc.lines) {
+      const rem = serverRemainingQty(line);
+      if (rem === null) continue;
+      const qty = scannedEntries
+        .filter((entry) => entry.sourceLineId === line.id)
+        .reduce((sum, entry) => sum + Number(entry.qty || 0), 0);
+      if (qty > rem + 1e-9) {
+        scanner.setErrorFeedback(`${line.materialCode ?? ''} 超出未收 ${rem}`, {
+          category: 'validation',
+          showOverlay: false,
+        });
+        return;
+      }
     }
 
     const activeDoc = selectedDoc;
@@ -734,6 +886,14 @@ export default function PurchaseWorkPage() {
         key,
       );
       const docNo = extractSubmitDocNo(res);
+      if (res.relatedDocType === 'pur_iqc' && res.relatedDocNo) {
+        setResultLink({
+          label: '去检验',
+          to: `/qc/iqc?docNo=${encodeURIComponent(res.relatedDocNo)}`,
+        });
+      } else {
+        setResultLink(null);
+      }
       const generated = res.generatedBarcodes ?? [];
       if (generated.length > 0) {
         setGeneratedUnitResult({
@@ -743,7 +903,6 @@ export default function PurchaseWorkPage() {
       }
       setScannedEntries([]);
       draft.clearDraft();
-      scanner.setSuccessFeedback(`${modeLabel}提交成功${docNo ? `：${docNo}` : ''}`);
       await refreshActiveSelection(activeDoc, sourceDocType);
       scanner.focusInput();
       return res;
@@ -824,7 +983,7 @@ export default function PurchaseWorkPage() {
 
     setSelectedDoc(null);
     draft.clearDraft();
-    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.setSuccessFeedback('已加入待确认，恢复网络后逐笔确认');
     scanner.focusInput();
   };
 
@@ -922,16 +1081,25 @@ export default function PurchaseWorkPage() {
     });
   };
 
+  const visibleModes = (lockedModes
+    ? MODE_OPTIONS.filter((item) => lockedModes.includes(item.mode))
+    : MODE_OPTIONS
+  ).map((item) => ({
+    ...item,
+    label: lockedModes ? (LOCKED_PURCHASE_LABELS[item.mode] ?? item.label) : item.label,
+  }));
+
   return (
-    <PdaShell title="采购收货与入库">
+    <PdaShell title={title} pageKey={pageKey}>
       <PdaDraftBanner
         visible={draft.restoredNotice}
         onClear={handleClearDraft}
         onDismiss={draft.dismissNotice}
       />
 
-      <div className="grid grid-cols-4 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
-        {MODE_OPTIONS.map((item) => (
+      {visibleModes.length > 1 ? (
+      <div className={`grid gap-1.5 rounded-xl bg-white p-1.5 shadow-xs ${visibleModes.length === 2 ? 'grid-cols-2' : 'grid-cols-4'}`}>
+        {visibleModes.map((item) => (
           <button
             key={item.mode}
             type="button"
@@ -946,6 +1114,7 @@ export default function PurchaseWorkPage() {
           </button>
         ))}
       </div>
+      ) : null}
 
       <PdaScanBar
         value={scanner.inputValue}
@@ -965,7 +1134,18 @@ export default function PurchaseWorkPage() {
         }
       />
 
-      {activeModeMeta.todoDocTypes.length > 1 ? (
+      {lockedModes && selectedDoc ? (
+        <OrderChipBar
+          docNos={[selectedDoc.docNo]}
+          onRemove={() => {
+            setSelectedDoc(null);
+            setScannedEntries([]);
+            scanner.focusInput();
+          }}
+        />
+      ) : null}
+
+      {!lockedModes && activeModeMeta.todoDocTypes.length > 1 ? (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2.5">
           <span className="text-xs font-semibold text-slate-600">来源单据：</span>
           {activeModeMeta.todoDocTypes.map((dt) => (
@@ -1006,7 +1186,9 @@ export default function PurchaseWorkPage() {
         </div>
 
         {todos.length === 0 ? (
-          <div className="py-3 text-center text-xs text-slate-400">暂无待处理单据</div>
+          <div className="py-3 text-center text-xs text-slate-400">
+            {listError ?? '暂无待处理单据'}
+          </div>
         ) : (
           <div className="max-h-44 space-y-1.5 overflow-y-auto">
             {todos.map((doc) => {
@@ -1059,27 +1241,30 @@ export default function PurchaseWorkPage() {
 
             <div className="mt-2 space-y-1.5">
               {selectedDoc.lines.map((line) => (
-                <div
+                <DocCard
                   key={line.id}
-                  className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-semibold text-slate-900">
-                        {line.materialCode || `#${line.materialId}`} ·{' '}
-                        {line.materialName || '物料'}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                        <span className="rounded bg-white px-1.5 py-0.5 font-semibold text-slate-700">
-                          {formatControlTypeLabel(line.controlType)}
-                        </span>
-                        {line.lotNo ? <span>批号 {line.lotNo}</span> : null}
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono font-bold tabular-nums text-blue-700">
-                      待办 {line.remainingQty ?? line.qty - line.executedQty}
+                  className="mx-0 mb-2"
+                  title={`${line.materialCode || `#${line.materialId}`} ${line.materialName || ''}`.trim()}
+                  itemNo={`项次 ${line.sort}`}
+                  meta={
+                    <span>
+                      {formatControlTypeLabel(line.controlType)}
+                      {line.lotNo ? ` 批号 ${line.lotNo}` : ''}
                     </span>
-                  </div>
+                  }
+                  stats={[
+                    { label: '订单', value: String(line.qty) },
+                    {
+                      label: '已收',
+                      value: String(
+                        serverRemainingQty(line) === null
+                          ? (line.receivedQty ?? line.executedQty)
+                          : Math.max(0, line.qty - (serverRemainingQty(line) ?? 0)),
+                      ),
+                    },
+                    { label: '未收', value: formatServerRemaining(line), tone: 'highlight' },
+                  ]}
+                >
 
                   {mode !== 'pur_iqc' ? (
                     <div className="flex flex-wrap gap-2 pt-0.5">
@@ -1101,7 +1286,7 @@ export default function PurchaseWorkPage() {
                       </button>
                     </div>
                   ) : null}
-                </div>
+                </DocCard>
               ))}
             </div>
 
@@ -1243,9 +1428,6 @@ export default function PurchaseWorkPage() {
                 data-testid="iqc-lines-panel"
                 className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs"
               >
-                <div className="font-bold text-slate-800">
-                  分项检验明细录入（共 {selectedDoc.lines.length} 行）
-                </div>
                 <div className="space-y-2.5">
                   {selectedDoc.lines.map((line) => {
                     const lineDraft = iqcLineInputs[line.id] ?? {
@@ -1261,20 +1443,13 @@ export default function PurchaseWorkPage() {
                     const needsDefectReason = uqNum > 0;
 
                     return (
-                      <div
-                        key={line.id}
-                        data-testid={`iqc-line-card-${line.sort}`}
-                        className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0 flex-1 font-bold text-slate-900">
-                            #{line.sort} {line.materialCode || `#${line.materialId}`} ·{' '}
-                            {line.materialName || '物料'}
-                          </div>
-                          <span className="shrink-0 font-mono text-[11px] font-bold text-blue-700">
-                            待检 {inspectLimit}
-                          </span>
-                        </div>
+                      <div key={line.id} data-testid={`iqc-line-card-${line.sort}`}>
+                        <DocCard
+                          className="mx-0"
+                          title={`${line.materialCode || line.materialId} ${line.materialName || ''}`.trim()}
+                          itemNo={`项次 ${line.sort}`}
+                          stats={[{ label: '待检', value: String(inspectLimit), tone: 'highlight' }]}
+                        >
 
                         <div className="grid grid-cols-2 gap-2">
                           <div>
@@ -1363,6 +1538,7 @@ export default function PurchaseWorkPage() {
                             }`}
                           />
                         </div>
+                        </DocCard>
                       </div>
                     );
                   })}
@@ -1370,7 +1546,6 @@ export default function PurchaseWorkPage() {
               </div>
 
               <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
-                <div className="font-bold text-slate-800">整单检验结论（可按各行自动联动或手工调整）</div>
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
@@ -1501,7 +1676,18 @@ export default function PurchaseWorkPage() {
       ) : null}
 
       <PdaSubmitFooter
-        label={mode === 'pur_iqc' ? '提交来料检验结果' : '一次性提交作业'}
+        label={
+          mode === 'pur_iqc'
+            ? '提交来料检验结果'
+            : lockedModes
+              ? `提交 (${scannedEntries.length})`
+              : '一次性提交作业'
+        }
+        links={resultLink ? [resultLink] : undefined}
+        onContinue={() => {
+          setResultLink(null);
+          submitState.confirmReset();
+        }}
         status={submitState.status}
         isLocked={submitState.isLocked}
         error={submitState.error}
@@ -1567,6 +1753,50 @@ export default function PurchaseWorkPage() {
           });
         }}
       />
+      <BottomSheet
+        open={Boolean(lotPrompt)}
+        title="批号"
+        testId="receive-lot-sheet"
+        onClose={() => {
+          setLotPrompt(null);
+          scanner.focusInput();
+        }}
+        footer={
+          <div className="flex gap-2.5">
+            <Btn
+              onClick={() => {
+                setLotPrompt(null);
+                scanner.focusInput();
+              }}
+            >
+              关闭
+            </Btn>
+            <Btn tone="primary" onClick={confirmLotPrompt}>
+              确定
+            </Btn>
+          </div>
+        }
+      >
+        <div className="px-3.5 pb-4">
+          <div className="mb-2 text-sm font-semibold">
+            {lotPrompt?.materialCode} {lotPrompt?.materialName}
+          </div>
+          <input
+            value={lotInput}
+            aria-label="批号"
+            placeholder="扫描或输入批号"
+            autoFocus
+            onChange={(event) => setLotInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                confirmLotPrompt();
+              }
+            }}
+            className="h-11 w-full rounded-lg bg-pda-card px-3 text-sm outline-none"
+          />
+        </div>
+      </BottomSheet>
     </PdaShell>
   );
 }

@@ -178,6 +178,19 @@ function normalizeDocumentLine(
   const defectDesc = stringField(line.defectDesc, extraFields.defectDesc, extraFields.defect_desc);
   if (defectDesc !== undefined) normalized.defectDesc = defectDesc;
 
+  const wrapperRemaining = wire.line
+    ? numericField((item as { remainingQty?: unknown }).remainingQty)
+    : undefined;
+  const lineRemaining = numericField(
+    line.remainingQty,
+    extraFields.remainingQty,
+    extraFields.remaining_qty,
+  );
+  const remaining = wrapperRemaining !== undefined ? wrapperRemaining : lineRemaining;
+  if (remaining !== undefined && remaining !== null) {
+    normalized.remainingQty = remaining;
+  }
+
   const bookQty = numericField(line.bookQty, extraFields.bookQty, extraFields.book_qty);
   if (bookQty !== undefined) normalized.bookQty = bookQty;
   const firstCountQty = numericField(
@@ -299,7 +312,7 @@ export const pdaApi = {
 
   async getTodos(
     docType: string,
-    params?: { keyword?: string; mode?: string; warehouseId?: string },
+    params?: { keyword?: string; mode?: string; warehouseId?: string; includePull?: boolean },
   ): Promise<PdaTodoDocDto[]> {
     const response = await pdaHttpClient.get<PdaTodoDocWireDto[] | PagedResponse<PdaTodoDocWireDto>>(
       `/pda/documents/${encodeURIComponent(docType)}/todos`,

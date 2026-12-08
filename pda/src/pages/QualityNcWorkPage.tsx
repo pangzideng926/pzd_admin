@@ -286,7 +286,7 @@ export default function QualityNcWorkPage() {
     } else if (outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
         category: 'submit',
-        showOverlay: true,
+        showOverlay: false,
       });
     }
   };
@@ -334,7 +334,7 @@ export default function QualityNcWorkPage() {
       } else if (outcome.error) {
         scanner.setErrorFeedback(outcome.error, {
           category: 'submit',
-          showOverlay: true,
+          showOverlay: false,
         });
       }
       return;
@@ -360,13 +360,13 @@ export default function QualityNcWorkPage() {
     } else if (outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
         category: 'submit',
-        showOverlay: true,
+        showOverlay: false,
       });
     }
   };
 
   return (
-    <PdaShell title="不合格品评审与异常处置">
+    <PdaShell title="不合格处置">
       {/* 双模式切换 */}
       <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xs">
         <button

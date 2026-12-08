@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { flushSync } from 'react-dom';
 import {
   inferErrorFeedbackCategory,
   playScanFeedback,
@@ -142,21 +143,29 @@ interface InputBurstState {
 export function usePdaScanner(options: UsePdaScannerOptions) {
   const {
     onScan,
-    debounceMs = 150,
+    debounceMs = 20,
     enabled = true,
     autoFocus = true,
     refocusKey,
   } = options;
-  const [inputValue, setInputValue] = useState('');
+  const [inputValue, setInputValueState] = useState('');
   const [scanning, setScanning] = useState(false);
   const [feedback, setFeedback] = useState<ScanFeedback | null>(null);
   const [errorOverlay, setErrorOverlay] = useState<ScanFeedback | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const setInputValue = useCallback((next: string) => {
+    setInputValueState(next);
+    const el = inputRef.current;
+    if (el && el.value !== next) {
+      el.value = next;
+    }
+  }, []);
 
   const onScanRef = useRef(onScan);
-  useEffect(() => {
+  useLayoutEffect(() => {
     onScanRef.current = onScan;
-  }, [onScan]);
+  });
+  const scanQueueRef = useRef(Promise.resolve());
 
   const lastScanRef = useRef<{ value: string; time: number }>({ value: '', time: 0 });
   const hidBufferRef = useRef<{ chars: string; lastKeyAt: number }>({ chars: '', lastKeyAt: 0 });
@@ -173,6 +182,9 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
       return;
     }
     const focusNow = () => {
+      if (document.querySelector('[role="dialog"]')) {
+        return;
+      }
       const el = inputRef.current;
       if (el && !el.disabled && el.isConnected) {
         try {
@@ -193,6 +205,9 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
       return;
     }
     window.setTimeout(() => {
+      if (document.querySelector('[role="dialog"]')) {
+        return;
+      }
       const active = document.activeElement;
       if (active && active !== inputRef.current && isEditableTarget(active)) {
         return;
@@ -216,30 +231,42 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
   }, [enabled, autoFocus, refocusKey, focusInput]);
 
   const triggerScan = useCallback(
-    async (rawValue: string, source: ScanSource = 'manual') => {
-      const normalized = rawValue.trim();
-      if (!normalized || !enabled) {
-        return;
-      }
+    (rawValue: string, source: ScanSource = 'manual') => {
+      const requestedAt = Date.now();
+      const run = async () => {
+        const normalized = rawValue.trim();
+        if (!normalized || !enabled) {
+          return;
+        }
 
-      const now = Date.now();
-      if (
-        debounceMs > 0 &&
-        lastScanRef.current.value === normalized &&
-        now - lastScanRef.current.time < debounceMs
-      ) {
-        return;
-      }
+        if (
+          debounceMs > 0 &&
+          lastScanRef.current.value === normalized &&
+          requestedAt - lastScanRef.current.time < debounceMs
+        ) {
+          return;
+        }
 
-      lastScanRef.current = { value: normalized, time: now };
-      setErrorOverlay(null);
-      setScanning(true);
-      try {
-        await onScanRef.current(normalized, source);
-      } finally {
-        setScanning(false);
-        focusInput();
-      }
+        lastScanRef.current = { value: normalized, time: requestedAt };
+        setErrorOverlay(null);
+        setScanning(true);
+        try {
+          await onScanRef.current(normalized, source);
+          // 等这一笔写入列表后再收下一条，避免 30ms 连扫互相覆盖。
+          flushSync(() => {
+            setScanning((current) => current);
+          });
+        } finally {
+          setScanning(false);
+          focusInput();
+        }
+      };
+      const queued = scanQueueRef.current.then(run, run);
+      scanQueueRef.current = queued.then(
+        () => undefined,
+        () => undefined,
+      );
+      return queued;
     },
     [debounceMs, enabled, focusInput],
   );
@@ -278,6 +305,11 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
       }
 
       if (MODIFIER_ONLY_KEYS.has(evt.key)) {
+        return;
+      }
+
+      // 弹层打开时扫码枪应打进弹层里的输入框，不能落到背后的扫码框。
+      if (document.querySelector('[role="dialog"]')) {
         return;
       }
 
@@ -385,7 +417,7 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
       }
 
       if (evt.key.length === 1) {
-        const withinWedgeWindow = now - hidBufferRef.current.lastKeyAt <= 120;
+        const withinWedgeWindow = now - hidBufferRef.current.lastKeyAt <= 80;
         hidBufferRef.current = {
           chars: withinWedgeWindow ? hidBufferRef.current.chars + evt.key : evt.key,
           lastKeyAt: now,
@@ -412,14 +444,16 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
     (evt: KeyboardEvent<HTMLInputElement>) => {
       if (evt.key === 'Enter') {
         evt.preventDefault();
-        const val = inputValue.trim();
+        const el = evt.currentTarget;
+        const val = (el.value || inputValue).replace(/[\r\n]/g, '').trim();
+        el.value = '';
+        setInputValue('');
         if (val) {
-          setInputValue('');
           void triggerScan(val, 'hid');
         }
       }
     },
-    [inputValue, triggerScan],
+    [inputValue, setInputValue, triggerScan],
   );
 
   const submitManual = useCallback(() => {
@@ -429,7 +463,7 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
     }
     setInputValue('');
     void triggerScan(val, 'manual');
-  }, [inputValue, triggerScan]);
+  }, [inputValue, setInputValue, triggerScan]);
 
   const submitCameraScan = useCallback(
     (val: string) => {

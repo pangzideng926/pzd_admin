@@ -1,6 +1,8 @@
-import { AlertCircle, CheckCircle2, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
+import { AlertCircle, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { extractSubmitDocNo, type PdaSubmitPhase } from '@/core/pdaSubmitGuard';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
+import { ResultPanel, type ResultLink } from '@/ui/ResultPanel';
 
 interface PdaSubmitFooterProps {
   label: string;
@@ -18,6 +20,8 @@ interface PdaSubmitFooterProps {
   successText?: string;
   docNo?: string | null;
   result?: unknown;
+  links?: ResultLink[];
+  onContinue?: () => void;
 }
 
 export function PdaSubmitFooter({
@@ -36,13 +40,15 @@ export function PdaSubmitFooter({
   successText = '作业提交成功',
   docNo,
   result,
+  links,
+  onContinue,
 }: PdaSubmitFooterProps) {
   const isOnline = usePdaAuthStore((s) => s.isOnline);
   const resolvedDocNo = docNo ?? extractSubmitDocNo(result);
   const canOfflineEnqueue = !isOnline && Boolean(onOfflineEnqueue);
 
   return (
-    <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
+    <div className="sticky bottom-0 z-20 space-y-2 border-t border-[#eee] bg-white p-3">
       {status === 'pending_confirm' ? (
         <div
           role="alert"
@@ -83,17 +89,29 @@ export function PdaSubmitFooter({
         </div>
       ) : null}
 
-      {status === 'success' ? (
-        <div
-          role="status"
-          data-testid="pda-submit-success-banner"
-          className="flex items-start gap-2 rounded-lg border border-emerald-300 bg-emerald-50 p-2.5 text-xs font-semibold text-emerald-900"
-        >
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-          <span>
-            {`${successText}${resolvedDocNo ? `：${resolvedDocNo}` : ''}${confirmedFromQuery ? '（来自超时结果查询）' : ''}`}
-          </span>
-        </div>
+      {status === 'success'
+        ? createPortal(
+        <div className="fixed inset-0 z-[60] overflow-y-auto bg-pda-bg">
+          <div className="mx-auto w-full max-w-[440px]">
+          <ResultPanel
+            title={successText}
+            docNo={resolvedDocNo}
+            subtitle={confirmedFromQuery ? '来自超时结果查询' : undefined}
+            links={links}
+            testId="pda-submit-success-banner"
+          />
+          <div className="px-3.5 pb-6">
+            <button
+              type="button"
+              onClick={onContinue ?? onConfirmReset}
+              className="flex h-11 w-full items-center justify-center rounded-pda border border-pda-border bg-white text-base"
+            >
+              继续作业
+            </button>
+          </div>
+          </div>
+        </div>,
+        document.body,
       ) : null}
 
       <button
@@ -103,7 +121,7 @@ export function PdaSubmitFooter({
         className={`flex h-12 w-full items-center justify-center gap-2 rounded-xl px-4 text-base font-bold text-white disabled:bg-slate-300 disabled:text-slate-500 ${
           canOfflineEnqueue
             ? 'bg-amber-600 active:bg-amber-700'
-            : 'bg-slate-900 active:bg-slate-800'
+            : 'bg-pda-primary active:bg-pda-primary-press'
         }`}
       >
         {status === 'submitting' ? <Loader2 className="h-5 w-5 animate-spin" /> : null}
@@ -111,7 +129,7 @@ export function PdaSubmitFooter({
           ? '待确认（已锁定）'
           : !isOnline
             ? canOfflineEnqueue
-              ? '离线暂存队列（联网自动同步）'
+              ? '离线暂存'
               : '离线状态禁止提交'
             : label}
       </button>

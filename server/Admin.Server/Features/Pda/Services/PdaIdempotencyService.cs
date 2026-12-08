@@ -133,6 +133,7 @@ public sealed class PdaIdempotencyService(
             var (data, generatedBarcodes, message) = await action();
             var now = _timeProvider.GetUtcNow().UtcDateTime;
             var (docNo, diffDocId, diffDocNo) = ResolveDocMetadata(data);
+            var related = data as DocumentCommandResult;
 
             var snapshot = new PdaCommandResponseDto<T>
             {
@@ -143,6 +144,8 @@ public sealed class PdaIdempotencyService(
                 DocNo = docNo,
                 DiffDocId = diffDocId,
                 DiffDocNo = diffDocNo,
+                RelatedDocType = related?.RelatedDocType,
+                RelatedDocNo = related?.RelatedDocNo,
                 Message = message,
                 Data = data,
                 GeneratedBarcodes = generatedBarcodes ?? []
@@ -291,6 +294,8 @@ public sealed class PdaIdempotencyService(
                 DocNo = !string.IsNullOrWhiteSpace(stored.DocNo) ? stored.DocNo : fallbackDocNo,
                 DiffDocId = stored.DiffDocId ?? fallbackDiffId,
                 DiffDocNo = !string.IsNullOrWhiteSpace(stored.DiffDocNo) ? stored.DiffDocNo : fallbackDiffNo,
+                RelatedDocType = stored.RelatedDocType,
+                RelatedDocNo = stored.RelatedDocNo,
                 Message = stored.Message,
                 Data = stored.Data,
                 GeneratedBarcodes = stored.GeneratedBarcodes ?? []

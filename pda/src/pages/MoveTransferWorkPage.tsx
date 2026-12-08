@@ -17,6 +17,11 @@ import {
 import { usePdaScanner } from '@/core/pdaScanner';
 import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
 import { usePdaDraft } from '@/core/usePdaDraft';
+import { useOpenQueriedDoc } from '@/flows/useOpenQueriedDoc';
+import { DocCard } from '@/ui/DocCard';
+import { FormCell } from '@/ui/FormCells';
+import { OrderChipBar } from '@/ui/OrderChipBar';
+import { TodoDock } from '@/ui/TodoDock';
 import type { PdaDocumentDetailDto, PdaTodoDocDto } from '@/core/pdaTypes';
 
 type MoveTransferMode = 'inv_move' | 'transfer_out' | 'transfer_in';
@@ -33,9 +38,25 @@ interface MoveTransferDraftState {
   scanWhTarget: 'to' | 'from';
 }
 
-export default function MoveTransferWorkPage() {
+export default function MoveTransferWorkPage({
+  lockedMode,
+  title = '移库与仓间调拨',
+  pageKey = 'work-move',
+}: {
+  lockedMode?: MoveTransferMode;
+  title?: string;
+  pageKey?: string;
+} = {}) {
+  const draftPath =
+    lockedMode === 'transfer_out'
+      ? '/inv/transfer-out'
+      : lockedMode === 'transfer_in'
+        ? '/inv/transfer-in'
+        : lockedMode === 'inv_move'
+          ? '/inv/move'
+          : '/work/move';
   const draft = usePdaDraft<MoveTransferDraftState>({
-    pagePath: '/work/move',
+    pagePath: draftPath,
     isEmpty: (d) =>
       !d.selectedTransfer &&
       d.scannedEntries.length === 0 &&
@@ -47,7 +68,9 @@ export default function MoveTransferWorkPage() {
       !d.shortReason,
   });
 
-  const [mode, setMode] = useState<MoveTransferMode>(() => draft.initialDraft?.mode ?? 'inv_move');
+  const [mode, setMode] = useState<MoveTransferMode>(
+    () => lockedMode ?? draft.initialDraft?.mode ?? 'inv_move',
+  );
   const [fromWarehouseId, setFromWarehouseId] = useState<string | undefined>(
     () => draft.initialDraft?.fromWarehouseId,
   );
@@ -146,7 +169,7 @@ export default function MoveTransferWorkPage() {
 
   const handleClearDraft = () => {
     draft.clearDraft();
-    setMode('inv_move');
+    setMode(lockedMode ?? 'inv_move');
     setFromWarehouseId(undefined);
     setFromLocationId(undefined);
     setToWarehouseId(undefined);
@@ -287,6 +310,7 @@ export default function MoveTransferWorkPage() {
   useEffect(() => {
     scanHandlerRef.current = handleScanValue;
   });
+  useOpenQueriedDoc(scanHandlerRef);
 
   const handleSubmit = () => {
     if (mode === 'transfer_in') {
@@ -302,7 +326,7 @@ export default function MoveTransferWorkPage() {
         const res = await pdaApi.executeDocumentAction(
           'inv_transfer',
           activeTransfer.id,
-          'confirm_in',
+          'execute',
           {
             expectedVersion: activeTransfer.version,
             reason: shortReason || undefined,
@@ -430,7 +454,7 @@ export default function MoveTransferWorkPage() {
         actionLabel: `调拨调入确认 (${activeTransfer.docNo})`,
         summary: `${activeTransfer.docNo} · ${scannedEntries.length} 条明细`,
         method: 'POST',
-        endpoint: `/pda/documents/inv_transfer/${encodeURIComponent(activeTransfer.id)}/actions/confirm_in`,
+        endpoint: `/pda/documents/inv_transfer/${encodeURIComponent(activeTransfer.id)}/actions/execute`,
         body: {
           expectedVersion: activeTransfer.version,
           reason: shortReason || undefined,
@@ -523,18 +547,19 @@ export default function MoveTransferWorkPage() {
     setSelectedTransfer(null);
     setShortReason('');
     draft.clearDraft();
-    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.setSuccessFeedback('已加入待确认，恢复网络后逐笔确认');
     scanner.focusInput();
   };
 
   return (
-    <PdaShell title="移库与仓间调拨">
+    <PdaShell title={title} pageKey={pageKey}>
       <PdaDraftBanner
         visible={draft.restoredNotice}
         onClear={handleClearDraft}
         onDismiss={draft.dismissNotice}
       />
 
+      {lockedMode ? null : (
       <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -555,6 +580,7 @@ export default function MoveTransferWorkPage() {
           </button>
         ))}
       </div>
+      )}
 
       <PdaScanBar
         value={scanner.inputValue}
@@ -577,82 +603,81 @@ export default function MoveTransferWorkPage() {
       />
 
       {mode === 'transfer_in' ? (
-        <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
-          <div className="flex items-center justify-between text-xs font-bold text-slate-700">
-            <span>在途待调入调拨单（{inTransitDocs.length}）</span>
-            <button
-              type="button"
-              onClick={() => void loadTransferTodos()}
-              className="inline-flex min-h-10 items-center rounded-lg px-3 py-2 text-teal-700 hover:bg-teal-50"
-            >
-              刷新
-            </button>
-          </div>
-          {inTransitDocs.length === 0 ? (
-            <div className="py-2 text-center text-xs text-slate-400">暂无在途调拨单</div>
-          ) : (
-            <div className="max-h-36 space-y-1.5 overflow-y-auto">
-              {inTransitDocs.map((doc) => (
-                <button
-                  key={doc.id}
-                  type="button"
-                  onClick={() => void handleSelectTransfer(doc.id)}
-                  className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
-                    selectedTransfer?.id === doc.id
-                      ? 'border-teal-600 bg-teal-50'
-                      : 'border-slate-200 bg-slate-50'
-                  }`}
-                >
-                  <div>
-                    <div className="font-mono font-bold">{doc.docNo}</div>
-                    <div className="text-[11px] text-slate-500">
-                      调出 {doc.warehouseName || doc.warehouseId} → 调入 {doc.toWarehouseName || doc.toWarehouseId}
-                    </div>
-                  </div>
-                  <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold">
-                    {selectedTransfer?.id === doc.id ? '已选' : '选择'}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <TodoDock
+          title={`在途待调入调拨单（${inTransitDocs.length}）`}
+          emptyText="暂无在途调拨单"
+          selectedId={selectedTransfer?.id}
+          onRefresh={() => void loadTransferTodos()}
+          onSelect={(id) => void handleSelectTransfer(id)}
+          docs={inTransitDocs.map((doc) => ({
+            id: doc.id,
+            docNo: doc.docNo,
+            subtitle: `${doc.warehouseName || ''} → ${doc.toWarehouseName || ''}`,
+          }))}
+        />
       ) : null}
 
-      <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
+      {selectedTransfer ? (
+        <>
+          <OrderChipBar
+            docNos={[selectedTransfer.docNo]}
+            onRemove={() => {
+              setSelectedTransfer(null);
+              setScannedEntries([]);
+              scanner.focusInput();
+            }}
+          />
+          {selectedTransfer.lines.map((line) => (
+            <DocCard
+              key={line.id}
+              title={`${line.materialCode || line.materialId} ${line.materialName || ''}`.trim()}
+              itemNo={`项次 ${line.sort}`}
+              stats={[
+                { label: '已发', value: String(line.qty) },
+                {
+                  label: '待收',
+                  value: String(line.remainingQty ?? line.qty),
+                  tone: 'highlight',
+                },
+              ]}
+            />
+          ))}
+        </>
+      ) : null}
+
+      <div>
         {mode !== 'transfer_in' ? (
-          <div className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px]">
-            <span className="font-semibold text-slate-600">扫仓库/库位码写入：</span>
-            <div className="flex gap-1.5">
+          <div className="mx-3.5 mb-1 flex gap-1.5">
               <button
                 type="button"
+                aria-pressed={scanWhTarget === 'from'}
                 onClick={() => {
                   setScanWhTarget('from');
                   scanner.focusInput();
                 }}
-                className={`min-h-9 rounded-md px-3 py-1.5 font-bold ${
+                className={`h-8 flex-1 rounded-pda text-sm font-semibold ${
                   scanWhTarget === 'from'
-                    ? 'bg-teal-600 text-white'
-                    : 'bg-white text-slate-600'
+                    ? 'bg-pda-primary text-white'
+                    : 'bg-pda-card text-pda-body'
                 }`}
               >
                 移出/调出方
               </button>
               <button
                 type="button"
+                aria-pressed={scanWhTarget === 'to'}
                 onClick={() => {
                   setScanWhTarget('to');
                   scanner.focusInput();
                 }}
-                className={`min-h-9 rounded-md px-3 py-1.5 font-bold ${
+                className={`h-8 flex-1 rounded-pda text-sm font-semibold ${
                   scanWhTarget === 'to'
-                    ? 'bg-teal-600 text-white'
-                    : 'bg-white text-slate-600'
+                    ? 'bg-pda-primary text-white'
+                    : 'bg-pda-card text-pda-body'
                 }`}
               >
                 移入/调入目标
               </button>
-            </div>
           </div>
         ) : null}
         {mode !== 'transfer_in' ? (
@@ -680,18 +705,15 @@ export default function MoveTransferWorkPage() {
         />
 
         {mode === 'transfer_in' ? (
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-600">
-              短少/差异说明（如有短收填写）
-            </label>
+          <FormCell label="差异原因">
             <input
               type="text"
+              aria-label="差异原因"
               value={shortReason}
               onChange={(e) => setShortReason(e.target.value)}
-              placeholder="正常全额调入可留空"
-              className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-xs"
+              className="h-10 w-full bg-transparent text-sm outline-none"
             />
-          </div>
+          </FormCell>
         ) : null}
       </div>
 

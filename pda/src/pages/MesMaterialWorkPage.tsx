@@ -23,13 +23,12 @@ import {
 import { pdaApi } from '@/core/pdaHttp';
 import { usePdaScanner } from '@/core/pdaScanner';
 import { usePdaSubmit } from '@/core/pdaSubmitGuard';
+import { DocCard } from '@/ui/DocCard';
 import type { LookupWarehouseDto, PdaAvailableLotDto } from '@/core/pdaTypes';
 
 type MaterialMode = 'issue' | 'return';
 
 const FORM_VALIDATION_GUIDANCE = '请补全表单必填项后重新提交。';
-const SUBMIT_ERROR_GUIDANCE = '请根据错误原因核对库存余量、FQC 检验单或工单状态后重试。';
-
 function pickDefaultRawWarehouse(
   warehouses: LookupWarehouseDto[],
   lineSideWarehouseId?: string | null,
@@ -80,7 +79,15 @@ function formatQty(val?: number | null): string {
   return Number.isInteger(val) ? String(val) : val.toFixed(4).replace(/\.?0+$/, '');
 }
 
-export default function MesMaterialWorkPage() {
+export default function MesMaterialWorkPage({
+  lockedMode,
+  title = '生产领料与退料',
+  pageKey = 'work-mes-materials',
+}: {
+  lockedMode?: MaterialMode;
+  title?: string;
+  pageKey?: string;
+} = {}) {
   const navigate = useNavigate();
   const isOnline = useOnlineStatus();
   const enableMes = usePdaAuthStore((s) => s.enableMes);
@@ -91,7 +98,7 @@ export default function MesMaterialWorkPage() {
     (s) => s.can('mes:return:create') || s.can('mes:return:audit'),
   );
 
-  const [mode, setMode] = useState<MaterialMode>('issue');
+  const [mode, setMode] = useState<MaterialMode>(lockedMode ?? 'issue');
   const [workOrders, setWorkOrders] = useState<MesWorkOrderListItemDto[]>([]);
   const [woLoading, setWoLoading] = useState(false);
   const [selectedWo, setSelectedWo] = useState<MesWorkOrderDetailDto | null>(null);
@@ -570,8 +577,7 @@ export default function MesMaterialWorkPage() {
       } else if (outcome.error) {
         scanner.setErrorFeedback(outcome.error, {
           category: 'submit',
-          guidance: SUBMIT_ERROR_GUIDANCE,
-          showOverlay: true,
+          showOverlay: false,
         });
       }
       return;
@@ -614,15 +620,14 @@ export default function MesMaterialWorkPage() {
     } else if (outcome.error) {
       scanner.setErrorFeedback(outcome.error, {
         category: 'submit',
-        guidance: SUBMIT_ERROR_GUIDANCE,
-        showOverlay: true,
+        showOverlay: false,
       });
     }
   };
 
   if (!enableMes) {
     return (
-      <PdaShell title="生产领料与退料">
+      <PdaShell title={title} pageKey={pageKey}>
         <div
           role="alert"
           data-testid="mes-disabled-notice"
@@ -649,8 +654,8 @@ export default function MesMaterialWorkPage() {
   }
 
   return (
-    <PdaShell title="生产领料与退料">
-      {/* 模式切换 */}
+    <PdaShell title={title} pageKey={pageKey}>
+      {lockedMode ? null : (
       <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xs">
         <button
           type="button"
@@ -693,6 +698,7 @@ export default function MesMaterialWorkPage() {
           生产退料
         </button>
       </div>
+      )}
 
       <PdaScanBar
         value={scanner.inputValue}
@@ -748,8 +754,8 @@ export default function MesMaterialWorkPage() {
         </div>
 
         {visibleWorkOrders.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
-            {woLoading ? '正在加载工单...' : '暂无可作业的生产工单'}
+          <div className="py-2 text-center text-xs text-pda-muted">
+            {woLoading ? '正在加载工单...' : '暂无工单'}
           </div>
         ) : (
           <div className="space-y-1.5">
@@ -761,24 +767,18 @@ export default function MesMaterialWorkPage() {
                   type="button"
                   data-testid={`wo-card-${wo.woNo}`}
                   onClick={() => void selectWorkOrder(String(wo.id))}
-                  className={`min-h-11 w-full rounded-xl border p-2.5 text-left transition ${
-                    active
-                      ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600'
-                      : 'border-slate-200 bg-slate-50 active:bg-slate-100'
-                  }`}
+                  className="block w-full text-left"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-extrabold text-slate-900">{wo.woNo}</span>
-                    <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                      {WO_STATUS_LABELS[wo.status] ?? wo.status}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-xs text-slate-700">
-                    {wo.materialCode} · {wo.materialName}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
-                    计划 {formatQty(wo.planQty)} {wo.uomName} · 良品 {formatQty(wo.goodQty)}
-                  </div>
+                  <DocCard
+                    className={active ? 'mx-0 ring-2 ring-pda-primary' : 'mx-0'}
+                    title={wo.woNo}
+                    itemNo={active ? '已选' : (WO_STATUS_LABELS[wo.status] ?? wo.status)}
+                    meta={<span>{wo.materialCode} {wo.materialName}</span>}
+                    stats={[
+                      { label: '计划', value: `${formatQty(wo.planQty)} ${wo.uomName}` },
+                      { label: '良品', value: formatQty(wo.goodQty), tone: 'highlight' },
+                    ]}
+                  />
                 </button>
               );
             })}

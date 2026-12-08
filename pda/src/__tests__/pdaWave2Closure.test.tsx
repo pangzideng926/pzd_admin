@@ -722,8 +722,8 @@ describe('PDA Wave 2 closure pages', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('阶段检验判定')).toBeInTheDocument();
-      expect(screen.getByText('不合格品处置')).toBeInTheDocument();
+      expect(screen.getByText('出货检验')).toBeInTheDocument();
+      expect(screen.getByText('不合格处置')).toBeInTheDocument();
     });
     expect(screen.queryByTestId('pda-mes-materials-btn')).not.toBeInTheDocument();
     expect(screen.queryByTestId('pda-mes-completion-btn')).not.toBeInTheDocument();
@@ -749,11 +749,11 @@ describe('PDA Wave 2 closure pages', () => {
         <Routes>
           <Route path="/" element={<HomePage />} />
           <Route
-            path="/work/mes-materials"
+            path="/mes/issue"
             element={<div data-testid="route-mes-materials">领退料页</div>}
           />
           <Route
-            path="/work/mes-completion"
+            path="/mes/complete"
             element={<div data-testid="route-mes-completion">完工入库页</div>}
           />
         </Routes>

@@ -20,6 +20,9 @@ import {
 import { usePdaScanner } from '@/core/pdaScanner';
 import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
 import { usePdaDraft } from '@/core/usePdaDraft';
+import { useOpenQueriedDoc } from '@/flows/useOpenQueriedDoc';
+import { DocCard } from '@/ui/DocCard';
+import { OrderChipBar } from '@/ui/OrderChipBar';
 import type {
   PdaAvailableLotDto,
   PdaDocLineDto,
@@ -39,9 +42,23 @@ interface SalesDraftState {
   overrideReason: string;
 }
 
-export default function SalesWorkPage() {
+export default function SalesWorkPage({
+  lockedModes,
+  title = '销售发货与退货',
+  pageKey = 'work-sales',
+}: {
+  lockedModes?: SalesMode[];
+  title?: string;
+  pageKey?: string;
+} = {}) {
+  const draftPath =
+    lockedModes?.length === 1 && lockedModes[0] === 'sal_return'
+      ? '/in/sales-return'
+      : lockedModes
+        ? '/out/ship'
+        : '/work/sales';
   const draft = usePdaDraft<SalesDraftState>({
-    pagePath: '/work/sales',
+    pagePath: draftPath,
     isEmpty: (d) =>
       !d.selectedDoc &&
       d.scannedEntries.length === 0 &&
@@ -52,7 +69,13 @@ export default function SalesWorkPage() {
       !d.overrideReason,
   });
 
-  const [mode, setMode] = useState<SalesMode>(() => draft.initialDraft?.mode ?? 'order_ship');
+  const [mode, setMode] = useState<SalesMode>(() => {
+    const draftMode = draft.initialDraft?.mode;
+    if (lockedModes && lockedModes.length > 0) {
+      return draftMode && lockedModes.includes(draftMode) ? draftMode : lockedModes[0];
+    }
+    return draftMode ?? 'order_ship';
+  });
   const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
   const [selectedDoc, setSelectedDoc] = useState<PdaDocumentDetailDto | null>(
     () => draft.initialDraft?.selectedDoc ?? null,
@@ -115,15 +138,20 @@ export default function SalesWorkPage() {
 
   const loadTodos = useCallback(async (dt: string): Promise<PdaTodoDocDto[]> => {
     try {
-      const list = await pdaApi.getTodos(dt);
-      const items = Array.isArray(list) ? list : [];
+      const list = await pdaApi.getTodos(
+        dt,
+        mode === 'sal_return' ? { includePull: false, mode: 'returnable' } : undefined,
+      );
+      const items = (Array.isArray(list) ? list : []).filter((doc) =>
+        mode === 'sal_return' ? doc.docType === 'sal_delivery' || doc.docType === 'sal_return' : true,
+      );
       setTodos(items);
       return items;
     } catch {
       setTodos([]);
       return [];
     }
-  }, []);
+  }, [mode]);
 
   const refreshActiveSelection = useCallback(
     async (activeDoc: PdaDocumentDetailDto | null, dt: string) => {
@@ -145,10 +173,15 @@ export default function SalesWorkPage() {
 
   useEffect(() => {
     let cancelled = false;
+    const params = mode === 'sal_return' ? { includePull: false as const, mode: 'returnable' } : undefined;
     pdaApi
-      .getTodos(todoDocType)
+      .getTodos(todoDocType, params)
       .then((list) => {
-        if (!cancelled) setTodos(Array.isArray(list) ? list : []);
+        if (cancelled) return;
+        const items = (Array.isArray(list) ? list : []).filter((doc) =>
+          mode === 'sal_return' ? doc.docType === 'sal_delivery' : true,
+        );
+        setTodos(items);
       })
       .catch(() => {
         if (!cancelled) setTodos([]);
@@ -156,7 +189,7 @@ export default function SalesWorkPage() {
     return () => {
       cancelled = true;
     };
-  }, [todoDocType]);
+  }, [mode, todoDocType]);
 
   const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
   const scanner = usePdaScanner({
@@ -175,7 +208,7 @@ export default function SalesWorkPage() {
 
   const handleClearDraft = () => {
     draft.clearDraft();
-    setMode('order_ship');
+    setMode(lockedModes?.[0] ?? 'order_ship');
     setSelectedDoc(null);
     setScannedEntries([]);
     setWarehouseId(undefined);
@@ -222,7 +255,7 @@ export default function SalesWorkPage() {
       if (items.length > 0) {
         const first = items[0];
         setSelectedLot(first);
-        const rem = line.remainingQty ?? Math.max(0, line.qty - line.executedQty);
+        const rem = line.remainingQty ?? line.qty - line.executedQty;
         const initQty = rem > 0 ? Math.min(rem, first.available) : first.available;
         setLotPickQty(initQty > 0 ? String(initQty) : '');
       } else {
@@ -350,7 +383,8 @@ export default function SalesWorkPage() {
       }
 
       if (mode !== 'sal_return') {
-        scanner.setErrorFeedback('请先选择待作业单据（或直接扫描单据号 SO-... / SD-...）', {
+        scanner.setErrorFeedback(`未识别 ${value.trim()}`, {
+          errorCode: 'unknown',
           rawValue: value,
         });
         return;
@@ -478,6 +512,7 @@ export default function SalesWorkPage() {
   useEffect(() => {
     scanHandlerRef.current = handleScanValue;
   });
+  useOpenQueriedDoc(scanHandlerRef);
 
   const handleSubmit = () => {
     if (scannedEntries.length === 0 && mode !== 'delivery_exec') {
@@ -653,18 +688,19 @@ export default function SalesWorkPage() {
     setAllowFifoOverride(false);
     setOverrideReason('');
     draft.clearDraft();
-    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.setSuccessFeedback('已加入待确认，恢复网络后逐笔确认');
     scanner.focusInput();
   };
 
   return (
-    <PdaShell title="销售发货与退货">
+    <PdaShell title={title} pageKey={pageKey}>
       <PdaDraftBanner
         visible={draft.restoredNotice}
         onClear={handleClearDraft}
         onDismiss={draft.dismissNotice}
       />
 
+      {(lockedModes && lockedModes.length <= 1) ? null : (
       <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -672,7 +708,7 @@ export default function SalesWorkPage() {
             ['delivery_exec', '发货单出库'],
             ['sal_return', '销售退货'],
           ] as const
-        ).map(([m, label]) => (
+        ).filter(([m]) => !lockedModes || lockedModes.includes(m)).map(([m, label]) => (
           <button
             key={m}
             type="button"
@@ -685,6 +721,7 @@ export default function SalesWorkPage() {
           </button>
         ))}
       </div>
+      )}
 
       <PdaScanBar
         value={scanner.inputValue}
@@ -740,7 +777,7 @@ export default function SalesWorkPage() {
                 <div>
                   <div className="font-mono font-bold">{doc.docNo}</div>
                   <div className="text-[11px] text-slate-500">
-                    {doc.partnerName || '客户'} · 余量 {doc.remainingQty ?? doc.totalQty ?? '-'}
+                    {doc.partnerName || '客户'} · {mode === 'sal_return' ? '可退' : '余量'} {doc.remainingQty ?? doc.totalQty ?? '-'}
                   </div>
                 </div>
                 <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold">
@@ -752,37 +789,60 @@ export default function SalesWorkPage() {
         </div>
       </div>
 
+      {selectedDoc ? (
+        <OrderChipBar
+          docNos={[selectedDoc.docNo]}
+          onRemove={() => {
+            setSelectedDoc(null);
+            setScannedEntries([]);
+            scanner.focusInput();
+          }}
+        />
+      ) : null}
+
       {selectedDoc && selectedDoc.lines.length > 0 ? (
-        <div className="space-y-2 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
-          <div className="font-bold text-slate-900">
+        <div className="space-y-2 text-xs">
+          <div className="sr-only">
             当前单据：{selectedDoc.docNo}（{selectedDoc.lines.length} 行）
           </div>
           <div className="space-y-1.5">
             {selectedDoc.lines.map((line) => {
-              const remaining = line.remainingQty ?? Math.max(0, line.qty - line.executedQty);
+              const shipped = Number(line.executedQty || 0);
+              const returned = Number(line.returnedQty || 0);
+              const returnable = Math.max(0, shipped - returned);
+              const remaining =
+                mode === 'sal_return'
+                  ? returnable
+                  : typeof line.remainingQty === 'number'
+                    ? line.remainingQty
+                    : Math.max(0, line.qty - line.executedQty);
               const isLotCtrl = line.controlType?.toLowerCase() === 'lot';
               return (
-                <div
+                <DocCard
                   key={line.id}
-                  className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-semibold text-slate-900">
-                        {line.materialCode || `#${line.materialId}`} ·{' '}
-                        {line.materialName || '物料'}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                        <span className="rounded bg-white px-1.5 py-0.5 font-semibold text-slate-700">
-                          {formatControlTypeLabel(line.controlType)}
-                        </span>
-                        {line.lotNo ? <span>指定批号 {line.lotNo}</span> : null}
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono font-bold tabular-nums text-indigo-700">
-                      待发 {remaining}
+                  className="mx-0"
+                  title={`${line.materialCode || `#${line.materialId}`} ${line.materialName || ''}`.trim()}
+                  itemNo={`项次 ${line.sort}`}
+                  meta={
+                    <span>
+                      {formatControlTypeLabel(line.controlType)}
+                      {line.lotNo ? ` 指定批号 ${line.lotNo}` : ''}
                     </span>
-                  </div>
+                  }
+                  stats={
+                    mode === 'sal_return'
+                      ? [
+                          { label: '发货', value: String(shipped) },
+                          { label: '已退', value: String(returned) },
+                          { label: '可退', value: String(returnable), tone: 'highlight' },
+                        ]
+                      : [
+                          { label: '订单', value: String(line.qty) },
+                          { label: '已发', value: String(line.executedQty ?? 0) },
+                          { label: '未发', value: String(remaining), tone: 'highlight' },
+                        ]
+                  }
+                >
 
                   {isLotCtrl && mode !== 'sal_return' && remaining > 0 ? (
                     <div className="pt-0.5">
@@ -797,7 +857,7 @@ export default function SalesWorkPage() {
                       </button>
                     </div>
                   ) : null}
-                </div>
+                </DocCard>
               );
             })}
           </div>
@@ -882,7 +942,7 @@ export default function SalesWorkPage() {
                                 data-testid={`sales-lot-reserved-${lot.lotNo}`}
                                 className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800"
                               >
-                                本单预留 {lot.reservedForSourceQty}
+                                预留 本单预留 {lot.reservedForSourceQty}
                               </span>
                             ) : null}
                           </div>

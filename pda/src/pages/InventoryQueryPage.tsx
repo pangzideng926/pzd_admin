@@ -116,7 +116,7 @@ export default function InventoryQueryPage() {
   }, [initialBarcode, tab, warehouseId]);
 
   return (
-    <PdaShell title="现存量与条码履历">
+    <PdaShell title="现存量">
       <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         <button
           type="button"

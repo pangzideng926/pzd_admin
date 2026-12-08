@@ -104,7 +104,7 @@ describe('PDA PickingWorkPage', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('拣货打包')).toBeInTheDocument();
+      expect(screen.getByText('拣货')).toBeInTheDocument();
     });
     expect(screen.getByTestId('todo-badge-picking')).toHaveTextContent('2');
   });
@@ -235,7 +235,6 @@ describe('PDA PickingWorkPage', () => {
     await waitFor(() => {
       expect(screen.getByTestId('pda-scan-error-overlay')).toHaveTextContent('库位不匹配');
     });
-    fireEvent.click(screen.getByRole('button', { name: /继续|关闭|知道了/ }));
 
     // 2. 扫正确库位 A-01-01
     fireEvent.change(scanInput, { target: { value: 'A-01-01' } });

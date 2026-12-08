@@ -18,6 +18,8 @@ import {
 import { usePdaScanner } from '@/core/pdaScanner';
 import { extractSubmitDocNo, usePdaSubmit } from '@/core/pdaSubmitGuard';
 import { usePdaDraft } from '@/core/usePdaDraft';
+import { useOpenQueriedDoc } from '@/flows/useOpenQueriedDoc';
+import { TodoDock } from '@/ui/TodoDock';
 import type { PdaDocumentDetailDto, PdaTodoDocDto } from '@/core/pdaTypes';
 
 type OtherScrapMode = 'oth_in' | 'oth_out' | 'inv_scrap';
@@ -47,12 +49,28 @@ interface OtherScrapDraftState {
   reason: string;
 }
 
-export default function OtherScrapWorkPage() {
+export default function OtherScrapWorkPage({
+  lockedMode,
+  title = '其他出入库与报废',
+  pageKey = 'work-other',
+}: {
+  lockedMode?: OtherScrapMode;
+  title?: string;
+  pageKey?: string;
+} = {}) {
   const params = usePdaAuthStore((s) => s.params);
   const scrapRequireApproval = Boolean(params?.scrapPdaRequireApproval);
 
+  const draftPath =
+    lockedMode === 'oth_out'
+      ? '/out/other'
+      : lockedMode === 'inv_scrap'
+        ? '/out/scrap'
+        : lockedMode === 'oth_in'
+          ? '/in/other'
+          : '/work/other';
   const draft = usePdaDraft<OtherScrapDraftState>({
-    pagePath: '/work/other',
+    pagePath: draftPath,
     isEmpty: (d) =>
       !d.selectedApply &&
       d.scannedEntries.length === 0 &&
@@ -65,7 +83,9 @@ export default function OtherScrapWorkPage() {
       !d.reason,
   });
 
-  const [mode, setMode] = useState<OtherScrapMode>(() => draft.initialDraft?.mode ?? 'oth_in');
+  const [mode, setMode] = useState<OtherScrapMode>(
+    () => lockedMode ?? draft.initialDraft?.mode ?? 'oth_in',
+  );
   const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
   const [selectedApply, setSelectedApply] = useState<PdaDocumentDetailDto | null>(
     () => draft.initialDraft?.selectedApply ?? null,
@@ -194,7 +214,7 @@ export default function OtherScrapWorkPage() {
 
   const handleClearDraft = () => {
     draft.clearDraft();
-    setMode('oth_in');
+    setMode(lockedMode ?? 'oth_in');
     setSelectedApply(null);
     setScannedEntries([]);
     setWarehouseId(undefined);
@@ -336,6 +356,7 @@ export default function OtherScrapWorkPage() {
   useEffect(() => {
     scanHandlerRef.current = handleScanValue;
   });
+  useOpenQueriedDoc(scanHandlerRef);
 
   const effectiveScrapReason =
     reason.trim() ||
@@ -568,18 +589,19 @@ export default function OtherScrapWorkPage() {
     setSelectedReasonPreset('');
     setReason('');
     draft.clearDraft();
-    scanner.setSuccessFeedback('已加入离线队列，联网后自动同步');
+    scanner.setSuccessFeedback('已加入待确认，恢复网络后逐笔确认');
     scanner.focusInput();
   };
 
   return (
-    <PdaShell title="其他出入库与报废">
+    <PdaShell title={title} pageKey={pageKey}>
       <PdaDraftBanner
         visible={draft.restoredNotice}
         onClear={handleClearDraft}
         onDismiss={draft.dismissNotice}
       />
 
+      {lockedMode ? null : (
       <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white p-1.5 shadow-xs">
         {(
           [
@@ -600,6 +622,7 @@ export default function OtherScrapWorkPage() {
           </button>
         ))}
       </div>
+      )}
 
       <PdaScanBar
         value={scanner.inputValue}
@@ -614,41 +637,17 @@ export default function OtherScrapWorkPage() {
         onDismissErrorOverlay={scanner.dismissErrorOverlay}
       />
 
-      <div className="space-y-1.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
-        <div className="flex items-center justify-between text-xs font-bold text-slate-700">
-          <span>
-            {mode === 'inv_scrap' ? '待执行报废单（或直接扫码新建）' : '可选申请单据（可无源直接作业）'}
-          </span>
-          <button
-            type="button"
-            onClick={() => void loadTodos(applyDocType)}
-            className="inline-flex min-h-10 items-center rounded-lg px-3 py-2 text-orange-700 hover:bg-orange-50"
-          >
-            刷新
-          </button>
-        </div>
-        {todos.length > 0 ? (
-          <div className="max-h-32 space-y-1 overflow-y-auto">
-            {todos.map((doc) => (
-              <button
-                key={doc.id}
-                type="button"
-                onClick={() => void handleSelectTodo(doc)}
-                className={`flex min-h-11 w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
-                  selectedApply?.id === doc.id
-                    ? 'border-orange-600 bg-orange-50'
-                    : 'border-slate-200 bg-slate-50'
-                }`}
-              >
-                <span className="font-mono font-bold">{doc.docNo}</span>
-                <span>{selectedApply?.id === doc.id ? '已关联' : '选择'}</span>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div className="text-xs text-slate-400">暂无待办单据，可直接扫码作业</div>
-        )}
-      </div>
+      <TodoDock
+        title={mode === 'inv_scrap' ? '待执行报废单' : '可选申请单据（可无源直接作业）'}
+        emptyText="暂无待办单据"
+        selectedId={selectedApply?.id}
+        onRefresh={() => void loadTodos(applyDocType)}
+        onSelect={(id) => {
+          const doc = todos.find((item) => item.id === id);
+          if (doc) void handleSelectTodo(doc);
+        }}
+        docs={todos.map((doc) => ({ id: doc.id, docNo: doc.docNo }))}
+      />
 
       <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 shadow-xs">
         <PdaWarehouseLocationPicker
@@ -724,9 +723,6 @@ export default function OtherScrapWorkPage() {
               data-testid="scrap-reason-section"
               className="space-y-2 rounded-lg border border-red-200 bg-red-50/40 p-2.5"
             >
-              <div className="text-xs font-bold text-red-900">
-                报废类型与原因（请选择预设原因，选「其他」须补充说明）
-              </div>
 
               <div className="grid grid-cols-3 gap-1.5">
                 {SCRAP_REASON_PRESETS.map((preset) => (

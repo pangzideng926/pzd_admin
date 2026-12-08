@@ -39,6 +39,8 @@ export interface PdaCommandResponseDto<T = unknown> {
   docNo?: string | null;
   diffDocId?: string | null;
   diffDocNo?: string | null;
+  relatedDocType?: string | null;
+  relatedDocNo?: string | null;
   data?: T;
   result?: T;
   document?: PdaDocumentDetailDto;
@@ -340,6 +342,7 @@ export interface PdaTodoDocDto {
   id: string;
   docNo: string;
   docType: string;
+  todoKind?: string;
   docStatus: number;
   progress: number;
   version?: number;
@@ -397,6 +400,7 @@ export interface PdaDocumentLineDetailWireDto {
   toWarehouseName?: string | null;
   toLocationCode?: string | null;
   toLocationName?: string | null;
+  remainingQty?: number | null;
 }
 
 /** 后端 PDA 单据详情的真实响应结构（document 聚合 + 包装行集合）。 */

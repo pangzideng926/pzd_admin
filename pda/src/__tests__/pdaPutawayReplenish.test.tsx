@@ -84,7 +84,7 @@ describe('PDA PutawayReplenishWorkPage', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('上架与补货')).toBeInTheDocument();
+      expect(screen.getByText('上架')).toBeInTheDocument();
     });
     expect(screen.getByTestId('todo-badge-putaway-replenish')).toHaveTextContent('3');
   });
@@ -315,7 +315,6 @@ describe('PDA PutawayReplenishWorkPage', () => {
     await waitFor(() => {
       expect(screen.getByTestId('pda-scan-error-overlay')).toHaveTextContent('源存储位不匹配');
     });
-    fireEvent.click(screen.getByRole('button', { name: /继续|关闭|知道了/ }));
 
     fireEvent.change(scanInput, { target: { value: 'BULK-01' } });
     fireEvent.click(screen.getByRole('button', { name: '扫码' }));

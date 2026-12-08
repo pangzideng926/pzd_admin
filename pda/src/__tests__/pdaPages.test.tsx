@@ -64,7 +64,7 @@ describe('PDA pages integration flows', () => {
           client: MenuClient.Mobile,
         },
       ],
-      todoCounts: { pur_receive: 3, stk_plan: 1 },
+      todoCounts: { pur_receipt: 3, stk_plan: 1 },
     });
 
     render(
@@ -81,7 +81,7 @@ describe('PDA pages integration flows', () => {
     fireEvent.click(screen.getByRole('button', { name: '登录 PDA 终端' }));
 
     await waitFor(() => {
-      expect(screen.getByText('WMS 作业工作台')).toBeInTheDocument();
+      expect(screen.getByText('作业首页')).toBeInTheDocument();
     });
 
     expect(loginSpy).toHaveBeenCalledWith({
@@ -95,7 +95,7 @@ describe('PDA pages integration flows', () => {
     // Todo badge rendered
     expect(screen.getByTestId('todo-badge-purchase')).toHaveTextContent('3');
     // Permission-filtered tile without permission is hidden
-    expect(screen.queryByText('销售发货/退货')).not.toBeInTheDocument();
+    expect(screen.queryByText('销售发货')).not.toBeInTheDocument();
   });
 
   it('PurchaseWorkPage rejects mismatched material scan with red error banner and locks on timeout', async () => {
@@ -215,7 +215,7 @@ describe('PDA pages integration flows', () => {
     fireEvent.click(screen.getByRole('button', { name: '扫码' }));
 
     await waitFor(() => {
-      expect(screen.getByTestId('pda-scan-feedback')).toHaveTextContent(
+      expect(screen.getByTestId('pda-scan-error-overlay')).toHaveTextContent(
         '扫到的物料是 M-002，与订单物料不符',
       );
     });
@@ -585,18 +585,18 @@ describe('PDA pages integration flows', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('条码现场作业')).toBeInTheDocument();
+      expect(screen.getByText('条码生成')).toBeInTheDocument();
     });
     for (const label of [
-      '采购暂收/入库',
-      '销售发货/退货',
-      '移库与调拨',
-      '其他出入/报废',
-      '盘点扫码录入',
-      '条码现场作业',
-      '容器装拆转箱',
-      '万能扫码解析',
-      '现存量与履历',
+      '采购收货',
+      '销售发货',
+      '同仓移库',
+      '其他入库',
+      '盘点',
+      '条码生成',
+      '装箱',
+      '万能扫码',
+      '现存量',
     ]) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
@@ -638,6 +638,7 @@ describe('PDA pages integration flows', () => {
     await waitFor(() => {
       expect(bootSpy).toHaveBeenCalledTimes(1);
     });
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
     await waitFor(() => {
       expect(screen.getByText('作业员：平台超级管理员')).toBeInTheDocument();
     });
@@ -1115,9 +1116,9 @@ describe('PDA pages integration flows', () => {
       </MemoryRouter>,
     );
 
-    // Source doc type buttons should render Chinese labels instead of raw codes
+    // 收货入库只列采购入库待办（合格 IQC），不再用单据类型代码当按钮
     expect(screen.queryByRole('button', { name: 'pur_receive' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '采购暂收单' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '采购入库' })).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText('PO-20261203-0001')).toBeInTheDocument();

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
+import { useFeedbackStore } from '@/ui/feedbackApi';
 import * as pdaFeedback from '@/core/pdaFeedback';
 import { pdaHttpClient } from '@/core/pdaHttp';
 import { usePdaPendingSubmitStore } from '@/core/pdaSubmitGuard';
@@ -294,8 +295,6 @@ describe('PDA MesWorkstationPage', () => {
     });
     expect(feedbackSpy).toHaveBeenCalledWith('error');
 
-    fireEvent.click(screen.getByRole('button', { name: /已知晓|关闭|继续扫码/ }));
-
     // 扫入正确工单并触发超报报错
     fireEvent.change(scanInput, { target: { value: 'WO-20261203-0001' } });
     fireEvent.keyDown(scanInput, { key: 'Enter' });
@@ -308,7 +307,7 @@ describe('PDA MesWorkstationPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '提交完工报工' }));
 
     await waitFor(() => {
-      expect(screen.getByTestId('pda-scan-error-overlay')).toHaveTextContent('超出计划量上限');
+      expect(useFeedbackStore.getState().dialog?.body ?? '').toContain('超出计划量上限');
     });
     expect(feedbackSpy).toHaveBeenCalledWith('error');
   });

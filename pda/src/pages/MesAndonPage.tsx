@@ -367,7 +367,7 @@ export default function MesAndonPage() {
 
   if (!enableMes) {
     return (
-      <PdaShell title="MES 一键安灯呼叫">
+      <PdaShell title="安灯">
         <div
           role="alert"
           data-testid="mes-disabled-notice"
@@ -394,7 +394,7 @@ export default function MesAndonPage() {
   }
 
   return (
-    <PdaShell title="MES 一键安灯呼叫">
+    <PdaShell title="安灯">
       {!isOnline ? (
         <div
           role="alert"

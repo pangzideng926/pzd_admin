@@ -61,6 +61,11 @@ public sealed class DocumentCommandResult
     public long? ReversedPostingId { get; init; }
     public IReadOnlyList<string> Warnings { get; init; } = [];
     public object? Data { get; init; }
+
+    /// <summary>本次过账连带生成的下游单据，例如暂收生成的来料检验单。</summary>
+    public string? RelatedDocType { get; set; }
+
+    public string? RelatedDocNo { get; set; }
 }
 
 /// <summary>

@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
+import { formatDateTime } from '@/core/dateTime';
 import {
   applyEditableQueueDraft,
   extractEditableQueueDraft,
@@ -21,7 +22,17 @@ import {
   type PdaOfflineQueueItem,
 } from '@/core/pdaOfflineQueue';
 
-export function PdaOfflineQueueDrawer() {
+export function PdaOfflineQueueDrawer({
+  forceOpen = false,
+  hideTrigger = false,
+  filter,
+  hideEmpty = false,
+}: {
+  forceOpen?: boolean;
+  hideTrigger?: boolean;
+  filter?: 'pending' | 'done' | 'failed';
+  hideEmpty?: boolean;
+} = {}) {
   const isOnline = usePdaAuthStore((s) => s.isOnline);
   const items = usePdaOfflineQueueStore((s) => s.items);
   const syncing = usePdaOfflineQueueStore((s) => s.syncing);
@@ -29,11 +40,12 @@ export function PdaOfflineQueueDrawer() {
   const refreshScope = usePdaOfflineQueueStore((s) => s.refreshScope);
   const syncAll = usePdaOfflineQueueStore((s) => s.syncAll);
   const retryItem = usePdaOfflineQueueStore((s) => s.retryItem);
+  const verifyItem = usePdaOfflineQueueStore((s) => s.verifyItem);
   const updateItem = usePdaOfflineQueueStore((s) => s.updateItem);
   const removeItem = usePdaOfflineQueueStore((s) => s.removeItem);
   const clearAll = usePdaOfflineQueueStore((s) => s.clearAll);
 
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(forceOpen);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<EditableQueueDraft | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
@@ -41,10 +53,6 @@ export function PdaOfflineQueueDrawer() {
   useEffect(() => {
     refreshScope();
   }, [refreshScope]);
-
-  if (items.length === 0 && isOnline && !open) {
-    return null;
-  }
 
   const startEdit = (item: PdaOfflineQueueItem) => {
     const parsed = extractEditableQueueDraft(item);
@@ -161,6 +169,7 @@ export function PdaOfflineQueueDrawer() {
 
   return (
     <>
+      {hideTrigger ? null : (
       <button
         type="button"
         data-testid="pda-offline-queue-btn"
@@ -168,27 +177,38 @@ export function PdaOfflineQueueDrawer() {
           refreshScope();
           setOpen(true);
         }}
-        className={`inline-flex min-h-10 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold active:opacity-85 ${
+        className={`relative inline-flex h-8 min-h-10 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold active:opacity-85 ${
           items.some((i) => i.status === 'failed')
             ? 'bg-red-600 text-white'
             : items.length > 0
               ? 'bg-amber-500 text-slate-950'
-              : 'bg-slate-800 text-slate-100'
+              : 'bg-pda-card text-pda-title'
         }`}
       >
         <CloudOff className="h-3.5 w-3.5 shrink-0" />
-        <span>离线队列 {items.length}</span>
+        <span className="sr-only">离线队列 {items.length}</span>
+        {items.length > 0 ? (
+          <span className="absolute -top-1 -right-1 min-w-4 rounded-full bg-pda-danger px-1 text-center text-[10px] leading-4 text-white">
+            {items.length}
+          </span>
+        ) : null}
       </button>
+      )}
 
-      {open ? (
+      {open || forceOpen ? (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="离线提交队列"
           data-testid="pda-offline-queue-drawer"
-          className="fixed inset-0 z-50 flex flex-col justify-end bg-slate-950/60"
+          className={
+            forceOpen
+              ? 'flex flex-col'
+              : 'fixed inset-0 z-50 flex flex-col justify-end bg-slate-950/60'
+          }
         >
-          <div className="mx-auto flex max-h-[82dvh] w-full max-w-[430px] flex-col rounded-t-2xl bg-white shadow-xl">
+          <div className={forceOpen ? 'flex w-full flex-col bg-transparent' : 'mx-auto flex max-h-[82dvh] w-full max-w-[430px] flex-col rounded-t-2xl bg-white shadow-xl'}>
+            {forceOpen ? null : (
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">
@@ -196,8 +216,8 @@ export function PdaOfflineQueueDrawer() {
                 </h2>
                 <p className="text-[11px] text-slate-500">
                   {isOnline
-                    ? '当前已联网，可按先进先出同步，失败任务可直接修改后重试'
-                    : '当前处于离线状态，联网后将自动同步队列任务'}
+                    ? '已联网。逐笔确认后才会过账'
+                    : '当前离线 · 恢复网络后逐笔确认，不会自动过账'}
                 </p>
               </div>
               <button
@@ -209,8 +229,9 @@ export function PdaOfflineQueueDrawer() {
                 <X className="h-4 w-4" />
               </button>
             </div>
+            )}
 
-            {lastSyncSummary ? (
+            {lastSyncSummary && !forceOpen ? (
               <div
                 data-testid="pda-offline-sync-summary"
                 className={`space-y-1 border-b px-4 py-2 text-xs font-semibold ${
@@ -254,7 +275,7 @@ export function PdaOfflineQueueDrawer() {
                 ) : (
                   <RefreshCw className="h-3.5 w-3.5" />
                 )}
-                全部立即同步
+                全部确认提交
               </button>
               {items.length > 0 ? (
                 <button
@@ -272,12 +293,38 @@ export function PdaOfflineQueueDrawer() {
             </div>
 
             <div className="flex-1 space-y-2 overflow-y-auto p-4">
-              {items.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-400">
-                  暂无待同步离线任务
-                </div>
-              ) : (
-                items.map((item) => {
+              {(() => {
+                const visibleItems =
+                  filter === 'failed'
+                    ? items.filter((item) => item.status === 'failed')
+                    : filter === 'pending'
+                      ? items.filter((item) => item.status !== 'failed')
+                      : filter === 'done'
+                        ? []
+                        : items;
+                if (filter === 'done') {
+                  const done = lastSyncSummary?.succeededItems ?? [];
+                  if (done.length === 0) {
+                    return <div className="py-8 text-center text-xs text-slate-400">暂无已完成记录</div>;
+                  }
+                  return done.map((item) => (
+                    <div key={item.id} className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs">
+                      <div className="font-bold">{item.actionLabel}</div>
+                      <div className="mt-1 text-emerald-800">已过账 {item.docNo || ''}</div>
+                    </div>
+                  ));
+                }
+                if (visibleItems.length === 0) {
+                  if (hideEmpty) {
+                    return null;
+                  }
+                  return (
+                    <div className="py-8 text-center text-xs text-slate-400">
+                      暂无待确认记录
+                    </div>
+                  );
+                }
+                return visibleItems.map((item) => {
                   const materialTags = getQueueItemMaterialTags(item);
                   const isEditing = editingId === item.id;
 
@@ -306,8 +353,8 @@ export function PdaOfflineQueueDrawer() {
                               ))}
                             </div>
                           ) : null}
-                          <div className="mt-0.5 font-mono text-[10px] text-slate-400">
-                            {item.method} {item.endpoint}
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            {formatDateTime(item.createdAt)}
                           </div>
                         </div>
                         <span
@@ -321,9 +368,11 @@ export function PdaOfflineQueueDrawer() {
                         >
                           {item.status === 'failed'
                             ? '同步失败'
-                            : item.status === 'syncing'
-                              ? '同步中'
-                              : '待同步'}
+                            : item.status === 'uncertain'
+                              ? '结果待核实'
+                              : item.status === 'syncing'
+                                ? '同步中'
+                                : '离线暂存'}
                         </span>
                       </div>
 
@@ -589,11 +638,21 @@ export function PdaOfflineQueueDrawer() {
                         <button
                           type="button"
                           disabled={!isOnline || syncing || item.status === 'syncing'}
-                          onClick={() => void retryItem(item.id)}
+                          onClick={() =>
+                            void (item.status === 'uncertain' && !item.statusVerified
+                              ? verifyItem(item.id)
+                              : retryItem(item.id))
+                          }
                           className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 active:bg-slate-100 disabled:opacity-50"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
-                          重试
+                          {item.status === 'failed'
+                            ? '重试'
+                            : item.status === 'uncertain'
+                              ? item.statusVerified
+                                ? '已核实·重提'
+                                : '查单据状态'
+                              : '确认提交'}
                         </button>
                         <button
                           type="button"
@@ -612,8 +671,8 @@ export function PdaOfflineQueueDrawer() {
                       </div>
                     </div>
                   );
-                })
-              )}
+                });
+              })()}
             </div>
           </div>
         </div>
