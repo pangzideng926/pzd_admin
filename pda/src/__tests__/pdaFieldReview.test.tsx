@@ -628,8 +628,8 @@ describe('Field review PDA fixes (#104, #107, #114, #116, #117, #120)', () => {
 
     const fromBtn = screen.getByRole('button', { name: '移出/调出方' });
     const toBtn = screen.getByRole('button', { name: '移入/调入目标' });
-    expect(fromBtn.className).toContain('bg-teal-600');
-    expect(toBtn.className).not.toContain('bg-teal-600');
+    expect(fromBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(toBtn).toHaveAttribute('aria-pressed', 'false');
 
     const scanInput = screen.getByLabelText(/扫码输入/);
     fireEvent.change(scanInput, { target: { value: 'SRC-01' } });
@@ -637,7 +637,7 @@ describe('Field review PDA fixes (#104, #107, #114, #116, #117, #120)', () => {
 
     await waitFor(() => {
       expect((screen.getByLabelText('移出库位') as HTMLSelectElement).value).toBe('11');
-      expect(toBtn.className).toContain('bg-teal-600');
+      expect(toBtn).toHaveAttribute('aria-pressed', 'true');
     });
 
     fireEvent.change(scanInput, { target: { value: 'DST-02' } });

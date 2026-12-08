@@ -403,8 +403,10 @@ describe('PDA redesign', () => {
         <MoveTransferWorkPage lockedMode="transfer_in" title="调拨入" />
       </MemoryRouter>,
     );
+    fireEvent.click(screen.getByRole('button', { name: '选择单据' }));
     fireEvent.click(await screen.findByRole('button', { name: /TRF-1/ }));
-    await screen.findByText('已选');
+    fireEvent.click(screen.getByRole('button', { name: /确定/ }));
+    await screen.findByText('TRF-1');
     fireEvent.click(screen.getByRole('button', { name: '调入方确认收货' }));
     await waitFor(() => {
       expect(exec).toHaveBeenCalledWith(
