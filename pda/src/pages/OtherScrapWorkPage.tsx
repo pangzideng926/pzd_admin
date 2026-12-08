@@ -59,8 +59,16 @@ export default function OtherScrapWorkPage({
   const params = usePdaAuthStore((s) => s.params);
   const scrapRequireApproval = Boolean(params?.scrapPdaRequireApproval);
 
+  const draftPath =
+    lockedMode === 'oth_out'
+      ? '/out/other'
+      : lockedMode === 'inv_scrap'
+        ? '/out/scrap'
+        : lockedMode === 'oth_in'
+          ? '/in/other'
+          : '/work/other';
   const draft = usePdaDraft<OtherScrapDraftState>({
-    pagePath: '/work/other',
+    pagePath: draftPath,
     isEmpty: (d) =>
       !d.selectedApply &&
       d.scannedEntries.length === 0 &&

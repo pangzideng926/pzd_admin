@@ -48,8 +48,14 @@ export default function SalesWorkPage({
   title?: string;
   pageKey?: string;
 } = {}) {
+  const draftPath =
+    lockedModes?.length === 1 && lockedModes[0] === 'sal_return'
+      ? '/in/sales-return'
+      : lockedModes
+        ? '/out/ship'
+        : '/work/sales';
   const draft = usePdaDraft<SalesDraftState>({
-    pagePath: '/work/sales',
+    pagePath: draftPath,
     isEmpty: (d) =>
       !d.selectedDoc &&
       d.scannedEntries.length === 0 &&

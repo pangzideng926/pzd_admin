@@ -42,8 +42,16 @@ export default function MoveTransferWorkPage({
   title?: string;
   pageKey?: string;
 } = {}) {
+  const draftPath =
+    lockedMode === 'transfer_out'
+      ? '/inv/transfer-out'
+      : lockedMode === 'transfer_in'
+        ? '/inv/transfer-in'
+        : lockedMode === 'inv_move'
+          ? '/inv/move'
+          : '/work/move';
   const draft = usePdaDraft<MoveTransferDraftState>({
-    pagePath: '/work/move',
+    pagePath: draftPath,
     isEmpty: (d) =>
       !d.selectedTransfer &&
       d.scannedEntries.length === 0 &&

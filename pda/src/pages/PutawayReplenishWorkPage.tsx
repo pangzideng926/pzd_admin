@@ -71,7 +71,12 @@ export default function PutawayReplenishWorkPage({
   pageKey?: string;
 } = {}) {
   const draft = usePdaDraft<PutawayReplenishDraftState>({
-    pagePath: '/work/putaway-replenish',
+    pagePath:
+      lockedMode === 'replenishment'
+        ? '/inv/replenish'
+        : lockedMode === 'putaway'
+          ? '/in/putaway'
+          : '/work/putaway-replenish',
     isEmpty: (d) =>
       !d.warehouseId &&
       !d.fromLocationId &&

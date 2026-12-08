@@ -161,8 +161,16 @@ export default function PurchaseWorkPage({
   title = '采购收货与入库',
   pageKey = 'work-purchase',
 }: PurchaseWorkPageProps = {}) {
+  const draftPath =
+    lockedModes?.length === 1 && lockedModes[0] === 'pur_iqc'
+      ? '/qc/iqc'
+      : lockedModes?.length === 1 && lockedModes[0] === 'pur_temp_receipt'
+        ? '/in/temp-putin'
+        : lockedModes
+          ? '/in/receive'
+          : '/work/purchase';
   const draft = usePdaDraft<PurchaseDraftState>({
-    pagePath: '/work/purchase',
+    pagePath: draftPath,
     isEmpty: (d) =>
       !d.selectedDoc &&
       d.scannedEntries.length === 0 &&

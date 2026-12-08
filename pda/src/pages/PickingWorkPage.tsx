@@ -72,7 +72,8 @@ export default function PickingWorkPage({
   pageKey?: string;
 } = {}) {
   const draft = usePdaDraft<PickingDraftState>({
-    pagePath: '/work/picking',
+    pagePath:
+      lockedMode === 'pack' ? '/out/pack-check' : lockedMode === 'pick' ? '/out/pick' : '/work/picking',
     isEmpty: (d) =>
       !d.selectedPick &&
       !d.locationConfirmed &&

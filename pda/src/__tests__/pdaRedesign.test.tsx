@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PdaScanBar } from '@/components/PdaScanBar';
-import { normalizePdaDocumentDetail } from '@/core/pdaHttp';
+import { normalizePdaDocumentDetail, pdaApi } from '@/core/pdaHttp';
+import { buildPdaDraftKey, writePdaDraft } from '@/core/usePdaDraft';
+import SalesWorkPage from '@/pages/SalesWorkPage';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
 import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
 import { usePdaScanner } from '@/core/pdaScanner';
@@ -151,6 +153,49 @@ describe('PDA redesign', () => {
     );
     expect(screen.getByRole('button', { name: '确定' })).toBeDisabled();
     expect(screen.getByText('超出剩余 10')).toBeInTheDocument();
+  });
+
+  it('does not restore a sales-return draft on the ship page', () => {
+    usePdaAuthStore.setState({
+      accessToken: 't',
+      meLoaded: true,
+      tenantCode: 'default',
+      activeTenantId: '1',
+      user: {
+        id: '10',
+        tenantId: '1',
+        account: 'op',
+        name: '仓管',
+        status: 1,
+        isSuperAdmin: false,
+        isTenantAdmin: false,
+      },
+    });
+    writePdaDraft(buildPdaDraftKey('/in/sales-return', '1', '10'), {
+      mode: 'sal_return',
+      selectedDoc: {
+        id: 'so',
+        docNo: 'SO-RETURN-1',
+        docType: 'sal_delivery',
+        docStatus: 2,
+        progress: 0,
+        lines: [],
+        barcodes: [],
+      },
+      scannedEntries: [{ key: '1', barcodeCode: 'QA-FG-1', materialId: '1', qty: 1 }],
+      allowFifoOverride: false,
+      overrideReason: '',
+    });
+    vi.spyOn(pdaApi, 'lookupWarehouses').mockResolvedValue([]);
+    vi.spyOn(pdaApi, 'lookupLocations').mockResolvedValue([]);
+    vi.spyOn(pdaApi, 'getTodos').mockResolvedValue([]);
+    render(
+      <MemoryRouter>
+        <SalesWorkPage lockedModes={['order_ship', 'delivery_exec']} title="销售发货" />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByText(/SO-RETURN-1/)).not.toBeInTheDocument();
+    expect(screen.queryByText('已恢复上次未提交的作业草稿')).not.toBeInTheDocument();
   });
 
   it('ScanField keeps a single field without horizontal overflow classes', () => {
