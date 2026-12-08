@@ -143,7 +143,7 @@ interface InputBurstState {
 export function usePdaScanner(options: UsePdaScannerOptions) {
   const {
     onScan,
-    debounceMs = 150,
+    debounceMs = 20,
     enabled = true,
     autoFocus = true,
     refocusKey,
@@ -232,22 +232,22 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
 
   const triggerScan = useCallback(
     (rawValue: string, source: ScanSource = 'manual') => {
+      const requestedAt = Date.now();
       const run = async () => {
         const normalized = rawValue.trim();
         if (!normalized || !enabled) {
           return;
         }
 
-        const now = Date.now();
         if (
           debounceMs > 0 &&
           lastScanRef.current.value === normalized &&
-          now - lastScanRef.current.time < debounceMs
+          requestedAt - lastScanRef.current.time < debounceMs
         ) {
           return;
         }
 
-        lastScanRef.current = { value: normalized, time: now };
+        lastScanRef.current = { value: normalized, time: requestedAt };
         setErrorOverlay(null);
         setScanning(true);
         try {
