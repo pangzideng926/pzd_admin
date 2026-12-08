@@ -215,7 +215,7 @@ describe('PDA pages integration flows', () => {
     fireEvent.click(screen.getByRole('button', { name: '扫码' }));
 
     await waitFor(() => {
-      expect(screen.getByTestId('pda-scan-feedback')).toHaveTextContent(
+      expect(screen.getByTestId('pda-scan-error-overlay')).toHaveTextContent(
         '扫到的物料是 M-002，与订单物料不符',
       );
     });
