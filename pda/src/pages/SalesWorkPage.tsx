@@ -195,7 +195,7 @@ export default function SalesWorkPage({
 
   const handleClearDraft = () => {
     draft.clearDraft();
-    setMode('order_ship');
+    setMode(lockedModes?.[0] ?? 'order_ship');
     setSelectedDoc(null);
     setScannedEntries([]);
     setWarehouseId(undefined);

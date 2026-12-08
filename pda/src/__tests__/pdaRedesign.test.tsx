@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PdaScanBar } from '@/components/PdaScanBar';
 import { normalizePdaDocumentDetail, pdaApi } from '@/core/pdaHttp';
 import { buildPdaDraftKey, writePdaDraft } from '@/core/usePdaDraft';
+import PurchaseWorkPage from '@/pages/PurchaseWorkPage';
 import SalesWorkPage from '@/pages/SalesWorkPage';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
 import { usePdaOfflineQueueStore } from '@/core/pdaOfflineQueue';
@@ -196,6 +197,63 @@ describe('PDA redesign', () => {
     );
     expect(screen.queryByText(/SO-RETURN-1/)).not.toBeInTheDocument();
     expect(screen.queryByText('已恢复上次未提交的作业草稿')).not.toBeInTheDocument();
+  });
+
+  it('loads IQC todos and keeps IQC mode when the draft is cleared', async () => {
+    usePdaAuthStore.setState({
+      accessToken: 't',
+      meLoaded: true,
+      tenantCode: 'default',
+      activeTenantId: '1',
+      user: {
+        id: '1',
+        tenantId: '1',
+        account: 'op',
+        name: '仓管',
+        status: 1,
+        isSuperAdmin: true,
+        isTenantAdmin: true,
+      },
+      permissions: ['*'],
+    });
+    writePdaDraft(buildPdaDraftKey('/qc/iqc', '1', '1'), {
+      mode: 'pur_iqc',
+      sourceDocType: 'pur_iqc',
+      selectedDoc: {
+        id: 'iqc-draft',
+        docNo: 'IQC-DRAFT',
+        docType: 'pur_iqc',
+        docStatus: 2,
+        progress: 0,
+        lines: [],
+        barcodes: [],
+      },
+      scannedEntries: [],
+    });
+    const todos = vi.spyOn(pdaApi, 'getTodos').mockResolvedValue([
+      {
+        id: 'iqc-1',
+        docNo: 'IQC-1',
+        docType: 'pur_iqc',
+        docStatus: 2,
+        progress: 0,
+      },
+    ]);
+    vi.spyOn(pdaApi, 'lookupWarehouses').mockResolvedValue([]);
+    vi.spyOn(pdaApi, 'lookupLocations').mockResolvedValue([]);
+    render(
+      <MemoryRouter>
+        <PurchaseWorkPage lockedModes={['pur_iqc']} title="来料检验" />
+      </MemoryRouter>,
+    );
+    await waitFor(() => {
+      expect(todos).toHaveBeenCalledWith('pur_iqc');
+    });
+    expect(todos.mock.calls.some((call) => call[0] === 'pur_order' || call[0] === 'pur_receive')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '清空草稿' }));
+    expect(screen.getByText('来料检验')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '收货入库' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '采购入库' })).not.toBeInTheDocument();
   });
 
   it('ScanField keeps a single field without horizontal overflow classes', () => {

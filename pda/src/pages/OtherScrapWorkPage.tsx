@@ -212,7 +212,7 @@ export default function OtherScrapWorkPage({
 
   const handleClearDraft = () => {
     draft.clearDraft();
-    setMode('oth_in');
+    setMode(lockedMode ?? 'oth_in');
     setSelectedApply(null);
     setScannedEntries([]);
     setWarehouseId(undefined);

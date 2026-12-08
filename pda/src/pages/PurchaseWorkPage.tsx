@@ -180,8 +180,13 @@ export default function PurchaseWorkPage({
       d.sourceDocType === 'pur_receive',
   });
 
+  const usableDraft =
+    draft.initialDraft &&
+    (!lockedModes || !draft.initialDraft.mode || lockedModes.includes(draft.initialDraft.mode))
+      ? draft.initialDraft
+      : null;
   const [mode, setMode] = useState<PurchaseMode>(() => {
-    const draftMode = draft.initialDraft?.mode;
+    const draftMode = usableDraft?.mode;
     if (lockedModes && lockedModes.length > 0) {
       if (draftMode && lockedModes.includes(draftMode)) {
         return draftMode;
@@ -190,21 +195,29 @@ export default function PurchaseWorkPage({
     }
     return draftMode ?? 'pur_receipt';
   });
-  const [sourceDocType, setSourceDocType] = useState<string>(
-    () => draft.initialDraft?.sourceDocType ?? 'pur_receive',
-  );
+  const [sourceDocType, setSourceDocType] = useState<string>(() => {
+    const active =
+      lockedModes && lockedModes.length > 0
+        ? lockedModes.includes(usableDraft?.mode as PurchaseMode)
+          ? (usableDraft?.mode as PurchaseMode)
+          : lockedModes[0]
+        : (usableDraft?.mode ?? 'pur_receipt');
+    const allowed = MODE_OPTIONS.find((item) => item.mode === active)?.todoDocTypes ?? ['pur_receive'];
+    const fromDraft = usableDraft?.sourceDocType;
+    return fromDraft && allowed.includes(fromDraft) ? fromDraft : allowed[0];
+  });
   const [todos, setTodos] = useState<PdaTodoDocDto[]>([]);
   const [selectedDoc, setSelectedDoc] = useState<PdaDocumentDetailDto | null>(
-    () => draft.initialDraft?.selectedDoc ?? null,
+    () => usableDraft?.selectedDoc ?? null,
   );
   const [scannedEntries, setScannedEntries] = useState<ScannedEntry[]>(
-    () => draft.initialDraft?.scannedEntries ?? [],
+    () => usableDraft?.scannedEntries ?? [],
   );
   const [warehouseId, setWarehouseId] = useState<string | undefined>(
-    () => draft.initialDraft?.warehouseId,
+    () => usableDraft?.warehouseId,
   );
   const [locationId, setLocationId] = useState<string | undefined>(
-    () => draft.initialDraft?.locationId,
+    () => usableDraft?.locationId,
   );
 
   // 无码手工数量录入行
@@ -343,8 +356,9 @@ export default function PurchaseWorkPage({
 
   const handleClearDraft = () => {
     draft.clearDraft();
-    setMode('pur_receipt');
-    setSourceDocType('pur_receive');
+    const nextMode = lockedModes?.[0] ?? 'pur_receipt';
+    setMode(nextMode);
+    setSourceDocType(MODE_OPTIONS.find((item) => item.mode === nextMode)?.todoDocTypes[0] ?? 'pur_receive');
     setSelectedDoc(null);
     setScannedEntries([]);
     setWarehouseId(undefined);

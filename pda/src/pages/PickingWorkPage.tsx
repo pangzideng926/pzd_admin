@@ -250,7 +250,7 @@ export default function PickingWorkPage({
 
   const handleClearDraft = () => {
     draft.clearDraft();
-    setMode('pick');
+    setMode(lockedMode ?? 'pick');
     setSelectedPick(null);
     setSelectedLineId(null);
     resetLineScanState();

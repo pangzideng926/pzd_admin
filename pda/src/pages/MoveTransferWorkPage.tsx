@@ -164,7 +164,7 @@ export default function MoveTransferWorkPage({
 
   const handleClearDraft = () => {
     draft.clearDraft();
-    setMode('inv_move');
+    setMode(lockedMode ?? 'inv_move');
     setFromWarehouseId(undefined);
     setFromLocationId(undefined);
     setToWarehouseId(undefined);

@@ -270,7 +270,7 @@ export default function PutawayReplenishWorkPage({
 
   const handleClearDraft = () => {
     draft.clearDraft();
-    setMode('putaway');
+    setMode(lockedMode ?? 'putaway');
     setWarehouseId(undefined);
     setFromLocationId(undefined);
     setMaterialId('');
