@@ -1,4 +1,5 @@
 import { AlertCircle, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { extractSubmitDocNo, type PdaSubmitPhase } from '@/core/pdaSubmitGuard';
 import { usePdaAuthStore } from '@/core/pdaAuthStore';
 import { ResultPanel, type ResultLink } from '@/ui/ResultPanel';
@@ -88,8 +89,10 @@ export function PdaSubmitFooter({
         </div>
       ) : null}
 
-      {status === 'success' ? (
-        <div className="fixed inset-x-0 top-12 bottom-0 z-40 mx-auto w-full max-w-[440px] overflow-y-auto bg-pda-bg">
+      {status === 'success'
+        ? createPortal(
+        <div className="fixed inset-0 z-[60] overflow-y-auto bg-pda-bg">
+          <div className="mx-auto w-full max-w-[440px]">
           <ResultPanel
             title={successText}
             docNo={resolvedDocNo}
@@ -106,7 +109,9 @@ export function PdaSubmitFooter({
               继续作业
             </button>
           </div>
-        </div>
+          </div>
+        </div>,
+        document.body,
       ) : null}
 
       <button
