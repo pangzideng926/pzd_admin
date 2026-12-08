@@ -750,9 +750,7 @@ export default function StageInspectionWorkPage({
                     ))}
                   </div>
                 ) : (
-                  <div className="rounded-lg bg-slate-50 p-2.5 text-xs text-slate-500">
-                    该检验单无预设明细检验项，请直接录入整批检验结论与数量。
-                  </div>
+                  <div className="text-xs text-pda-muted">无明细</div>
                 )}
 
                 <div className="space-y-2">

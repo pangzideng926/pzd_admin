@@ -1427,9 +1427,6 @@ export default function PurchaseWorkPage({
                 data-testid="iqc-lines-panel"
                 className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs"
               >
-                <div className="font-bold text-slate-800">
-                  分项检验明细录入（共 {selectedDoc.lines.length} 行）
-                </div>
                 <div className="space-y-2.5">
                   {selectedDoc.lines.map((line) => {
                     const lineDraft = iqcLineInputs[line.id] ?? {
@@ -1445,20 +1442,13 @@ export default function PurchaseWorkPage({
                     const needsDefectReason = uqNum > 0;
 
                     return (
-                      <div
-                        key={line.id}
-                        data-testid={`iqc-line-card-${line.sort}`}
-                        className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0 flex-1 font-bold text-slate-900">
-                            #{line.sort} {line.materialCode || `#${line.materialId}`} ·{' '}
-                            {line.materialName || '物料'}
-                          </div>
-                          <span className="shrink-0 font-mono text-[11px] font-bold text-blue-700">
-                            待检 {inspectLimit}
-                          </span>
-                        </div>
+                      <div key={line.id} data-testid={`iqc-line-card-${line.sort}`}>
+                        <DocCard
+                          className="mx-0"
+                          title={`${line.materialCode || line.materialId} ${line.materialName || ''}`.trim()}
+                          itemNo={`项次 ${line.sort}`}
+                          stats={[{ label: '待检', value: String(inspectLimit), tone: 'highlight' }]}
+                        >
 
                         <div className="grid grid-cols-2 gap-2">
                           <div>
@@ -1547,6 +1537,7 @@ export default function PurchaseWorkPage({
                             }`}
                           />
                         </div>
+                        </DocCard>
                       </div>
                     );
                   })}
@@ -1554,7 +1545,6 @@ export default function PurchaseWorkPage({
               </div>
 
               <div className="space-y-2.5 rounded-xl border border-slate-300 bg-white p-3 text-xs shadow-xs">
-                <div className="font-bold text-slate-800">整单检验结论（可按各行自动联动或手工调整）</div>
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
