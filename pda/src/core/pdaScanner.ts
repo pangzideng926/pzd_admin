@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 import {
   inferErrorFeedbackCategory,
@@ -162,7 +162,9 @@ export function usePdaScanner(options: UsePdaScannerOptions) {
   }, []);
 
   const onScanRef = useRef(onScan);
-  onScanRef.current = onScan;
+  useLayoutEffect(() => {
+    onScanRef.current = onScan;
+  });
   const scanQueueRef = useRef(Promise.resolve());
 
   const lastScanRef = useRef<{ value: string; time: number }>({ value: '', time: 0 });

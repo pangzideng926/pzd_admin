@@ -170,13 +170,23 @@ export default function SalesWorkPage({
 
   useEffect(() => {
     let cancelled = false;
-    loadTodos(todoDocType).catch(() => {
-      if (!cancelled) setTodos([]);
-    });
+    const params = mode === 'sal_return' ? { includePull: false as const } : undefined;
+    pdaApi
+      .getTodos(todoDocType, params)
+      .then((list) => {
+        if (cancelled) return;
+        const items = (Array.isArray(list) ? list : []).filter((doc) =>
+          mode === 'sal_return' ? doc.docType === 'sal_delivery' : true,
+        );
+        setTodos(items);
+      })
+      .catch(() => {
+        if (!cancelled) setTodos([]);
+      });
     return () => {
       cancelled = true;
     };
-  }, [loadTodos, todoDocType]);
+  }, [mode, todoDocType]);
 
   const scanHandlerRef = useRef<(value: string) => Promise<void> | void>(() => {});
   const scanner = usePdaScanner({
